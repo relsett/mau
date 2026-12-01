@@ -397,7 +397,7 @@ The iPhone's list ("Sessions list" above), on Android. Two tabs as the app's own
 
 ### Android: new session
 New Session as on iOS: the computer (when there are several), Claude, Codex or Oh My Pi, a recent folder or any through the browser (Other…, a filter past 15 folders, Choose), the model (Default first, searchable past 12), the Herdr space (Automatic, New workspace, each space), a first message, and past conversations to continue. Folders, models, spaces and past conversations load side by side; the pages over the form don't stop them. The agent and each agent's model are remembered (`Prefs`). Started, the session shows in the list at once until the computer lists it. Route `Routes.newSession(folder, space, host, name)` (a group's "New session here" fills it in).
-- Code: `android/app/src/main/java/com/relsett/mau/` (`ui/NewSessionScreen.kt`, `AppModel.kt` new session block, `Prefs.kt`, `Errors.kt`, `ui/Root.kt` `moreRoutes`, `Demo.kt`)
+- Code: `android/app/src/main/java/com/relsett/mau/` (`ui/NewSessionScreen.kt`, `AppModel.kt` new session block, `Prefs.kt`, `ErrorWords.kt`, `ui/Root.kt` `moreRoutes`, `Demo.kt`)
 - Flag: `MAU_DEMO_SLOW_RECENT=1`, `MAU_OPEN_ROUTE=<route>` (debug: a screen over the sessions at launch)
 - Tests: unit `GuideTest.newSessionRemembersEachAgentsModel`; UI `NewSessionTest` (as `testNewSessionSpace`, `testNewSessionLoadsAtOnce`, `testNewSessionModel`, `test36_chooseOtherFolder`, `test30_resume`); live `LiveTest.startASessionAndOpenItsFile` (a test host, `-e ticket -e folder -e file`)
 

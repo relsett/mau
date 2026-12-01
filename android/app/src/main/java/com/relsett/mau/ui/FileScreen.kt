@@ -42,7 +42,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberUpdatedState
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -214,7 +217,8 @@ fun kind(file: File): Kind {
         e in setOf("html", "htm", "xhtml", "svg") -> Kind.WEB
         e in setOf("png", "jpg", "jpeg", "gif", "webp", "heic", "bmp") -> Kind.IMAGE
         e == "pdf" -> Kind.PDF
-        e in textExtensions -> Kind.TEXT
+        // Too big or not UTF-8: another app may read it.
+        e in textExtensions -> if (readText(file) != null) Kind.TEXT else Kind.OTHER
         e in AgentFiles.documents -> Kind.OTHER
         readText(file) != null -> Kind.TEXT
         else -> Kind.OTHER
@@ -333,18 +337,43 @@ private fun decode(file: File, max: Int): Bitmap? = runCatching {
 /** A PDF, page under page, each drawn when it comes on screen (PdfRenderer opens one page at a time). */
 @Composable
 private fun PdfFile(file: File) {
-    val renderer = remember(file) {
-        runCatching { PdfRenderer(ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)) }.getOrNull()
+    // PdfRenderer opens one page at a time: every use of it, closing too, goes under `lock`.
+    val lock = remember(file) { Mutex() }
+    var doc by remember(file) { mutableStateOf<Pair<PdfRenderer, List<Pair<Int, Int>>>?>(null) }
+    var failed by remember(file) { mutableStateOf(false) }
+    LaunchedEffect(file) {
+        // Opened, but the screen left before it showed: closed here, not by the screen.
+        var made: PdfRenderer? = null
+        try {
+            doc = withContext(Dispatchers.IO) {
+                val fd = runCatching { ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY) }.getOrNull() ?: return@withContext null
+                val r = runCatching { PdfRenderer(fd) }.getOrNull()
+                if (r == null) {
+                    fd.close()
+                    return@withContext null
+                }
+                made = r
+                runCatching { r to lock.withLock { (0 until r.pageCount).map { i -> r.openPage(i).use { it.width.coerceAtLeast(1) to it.height.coerceAtLeast(1) } } } }.getOrNull()
+            }
+            if (doc != null) made = null
+            failed = doc == null
+        } finally {
+            made?.let { r -> closeLater(r, lock) }
+        }
     }
-    androidx.compose.runtime.DisposableEffect(renderer) { onDispose { runCatching { renderer?.close() } } }
-    if (renderer == null) {
+    val closing = rememberUpdatedState(doc?.first)
+    DisposableEffect(file) {
+        onDispose {
+            val r = closing.value ?: return@onDispose
+            // After a page being drawn is done with.
+            closeLater(r, lock)
+        }
+    }
+    if (failed) {
         OtherFile(file)
         return
     }
-    val lock = remember(renderer) { Mutex() }
-    val sizes = remember(renderer) {
-        (0 until renderer.pageCount).map { i -> renderer.openPage(i).use { it.width to it.height } }
-    }
+    val (renderer, sizes) = doc ?: return
     LazyColumn(
         Modifier.fillMaxSize().background(LocalPalette.current.sunken),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp),
@@ -369,11 +398,17 @@ private fun PdfFile(file: File) {
                     }
                 }
             }
-            Box(Modifier.fillMaxWidth().aspectRatio(w.toFloat() / h.coerceAtLeast(1)).background(Color.White).testTag("pdf-page")) {
+            Box(Modifier.fillMaxWidth().aspectRatio(w.toFloat() / h).background(Color.White).testTag("pdf-page")) {
                 page?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
             }
         }
     }
+}
+
+/** Closes `r` once the page being drawn, if any, is done with. */
+@OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
+private fun closeLater(r: PdfRenderer, lock: Mutex) {
+    kotlinx.coroutines.GlobalScope.launch(Dispatchers.IO) { lock.withLock { runCatching { r.close() } } }
 }
 
 /** A file the phone cannot show here: its name and size, and the app to open it in. */

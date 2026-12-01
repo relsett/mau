@@ -528,6 +528,15 @@ class AppModel(
      */
     private suspend fun <T> offMain(block: suspend () -> T): T = withContext(Dispatchers.IO) { block() }
 
+    /** What the computer answered, or nothing when it could not; a cancelled request stays cancelled. */
+    private suspend fun <T> orNone(block: suspend () -> List<T>): List<T> = try {
+        block()
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        emptyList()
+    }
+
     // The guide (GuideScreen)
 
     private val _showingGuide = MutableStateFlow(false)
@@ -565,13 +574,13 @@ class AppModel(
 
     suspend fun folders(): List<String> = offMain { backend.folders() }
     /** The models New Session's computer offers. */
-    suspend fun agentModels(): List<AgentModel> = runCatching { val host = newSessionHost; offMain { backend.agentModels(host) } }.getOrDefault(emptyList())
+    suspend fun agentModels(): List<AgentModel> = orNone { val host = newSessionHost; offMain { backend.agentModels(host) } }
     /** Herdr's spaces, for opening a new session in one; empty without Herdr. */
-    suspend fun spaces(): List<Space> = runCatching { offMain { backend.spaces() } }.getOrDefault(emptyList())
+    suspend fun spaces(): List<Space> = orNone { offMain { backend.spaces() } }
     /** The folders in `path` on the computer ("" = home). */
     suspend fun dir(path: String): Dir = offMain { backend.dir(path) }
     /** Conversations that can be picked up again. */
-    suspend fun recent(): List<PastSession> = runCatching { offMain { backend.recent() } }.getOrDefault(emptyList())
+    suspend fun recent(): List<PastSession> = orNone { offMain { backend.recent() } }
 
     /**
      * Starts an agent; returns its session's id. `space`: the Herdr space to open it in (null:
@@ -727,8 +736,10 @@ class AppModel(
         /** The app as launched: the demo (tests), or the computers paired. */
         fun launch(context: Context, launch: Launch): AppModel {
             val ru = context.resources.configuration.locales[0].language == "ru"
-            val prefs = Prefs(context.getSharedPreferences("mau", Context.MODE_PRIVATE))
-            setDebugLogging(prefs.verboseLog)
+            val kept = Prefs(context.getSharedPreferences("mau", Context.MODE_PRIVATE))
+            setDebugLogging(kept.verboseLog)
+            // A test's launch (in the owner's app, on the owner's phone) remembers nothing of its own.
+            val prefs = if (launch.isTest) Prefs(null) else kept
             Trace.start(context, launch.trace)
             if (launch.demo) {
                 return demoModel(ru, launch.demoEmpty, launch.demoLost, launch.demoHosts, prefs, launch.demoSlowRecent).also { it.openAtLaunch = launch.openRoute }
@@ -765,7 +776,7 @@ class AppModel(
             }
             // A test's launch shows it only when asked (MAU_SHOW_GUIDE=1).
             m.openAtLaunch = launch.openRoute
-            m._showingGuide.value = launch.showGuide ?: (!launch.testMode && m.guideAtLaunch(paired = m.ticket.value != null || m.extras.value.isNotEmpty()))
+            m._showingGuide.value = launch.showGuide ?: (!launch.testMode && m.guideAtLaunch(paired = m.ticket.value != null || m.extras.value.isNotEmpty() || m.hostsUnread))
             m.watchNetwork(context)
             return m
         }

@@ -151,10 +151,13 @@ object SessionFiles {
  * copy changed. One folder per file: its name, and when the computer last changed it.
  */
 class FileCache(val dir: File) {
-    /** Relative paths mean something else in each session; full ones are the same file anywhere. */
+    /**
+     * Relative paths mean something else in each session; full ones are the same file in any
+     * session of one computer, and another file on another computer.
+     */
     fun folder(session: String, path: String): File {
         val parent = session.substringBefore('#')
-        val key = if (path.startsWith("/")) path else parent + "\n" + path
+        val key = if (path.startsWith("/")) (HostID.host(parent)?.let { "$it\n" } ?: "") + path else parent + "\n" + path
         val hash = MessageDigest.getInstance("SHA-256").digest(key.toByteArray()).take(12).joinToString("") { "%02x".format(it) }
         return File(dir, hash)
     }

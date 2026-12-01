@@ -206,10 +206,7 @@ private fun AddRelayDialog(model: AppModel, close: () -> Unit) {
             val found = withContext(Dispatchers.IO) { checkRelay(relay) }
             checking = false
             when (found) {
-                RelayCheck.OK -> {
-                    model.relays.add(relay)
-                    close()
-                }
+                RelayCheck.OK -> if (model.relays.add(relay)) close() else problem = context.getString(R.string.relay_not_kept)
                 RelayCheck.BAD_ADDRESS -> problem = context.getString(R.string.not_relay_address)
                 RelayCheck.NO_ANSWER -> problem = context.getString(R.string.relay_refused)
             }

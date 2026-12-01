@@ -13,6 +13,8 @@ import com.relsett.mau.Ui.tag
 import com.relsett.mau.Ui.waitFor
 import com.relsett.mau.Ui.waitForText
 import com.relsett.mau.ui.Routes
+import com.relsett.mau.core.ConnState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
@@ -47,40 +49,44 @@ class LiveTest {
         val file = args.getString("file")!!
         val route = Routes.newSession(folder = dir)
         var id: String? = null
-        Ui.launch("MAU_TICKET" to ticket!!, "MAU_OPEN_ROUTE" to route).use {
-            compose.waitFor("folder-row", Format.folder(dir), ms = 30_000)
-            compose.waitFor("model", ms = 20_000)
-            Shots.take("live-new-session")
-            compose.tag("prompt").performScrollTo().performTextInput("The report is at $file")
-            compose.tag("start").performClick()
-            // Its screen opens at once.
-            try {
-                compose.waitUntil(30_000) { compose.onAllNodes(hasTestTag("new-session-sheet"), useUnmergedTree = true).fetchSemanticsNodes().isEmpty() }
-            } catch (e: Throwable) {
-                Shots.take("live-start-failed")
-                val said = compose.onAllNodes(hasTestTag("start-error"), useUnmergedTree = true).fetchSemanticsNodes()
-                    .joinToString { it.config.getOrElseNullable(androidx.compose.ui.semantics.SemanticsProperties.Text) { null }?.joinToString().orEmpty() }
-                throw AssertionError("no session: $said", e)
-            }
-            val m = model("MAU_OPEN_ROUTE" to route)
-            compose.waitUntil(30_000) {
-                id = m.sessions.value.firstOrNull { it.cwd.trimEnd('/') == dir.trimEnd('/') && it.backend.isNotEmpty() }?.id
-                id != null
-            }
-            // The agent named it: the computer hands it over.
-            compose.waitUntil(30_000) { runBlocking(kotlinx.coroutines.Dispatchers.IO) { runCatching { m.backend.fileInfo(file, id!!) }.isSuccess } }
-        }
         try {
+            Ui.launch("MAU_TICKET" to ticket!!, "MAU_OPEN_ROUTE" to route).use {
+                val m = model("MAU_OPEN_ROUTE" to route)
+                compose.waitFor("folder-row", Format.folder(dir), ms = 30_000)
+                compose.waitFor("model", ms = 20_000)
+                Shots.take("live-new-session")
+                val before = m.sessions.value.map { it.id }.toSet()
+                compose.tag("prompt").performScrollTo().performTextInput("The report is at $file")
+                compose.tag("start").performClick()
+                // Its screen opens at once, and it is in the list under its own id.
+                try {
+                    compose.waitUntil(30_000) {
+                        id = m.sessions.value.firstOrNull { it.id !in before && it.cwd.trimEnd('/') == dir.trimEnd('/') }?.id
+                        id != null && compose.onAllNodes(hasTestTag("new-session-sheet"), useUnmergedTree = true).fetchSemanticsNodes().isEmpty()
+                    }
+                } catch (e: Throwable) {
+                    Shots.take("live-start-failed")
+                    val said = compose.onAllNodes(hasTestTag("start-error"), useUnmergedTree = true).fetchSemanticsNodes()
+                        .joinToString { it.config.getOrElseNullable(androidx.compose.ui.semantics.SemanticsProperties.Text) { null }?.joinToString().orEmpty() }
+                    throw AssertionError("no session: $said", e)
+                }
+                // The agent named it: the computer hands it over.
+                val started = id!!
+                compose.waitUntil(30_000) { runBlocking(Dispatchers.IO) { runCatching { m.backend.fileInfo(file, started) }.isSuccess } }
+            }
             Ui.launch("MAU_TICKET" to ticket, "MAU_OPEN_ROUTE" to Routes.file(file, id!!)).use {
                 compose.waitFor("file-content", ms = 30_000)
                 compose.waitForText("hello from the report")
                 Shots.take("live-file")
             }
         } finally {
-            Ui.launch("MAU_TICKET" to ticket).use {
-                val m = model()
-                compose.waitUntil(30_000) { m.connection.state.value is com.relsett.mau.core.ConnState.Online }
-                runBlocking(kotlinx.coroutines.Dispatchers.IO) { m.backend.close(id!!) }
+            // The session the test started is closed again, whatever happened.
+            id?.let { started ->
+                Ui.launch("MAU_TICKET" to ticket!!).use {
+                    val m = model()
+                    compose.waitUntil(30_000) { m.connection.state.value is ConnState.Online }
+                    runBlocking(Dispatchers.IO) { m.backend.close(started) }
+                }
             }
         }
     }
@@ -98,7 +104,7 @@ class LiveTest {
             compose.waitFor("relay-picker-", Ui.string(R.string.mau_relay), ms = 20_000)
             if (relay == null) return
             val m = model("MAU_OPEN_ROUTE" to Routes.RELAYS)
-            compose.waitUntil(30_000) { m.connection.state.value is com.relsett.mau.core.ConnState.Online }
+            compose.waitUntil(30_000) { m.connection.state.value is ConnState.Online }
             compose.tag("add-relay").performClick()
             compose.tag("relay-url").performTextInput(relay)
             compose.tag("relay-add").performClick()
@@ -110,12 +116,12 @@ class LiveTest {
             compose.waitFor("relay-picker-", name, ms = 60_000)
             Shots.take("live-relays-moved")
             // Back to ours; the phone follows it.
-            compose.waitUntil(60_000) { m.connection.state.value is com.relsett.mau.core.ConnState.Online }
+            compose.waitUntil(60_000) { m.connection.state.value is ConnState.Online }
             compose.tag("relay-picker-").performClick()
             choose(Ui.string(R.string.mau_relay))
             compose.tag("confirm-move").performClick()
             compose.waitFor("relay-picker-", Ui.string(R.string.mau_relay), ms = 60_000)
-            compose.waitUntil(60_000) { m.connection.state.value is com.relsett.mau.core.ConnState.Online }
+            compose.waitUntil(60_000) { m.connection.state.value is ConnState.Online }
             // The phone's list as it was: the test's relay goes.
             InstrumentationRegistry.getInstrumentation().runOnMainSync {
                 m.relays.state.value.own.filter { it.url.contains(name) }.forEach { m.relays.remove(it.url) }
