@@ -91,6 +91,9 @@ class AppModel(
     val pairingError: MutableStateFlow<PairingError?> get() = connection.pairingError
     val sessions: StateFlow<List<SessionInfo>> get() = list.sessions
     val isDemo: Boolean get() = backend is DemoBackend
+    /** Started by a test (`Launch.isTest`): the list keeps no tab or folds of its own (`ListPrefs`). */
+    var isTest = false
+        private set
 
     /** What the primary listed last since launch (null: nothing yet, its cache stands). */
     private var primaryList: List<SessionInfo>? = null
@@ -1081,6 +1084,7 @@ class AppModel(
             } else {
                 m.loadHosts()
             }
+            m.isTest = launch.isTest
             // A test's launch shows it only when asked (MAU_SHOW_GUIDE=1).
             m.openAtLaunch = launch.openRoute
             m._showingGuide.value = launch.showGuide ?: (!launch.testMode && m.guideAtLaunch(paired = m.ticket.value != null || m.extras.value.isNotEmpty() || m.hostsUnread))
