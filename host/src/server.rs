@@ -685,16 +685,17 @@ async fn send_message(server: &Server, id: &str, text: &str, submit: bool) -> Re
         }
         tokio::time::sleep(Duration::from_millis(400)).await;
     }
-    if submit {
-        clear_input(server, &s).await?;
+    // Only tidying: a box that could not be emptied still gets the message.
+    if submit && let Err(e) = clear_input(server, &s).await {
+        eprintln!("clear input: {e:#}");
     }
     send_text(server, id, text, submit).await
 }
 
 /// Empties the agent's input box, so your message goes as itself: after Stop, Claude Code puts
 /// the stopped prompt back there (Oh My Pi the messages queued for the stopped turn), and what
-/// is typed next would be joined to it. Text typed at the Mac goes too (Claude Code offers it
-/// back with Ctrl+Y).
+/// is typed next would be joined to it. Text typed at the Mac goes too: Claude Code keeps the
+/// presses together and gives it all back with Ctrl+Y.
 async fn clear_input(server: &Server, s: &Session) -> Result<()> {
     let Some(marker) = kind_of(s).or_else(|| Kind::of(&s.info.agent)).and_then(Kind::input_box) else {
         return Ok(());

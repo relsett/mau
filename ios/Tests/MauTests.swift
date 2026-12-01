@@ -144,44 +144,58 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertTrue(s.outbox.isEmpty)
     }
 
-    /// After Stop, Claude Code put the stopped prompt back and the next message went joined to
-    /// it (an older host): the chat has the joined text, never this one alone. Once a later
-    /// message of yours is in the chat, this one says it did not reach it and can be deleted.
-    func testAMessageJoinedToAnotherIsNotLeftAsSent() {
+    /// After Stop, Claude Code put the stopped prompt back and an older host typed the next
+    /// message after it: the chat has the two joined. That copy is this message's.
+    func testAMessageJoinedToAnotherIsTakenByThatCopy() {
         let s = SessionStore(id: "s", storage: nil)
         s.apply([.chat([msg(0, .assistant, "hello")], false, "k", 1)])
         let sent = Date(timeIntervalSinceNow: -60)
-        let sentMs = Int64(sent.timeIntervalSince1970 * 1000)
-        let joined = Outgoing(text: "and now this", now: sent)
-        s.outbox.append(joined)
-        s.delivered(joined.id)
-        s.apply([.chat([msg(1, .user, "Write a poem about catsand now this", at: sentMs + 1000)], false, nil, 2)])
-        XCTAssertEqual(s.outbox.map(\.failed), [false], "a moment after it: it may still come")
-        let later = Outgoing(text: "a later one", now: Date(timeIntervalSinceNow: -30))
-        s.outbox.append(later)
-        s.delivered(later.id)
-        s.apply([.chat([msg(2, .user, "a later one", at: sentMs + 31_000)], false, nil, 3)])
-        XCTAssertEqual(s.outbox.map(\.text), ["and now this"])
-        XCTAssertEqual(s.outbox.map(\.failed), [true])
-        // Retry sends it as new: on its way, and only a copy from now on is this one.
-        XCTAssertTrue(s.retrying(joined.id))
+        let joined = Outgoing(text: "and now this", deliveredAt: sent, now: sent)
+        let short = Outgoing(text: "ok", deliveredAt: sent, now: sent)
+        s.outbox = [joined, short]
+        s.apply([.chat([msg(1, .user, "Write a poem about catsand now this", at: AppModel.nowMs)], false, nil, 2)])
+        XCTAssertEqual(s.outbox.map(\.text), ["ok"], "a short one is not taken for the end of a word")
+        // Queued ones Claude takes together.
+        let a = Outgoing(text: "first thing", deliveredAt: sent, now: sent)
+        let b = Outgoing(text: "second thing", deliveredAt: sent, now: sent)
+        s.outbox = [a, b]
+        s.apply([.chat([msg(2, .user, "first thing\nsecond thing", at: AppModel.nowMs)], false, nil, 3)])
+        XCTAssertTrue(s.outbox.isEmpty)
+    }
+
+    /// A message the Mac took before one that is already in the chat will not come: it says
+    /// so (Retry, Edit, Delete), and Retry sends it as new.
+    func testAMessagePassedByALaterOneSaysSo() {
+        let s = SessionStore(id: "s", storage: nil)
+        s.apply([.chat([msg(0, .assistant, "hello")], false, "k", 1)])
+        let sent = Date(timeIntervalSinceNow: -60)
+        let lost = Outgoing(text: "lost in a dialog", deliveredAt: sent + 1, now: sent)
+        let later = Outgoing(text: "a later one", deliveredAt: sent + 31, now: sent + 30)
+        // Its photos still going up: the Mac takes it after the later one.
+        let slow = Outgoing(text: "with photos", deliveredAt: sent + 40, now: sent + 2)
+        s.outbox = [lost, slow, later]
+        s.apply([.chat([msg(1, .user, "a later one", at: Int64((sent.timeIntervalSince1970 + 31) * 1000))], false, nil, 2)])
+        XCTAssertEqual(s.outbox.map(\.text), ["lost in a dialog", "with photos"])
+        XCTAssertEqual(s.outbox.map(\.failed), [true, false])
+        XCTAssertEqual(s.outbox[0].error, String(localized: "It didn't reach the chat."))
+        XCTAssertTrue(s.retrying(lost.id))
         XCTAssertNil(s.outbox[0].deliveredAt)
         XCTAssertFalse(s.outbox[0].failed)
         XCTAssertGreaterThan(s.outbox[0].sentAt!, sent)
     }
 
-    /// Confirmed a quarter of an hour ago and never in the chat: it says so, also when the
-    /// session is opened again.
-    func testAMessageNeverSeenForAQuarterOfAnHourSaysSo() throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "mau-tests-\(UUID().uuidString)"))
-        let storage = MacStorage(mac: "abcdef0123456789", defaults: defaults, caches: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
-        let s = SessionStore(id: "tmux:%1", storage: storage)
+    /// Confirmed a quarter of an hour ago and never in the chat: it says so once the agent is
+    /// not working (a long turn may still hold it queued).
+    func testAMessageNeverSeenForAQuarterOfAnHourSaysSo() {
+        let s = SessionStore(id: "s", storage: nil)
         let old = Outgoing(text: "long ago", deliveredAt: Date(timeIntervalSinceNow: -1000), now: Date(timeIntervalSinceNow: -1001))
         let recent = Outgoing(text: "just now", deliveredAt: Date())
         s.outbox = [old, recent]
-        XCTAssertEqual(SessionStore(id: "tmux:%1", storage: storage).outbox.map(\.failed), [true, false])
-        s.outbox = [old, recent]
+        s.apply([.state(.working, [], nil, nil, nil)])
         s.apply([.chat([msg(0, .assistant, "news")], false, "k", 1)])
+        XCTAssertEqual(s.outbox.map(\.failed), [false, false])
+        s.apply([.state(.idle, [], nil, nil, nil)])
+        s.apply([.chat([msg(1, .assistant, "done")], false, nil, 2)])
         XCTAssertEqual(s.outbox.map(\.failed), [true, false])
     }
 

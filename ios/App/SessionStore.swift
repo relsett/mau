@@ -107,11 +107,11 @@ final class SessionStore {
             // Whatever was in flight when the app died did not get a confirmation. One still on
             // its way in this run (this store was let go and made again meanwhile) is not failed:
             // its delivery reports to this store when it ends.
-            outbox = Self.unseenLong(saved.map { o in
+            outbox = saved.map { o in
                 var o = o
                 if o.deliveredAt == nil && !Self.inFlight.contains(o.id) { o.failed = true }
                 return o
-            })
+            }
         }
     }
 
@@ -226,23 +226,33 @@ final class SessionStore {
             for item in new where item.role == .user {
                 let said = Self.normalized(item.text)
                 // Also one already said not to be in the chat: its copy came late after all.
-                guard let i = box.firstIndex(where: { o in
+                if let i = box.firstIndex(where: { o in
                     o.deliveredAt != nil && item.atMs >= Self.since(o) && Self.same(Self.normalized(o.text), said)
-                }) else {
-                    // Not one of these: written well after a message was sent, it says the agent
-                    // passed that one by (it takes messages in order).
-                    box = box.map { o in item.atMs > Self.since(o) + 8_000 ? Self.unseen(o) : o }
+                }) {
+                    let taken = box.remove(at: i)
+                    if let images = taken.images, !images.isEmpty { attachments[item.idx] = images }
+                    tookOver.insert(item.idx)
+                    // The Mac took these before this one, and the agent takes messages in order:
+                    // it passed these by.
+                    box = box.map { o in
+                        (o.deliveredAt ?? .distantFuture) < (taken.deliveredAt ?? .distantPast) && item.atMs > Self.since(o) + 8_000 ? Self.unseen(o) : o
+                    }
                     continue
                 }
-                let taken = box.remove(at: i)
-                if let images = taken.images, !images.isEmpty { attachments[item.idx] = images }
-                tookOver.insert(item.idx)
-                // A message of yours sent after these came first: the agent passed these by.
-                box = box.map { o in
-                    (o.sentAt ?? .distantPast) < (taken.sentAt ?? .distantPast) && item.atMs > Self.since(o) + 8_000 ? Self.unseen(o) : o
+                // Went in one with others (queued ones taken together, or one joined to a prompt
+                // Claude put back after Stop, by an older host): this copy is theirs.
+                let within = box.filter { o in o.deliveredAt != nil && item.atMs >= Self.since(o) && Self.within(Self.normalized(o.text), said) }
+                if !within.isEmpty {
+                    box.removeAll { o in within.contains { $0.id == o.id } }
+                    tookOver.insert(item.idx)
+                    continue
                 }
+                // Not one of these: written well after a message was sent, it says the agent
+                // passed that one by.
+                box = box.map { o in item.atMs > Self.since(o) + 8_000 ? Self.unseen(o) : o }
             }
-            box = Self.unseenLong(box)
+            // A turn may hold a queued message back for long.
+            if status != .working { box = Self.unseenLong(box) }
             if box != outbox { outbox = box }
         }
         var needsSort = false
@@ -310,9 +320,9 @@ final class SessionStore {
         }
     }
 
-    /// A message the Mac has that the chat passed by (a dialog took the keys, it went joined to
-    /// a prompt Claude put back after Stop, or it was rewritten), or that it has not shown for a
-    /// quarter of an hour, will not show any more: it says so and offers Retry, Edit and Delete,
+    /// A message the Mac has that the chat passed by (a dialog took the keys, or it was
+    /// rewritten), or that it has not shown for a quarter of an hour while the agent was not
+    /// working, will not show any more: it says so and offers Retry, Edit and Delete,
     /// rather than sitting as "Sent" under everything newer. A copy that still comes takes its place.
     private static func unseen(_ o: Outgoing) -> Outgoing {
         guard o.deliveredAt != nil, !o.failed else { return o }
@@ -354,6 +364,12 @@ final class SessionStore {
     /// the other.
     private static func normalized(_ s: String) -> String {
         Uploads.strip(s).text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    /// `a` is one of the messages that went in `b`: a whole run of its words, or its end (a
+    /// message typed after another text without a break; long enough not to be any word's end).
+    private static func within(_ a: String, _ b: String) -> Bool {
+        !a.isEmpty && a != b && (" \(b) ".contains(" \(a) ") || (a.count > 10 && b.hasSuffix(a)))
     }
 
     private static func same(_ a: String, _ b: String) -> Bool {
