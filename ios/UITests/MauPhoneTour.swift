@@ -21,8 +21,6 @@ final class MauPhoneTour: XCTestCase {
         app.launchEnvironment["MAU_TRACE"] = "1"
         // The tour reads the sessions by space; Recent opens first (for this launch only).
         app.launchArguments += ["-sessionsTab2", "spaces"]
-        // Every holder shown, whatever a demo test left hidden.
-        app.launchArguments += ["-hiddenHolders", ""]
         app.launch()
         XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 30), "no sessions")
         sleep(2)
@@ -473,7 +471,7 @@ final class MauPhoneTour: XCTestCase {
     /// The list's search: a row further down is not on the screen to be found otherwise.
     private func find(_ name: String) {
         // The live sessions: the app may have been left on Recent, where nothing closes.
-        let spaces = app.buttons["tab-herdr"]
+        let spaces = app.buttons["Workspaces"]
         if spaces.exists && spaces.isHittable { spaces.tap(); sleep(1) }
         let search = app.searchFields.firstMatch
         guard search.exists else { return }

@@ -25,12 +25,9 @@ struct SessionsView: View {
     @AppStorage("foldedGroups") private var foldedRaw = ""
     /// Groups showing all their sessions, not only the latest few.
     @State private var unfolded: Set<String> = []
-    /// "recent": one list of what ran lately, or a holder's sessions grouped its way
-    /// (`Holders`). "spaces", from before the holders had tabs, is the first holder's. A new
-    /// key once: Recent became the default, and a choice made while it was not should not keep it.
-    @AppStorage("sessionsTab2") private var tab = Self.recentTab
-    /// Holders hidden in Settings: their tab and their sessions, everywhere in the list.
-    @AppStorage("hiddenHolders") private var hiddenRaw = ""
+    /// One list of what ran lately (first), or sessions by space. A new key: Recent became the
+    /// default, and a choice of Workspaces made while it was the default should not keep it.
+    @AppStorage("sessionsTab2") private var tab: Tab = .recent
     /// The highlight that slides from one tab to the other.
     @Namespace private var tabHighlight
 
@@ -135,12 +132,7 @@ struct SessionsView: View {
                 Loader(size: 30)
             }
         } else {
-            let onHost = model.sessions.filter(onChosenHost)
-            let hidden = Holders.hiding(hiddenRaw, of: onHost)
-            let here = onHost.filter { !hidden.contains($0.backend) }
-            let holders = Holders.present(here)
-            let current = Self.current(tab, holders: holders)
-            let shown = here.filter { matches($0) && (current == Self.recentTab || $0.backend == current) }
+            let shown = model.sessions.filter { matches($0) && onChosenHost($0) }
             let _ = model.settleTick
             // On top until you have dealt with them: a question, a reply you have not read,
             // a turn still running. Read and quiet, a session goes back to its space.
@@ -155,7 +147,7 @@ struct SessionsView: View {
             let oldIds = Set(old.map(\.id))
             let groups = Self.groups(read.filter { !oldIds.contains($0.id) })
             List {
-                tabPicker(holders, current: current)
+                tabPicker
                 hostRow
                 // The limits are the Mac's: not over another host's sessions alone.
                 if query.isEmpty, chosenHost == "" || chosenHost == "mac", LimitsLine.shows(model.usage) {
@@ -177,10 +169,10 @@ struct SessionsView: View {
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
                 }
-                if current == Self.recentTab {
+                if tab == .recent {
                     recent(shown)
                 } else {
-                    // What needs you and what is running, from all its groups, above them.
+                    // What needs you and what is running, from every space, above the spaces.
                     top("Waiting for you", blocked)
                     top("New replies", unread)
                     top("Working", working)
@@ -302,41 +294,34 @@ extension SessionsView {
         return words.allSatisfy { hay.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
     }
 
-    /// A holder's sessions by its own groups (`holderGroup`: Herdr's spaces, tmux's sessions)
-    /// in its own order; from an older host, by Herdr space, else by folder, the latest news
-    /// first.
+    /// Sessions by their Herdr space, in Herdr's sidebar order; tmux sessions by folder after
+    /// them, the latest news first.
     fileprivate struct Group {
         let key: String
         let name: String
         let space: String?
         let order: UInt32
-        /// A folder's group: its cards need not name the folder.
-        let byFolder: Bool
         var sessions: [SessionInfo]
     }
 
     fileprivate static func groups(_ list: [SessionInfo]) -> [Group] {
         var out: [Group] = []
         var at: [String: Int] = [:]
-        // The list comes newest first, so first seen is the order where the holder has none.
+        // The list comes newest first, so first seen is the order outside Herdr.
         for s in list {
-            // Groups are each computer's own: "w1" or ~ on two of them are two groups.
+            // Spaces and folders are each computer's own: "w1" or ~ on two of them are two groups.
             let host = HostID.split(s.id).host.map { "\($0)/" } ?? ""
-            let folder = s.cwd.count > 1 && s.cwd.hasSuffix("/") ? String(s.cwd.dropLast()) : s.cwd
-            // A Herdr space by its id: two spaces may share a name, and folded ones stay folded.
-            let own = s.space.map { "space:\($0)" } ?? s.holderGroup.map { "\(s.backend):\($0)" }
-            let key = host + (own ?? "folder:\(folder)")
+            let key = host + (s.space.map { "space:\($0)" } ?? "folder:\(s.cwd.count > 1 && s.cwd.hasSuffix("/") ? String(s.cwd.dropLast()) : s.cwd)")
             if let i = at[key] { out[i].sessions.append(s) } else {
                 at[key] = out.count
-                let name = s.holderGroup ?? (s.group.isEmpty ? Format.folder(s.cwd) : s.group)
-                let order = own == nil ? 0 : s.spaceOrder
-                out.append(Group(key: key, name: name, space: s.space, order: order, byFolder: own == nil, sessions: [s]))
+                let name = s.group.isEmpty ? Format.folder(s.cwd) : s.group
+                out.append(Group(key: key, name: name, space: s.space, order: s.space == nil ? 0 : s.spaceOrder, sessions: [s]))
             }
         }
-        // The Mac's groups in the holder's order, then each other computer's; then the rest.
+        // The Mac's spaces in Herdr's order, then each other computer's.
         let onMac = { (g: Group) in HostID.split(g.sessions[0].id).host == nil }
-        let ordered = out.filter { $0.order > 0 }.sorted { (onMac($0) ? 0 : 1, $0.order) < (onMac($1) ? 0 : 1, $1.order) }
-        return ordered + out.filter { $0.order == 0 }
+        let spaces = out.filter { $0.space != nil }.sorted { (onMac($0) ? 0 : 1, $0.order) < (onMac($1) ? 0 : 1, $1.order) }
+        return spaces + out.filter { $0.space == nil }
     }
 
     /// No activity for three days. A new session with no transcript yet is not old.
@@ -344,25 +329,16 @@ extension SessionsView {
         s.activityMs > 0 && Date().timeIntervalSince1970 * 1000 - Double(s.activityMs) > 3 * 86_400_000
     }
 
-    static let recentTab = "recent"
+    enum Tab: String { case spaces, recent }
 
-    /// The tab to show: the one picked while its holder is there, else Recent.
-    static func current(_ tab: String, holders: [String]) -> String {
-        if tab == "spaces" { return holders.first ?? recentTab }
-        return holders.contains(tab) ? tab : recentTab
-    }
-
-    /// Recent, then a tab for each holder: big and easy to hit (the system's segmented control
-    /// stays small).
-    fileprivate func tabPicker(_ holders: [String], current: String) -> some View {
+    /// Recent or Workspaces: big and easy to hit (the system's segmented control stays small).
+    fileprivate var tabPicker: some View {
         HStack(spacing: 4) {
-            tabButton(Text("Recent"), Self.recentTab, current: current, id: "tab-recent")
-            ForEach(holders, id: \.self) { h in
-                tabButton(Text(verbatim: Holders.name(h)), h, current: current, id: "tab-\(h)")
-            }
+            tabButton("Recent", .recent, id: "tab-recent")
+            tabButton("Workspaces", .spaces, id: "tab-spaces")
         }
         // Only the highlight slides: the list itself changes at once, as it did.
-        .animation(.snappy, value: current)
+        .animation(.snappy, value: tab)
         .padding(2)
         .background(Palette.sunken, in: Capsule())
         .accessibilityElement(children: .contain)
@@ -372,12 +348,12 @@ extension SessionsView {
         .accessibilityIdentifier("sessions-tab")
     }
 
-    private func tabButton(_ title: Text, _ value: String, current: String, id: String) -> some View {
-        let on = current == value
+    private func tabButton(_ title: LocalizedStringKey, _ value: Tab, id: String) -> some View {
+        let on = tab == value
         return Button {
             tab = value
         } label: {
-            title
+            Text(title)
                 .font(.body.weight(.semibold))
                 .foregroundStyle(on ? .primary : .secondary)
                 .lineLimit(1)
@@ -467,7 +443,7 @@ extension SessionsView {
                 ForEach(visible, id: \.id) { s in
                     // A space can hold several folders: the card names its own.
                     let folder = Format.folder(s.cwd)
-                    row(s, place: !g.byFolder && folder.caseInsensitiveCompare(g.name) != .orderedSame ? folder : nil)
+                    row(s, place: g.space != nil && folder.caseInsensitiveCompare(g.name) != .orderedSame ? folder : nil)
                 }
                 if visible.count < g.sessions.count {
                     Button {
