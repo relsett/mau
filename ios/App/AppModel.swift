@@ -1227,7 +1227,11 @@ final class AppModel {
     /// A take read by the computer `session` is on, in the phone's languages; `preparing` hears
     /// how that computer's speech model gets on (nil once it reads the take).
     func transcribe(_ take: URL, for session: String, preparing: @escaping @MainActor @Sendable (Double?) -> Void) async throws -> String {
-        let news = TakeNews { ready in Task { @MainActor in preparing(ready) } }
+        // The core says it from its threads: heard here in the order it was said.
+        let (said, saying) = AsyncStream<Double?>.makeStream()
+        Task { @MainActor in for await ready in said { preparing(ready) } }
+        defer { saying.finish() }
+        let news = TakeNews { saying.yield($0) }
         return try await backend.transcribe(take.path, for: session, languages: Locale.preferredLanguages, listener: news).text
     }
 

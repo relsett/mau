@@ -1241,13 +1241,22 @@ final class MauPhoneTour: XCTestCase {
             let was = (0..<3).first { picker.buttons.element(boundBy: $0).isSelected }
             picker.buttons.element(boundBy: index).tap()
             sleep(1); shot("n8-voice-\(index)")
+            XCTAssertTrue(picker.buttons.element(boundBy: index).isSelected, "engine \(index) not chosen")
             // Done closes Settings too.
             element("voice-done").tap()
             sleep(1)
             return was
         }
-        let was = engine(1)
-        defer { if let was, was != 1 { _ = engine(was) } }
+        // Not on the computer, the fake text would come back without it: nothing to test then.
+        guard let was = engine(1) else { return XCTFail("the engine could not be set") }
+        // Put back from the list, before the sandbox is tidied away (its search hides the menu).
+        var restored = false
+        func restore() {
+            guard !restored else { return }
+            restored = true
+            if was != 1, engine(was) == nil { XCTFail("the voice engine was not put back") }
+        }
+        defer { restore() }
         guard startSandbox(agent: "Claude", title: "sandbox", first: "Reply with exactly: ready to listen") else { return }
         _ = waitFor("ready to listen", 150, "n8-first")
         clearComposer(); dismissKeyboard()
@@ -1272,6 +1281,7 @@ final class MauPhoneTour: XCTestCase {
             XCTAssertTrue(waitMatch("^heard on the computer\\.?$", 120, "n8-reply"), "the computer's text did not reach Claude")
         }
         back()
+        restore()
         tidy(name: ProcessInfo.processInfo.environment["SANDBOX_SUB"] ?? "mau-sandbox")
     }
 

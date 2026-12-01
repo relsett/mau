@@ -1080,29 +1080,35 @@ enum FakeSpeech {
         defer { try? FileManager.default.removeItem(at: raw) }
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = AVSpeechSynthesisVoice(language: text.range(of: "\\p{Cyrillic}", options: .regularExpression) != nil ? "ru-RU" : "en-US")
-        let sink = Sink()
         try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
-            synthesizer.write(utterance) { buffer in
-                guard !sink.done, let pcm = buffer as? AVAudioPCMBuffer else { return }
-                do {
-                    if pcm.frameLength == 0 {
-                        sink.file = nil
-                        sink.done = true
-                        return c.resume()
-                    }
-                    if sink.file == nil {
-                        sink.file = try AVAudioFile(forWriting: raw, settings: pcm.format.settings,
-                                                    commonFormat: pcm.format.commonFormat, interleaved: pcm.format.isInterleaved)
-                    }
-                    try sink.file?.write(from: pcm)
-                } catch {
-                    sink.file = nil
-                    sink.done = true
-                    c.resume(throwing: error)
-                }
-            }
+            synthesizer.write(utterance, toBufferCallback: writer(raw, c))
         }
         try WatchLink.toWav(raw, take)
+    }
+
+    /// Writes the buffers into `raw` as they come, off the main actor (the synthesizer calls it
+    /// on a queue of its own), and says when the last one is in.
+    nonisolated private static func writer(_ raw: URL, _ c: CheckedContinuation<Void, Error>) -> AVSpeechSynthesizer.BufferCallback {
+        let sink = Sink()
+        return { buffer in
+            guard !sink.done, let pcm = buffer as? AVAudioPCMBuffer else { return }
+            do {
+                if pcm.frameLength == 0 {
+                    sink.file = nil
+                    sink.done = true
+                    return c.resume()
+                }
+                if sink.file == nil {
+                    sink.file = try AVAudioFile(forWriting: raw, settings: pcm.format.settings,
+                                                commonFormat: pcm.format.commonFormat, interleaved: pcm.format.isInterleaved)
+                }
+                try sink.file?.write(from: pcm)
+            } catch {
+                sink.file = nil
+                sink.done = true
+                c.resume(throwing: error)
+            }
+        }
     }
 }
 #endif
