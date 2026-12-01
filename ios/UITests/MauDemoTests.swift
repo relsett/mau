@@ -76,8 +76,8 @@ final class MauDemoTests: XCTestCase {
         let row = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier == 'session-row' AND label CONTAINS 'Release notes'"))
             .firstMatch
-        XCTAssertTrue(app.buttons["tab-herdr"].waitForExistence(timeout: 10))
-        app.buttons["tab-herdr"].tap()
+        XCTAssertTrue(app.buttons["Workspaces"].waitForExistence(timeout: 10))
+        app.buttons["Workspaces"].tap()
         // Further down the list, in its space.
         for _ in 0..<4 where !row.isHittable { app.swipeUp() }
         XCTAssertTrue(row.waitForExistence(timeout: 5))
@@ -122,8 +122,8 @@ final class MauDemoTests: XCTestCase {
         let row = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier == 'session-row' AND label CONTAINS 'Release notes'"))
             .firstMatch
-        XCTAssertTrue(app.buttons["tab-herdr"].waitForExistence(timeout: 10))
-        app.buttons["tab-herdr"].tap()
+        XCTAssertTrue(app.buttons["Workspaces"].waitForExistence(timeout: 10))
+        app.buttons["Workspaces"].tap()
         for _ in 0..<4 where !row.isHittable { app.swipeUp() }
         XCTAssertTrue(row.waitForExistence(timeout: 5))
         row.tap()
@@ -181,8 +181,8 @@ final class MauDemoTests: XCTestCase {
         let row = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier == 'session-row' AND label CONTAINS 'Release notes'"))
             .firstMatch
-        XCTAssertTrue(app.buttons["tab-herdr"].waitForExistence(timeout: 10))
-        app.buttons["tab-herdr"].tap()
+        XCTAssertTrue(app.buttons["Workspaces"].waitForExistence(timeout: 10))
+        app.buttons["Workspaces"].tap()
         for _ in 0..<4 where !row.isHittable { app.swipeUp() }
         XCTAssertTrue(row.waitForExistence(timeout: 5))
         row.tap()
@@ -196,21 +196,18 @@ final class MauDemoTests: XCTestCase {
         keep("files-kept-out")
     }
 
-    /// Recent on the left, then a tab for each holder; only a holder's tab groups the
-    /// sessions, and the tab you pick is the one the app opens with next time. (Recent being
-    /// the first one shown is the default of `SessionsView.tab`: other tests here leave Herdr
-    /// picked.)
+    /// Recent on the left, Workspaces on the right; only Workspaces groups the sessions, and
+    /// the tab you pick is the one the app opens with next time. (Recent being the first one
+    /// shown is the default of `SessionsView.tab`: other tests here leave Workspaces picked.)
     func testRecentAndWorkspaces() {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["MAU_DEMO"] = "1"
         app.launch()
-        let recent = app.buttons["tab-recent"], spaces = app.buttons["tab-herdr"]
+        let recent = app.buttons["tab-recent"], spaces = app.buttons["tab-spaces"]
         XCTAssertTrue(recent.waitForExistence(timeout: 10))
         XCTAssertLessThan(recent.frame.minX, spaces.frame.minX, "Recent is not on the left")
-        // Herdr only: no tab for a holder with no sessions.
-        XCTAssertFalse(app.buttons["tab-tmux"].exists, "a tab for tmux without its sessions")
-        // A space's header: only a holder's tab has them (below the sections on top: scroll to it).
+        // A space's header: only Workspaces has them (below the sections on top: scroll to it).
         let group = app.descendants(matching: .any).matching(identifier: "project").firstMatch
         let row = app.descendants(matching: .any)["session-row"]
         func findGroup() -> Bool {
@@ -223,79 +220,16 @@ final class MauDemoTests: XCTestCase {
         app.swipeDown(); app.swipeDown()
         spaces.tap()
         XCTAssertTrue(spaces.isSelected)
-        XCTAssertTrue(findGroup(), "Herdr does not group")
+        XCTAssertTrue(findGroup(), "Workspaces does not group")
         // Kept for the next launch.
         app.terminate()
         app.launch()
         XCTAssertTrue(spaces.waitForExistence(timeout: 10))
         XCTAssertTrue(spaces.isSelected, "the tab picked is not kept")
-        XCTAssertTrue(findGroup(), "Herdr not shown again")
+        XCTAssertTrue(findGroup(), "Workspaces not shown again")
         app.swipeDown(); app.swipeDown()
         recent.tap()
         XCTAssertTrue(recent.isSelected)
-    }
-
-    /// Sessions in Herdr and in tmux: a tab for each, each holding only its own sessions in its
-    /// own groups (tmux's by its session's name), Recent with all of them; a holder hidden in
-    /// Settings leaves the tabs and Recent, and the last one shown can't be hidden.
-    func testHolderTabs() {
-        continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launchEnvironment["MAU_DEMO"] = "1"
-        app.launchEnvironment["MAU_DEMO_TMUX"] = "1"
-        // Not as launch arguments: those would win over what the app keeps.
-        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
-        app.launch()
-        let herdr = app.buttons["tab-herdr"], tmux = app.buttons["tab-tmux"]
-        let tmuxSwitch = app.switches["holder-tmux"], herdrSwitch = app.switches["holder-herdr"]
-        func flip(_ toggle: XCUIElement) { toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap() }
-        XCTAssertTrue(herdr.waitForExistence(timeout: 10))
-        if !tmux.exists {
-            // A run before stopped with tmux hidden.
-            app.buttons["menu"].tap()
-            XCTAssertTrue(tmuxSwitch.waitForExistence(timeout: 5))
-            flip(tmuxSwitch)
-            app.buttons["settings-done"].tap()
-        }
-        XCTAssertTrue(tmux.waitForExistence(timeout: 10), "no tab for tmux")
-        app.buttons["tab-recent"].tap()
-        XCTAssertLessThan(herdr.frame.minX, tmux.frame.minX, "Herdr's tab is not before tmux's")
-        func row(_ title: String) -> XCUIElement {
-            app.descendants(matching: .any)
-                .matching(NSPredicate(format: "identifier == 'session-row' AND label CONTAINS %@", title)).firstMatch
-        }
-        func header(_ name: String) -> XCUIElement {
-            app.descendants(matching: .any)
-                .matching(NSPredicate(format: "identifier == 'project' AND label CONTAINS %@", name)).firstMatch
-        }
-        XCTAssertTrue(row("Nightly backup").waitForExistence(timeout: 10), "Recent leaves tmux out")
-        XCTAssertTrue(row("Fix flaky login").exists, "Recent leaves Herdr out")
-        tmux.tap()
-        XCTAssertTrue(header("ops").waitForExistence(timeout: 10), "tmux's session is not a group")
-        XCTAssertTrue(row("Disk usage").exists, "tmux's tab is missing a session")
-        XCTAssertFalse(row("Fix flaky login").exists, "Herdr's session in tmux's tab")
-        herdr.tap()
-        XCTAssertTrue(row("Fix flaky login").waitForExistence(timeout: 10))
-        XCTAssertFalse(row("Nightly backup").exists, "tmux's session in Herdr's tab")
-
-        // Hide tmux.
-        app.buttons["menu"].tap()
-        XCTAssertTrue(tmuxSwitch.waitForExistence(timeout: 5), "no switch for tmux in Settings")
-        flip(tmuxSwitch)
-        XCTAssertEqual(tmuxSwitch.value as? String, "0")
-        XCTAssertFalse(herdrSwitch.isEnabled, "the last holder shown can be hidden")
-        app.buttons["settings-done"].tap()
-        XCTAssertTrue(herdr.waitForExistence(timeout: 5))
-        XCTAssertFalse(tmux.exists, "a hidden holder keeps its tab")
-        app.buttons["tab-recent"].tap()
-        XCTAssertTrue(row("Fix flaky login").waitForExistence(timeout: 10))
-        XCTAssertFalse(row("Nightly backup").exists, "a hidden holder's session in Recent")
-        // Shown again, for the next run.
-        app.buttons["menu"].tap()
-        XCTAssertTrue(tmuxSwitch.waitForExistence(timeout: 5))
-        flip(tmuxSwitch)
-        app.buttons["settings-done"].tap()
-        XCTAssertTrue(tmux.waitForExistence(timeout: 5), "tmux's tab is not back")
     }
 
     /// The computer stops answering: a card with the sleeping cat says so over the list.

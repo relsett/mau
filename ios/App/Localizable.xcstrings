@@ -2898,6 +2898,16 @@
         }
       }
     },
+    "Workspaces": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пространства"
+          }
+        }
+      }
+    },
     "Workspace": {
       "localizations": {
         "ru": {
