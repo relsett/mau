@@ -1,7 +1,6 @@
 package com.relsett.mau
 
 import android.content.Context
-import android.content.SharedPreferences
 import android.util.Log
 import com.relsett.mau.core.MauException
 import kotlinx.coroutines.CancellationException
@@ -17,6 +16,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -46,90 +46,60 @@ enum class VoiceEngine(val raw: String) {
 sealed interface Words {
     data class Res(val id: Int, val args: List<Any> = emptyList()) : Words
     data class Text(val text: String) : Words
+    /** A failure, said as everywhere in the app (`sayFor`). */
+    data class Error(val error: Throwable) : Words
 
     fun resolve(context: Context): String = when (this) {
         is Res -> context.getString(id, *args.toTypedArray())
         is Text -> text
+        is Error -> error.sayFor(context)
     }
 
     companion object {
-        /** What to tell you of a failure: the core's errors in iOS's words, others as they came. */
-        fun of(e: Throwable): Words = when (e) {
-            is VoiceException -> e.words
-            is MauException.Unreachable -> Res(R.string.voice_cant_reach)
-            is MauException.Unpaired -> Res(R.string.voice_connect_first)
-            is MauException.TimedOut -> Res(R.string.voice_no_answer)
-            is MauException.Outdated -> Res(R.string.voice_update_host)
-            // A host from before Android's model knows only the iPhone's.
-            is MauException.Rejected -> if (e.text.startsWith("unknown model")) Res(R.string.voice_update_host) else Text(e.text)
-            is MauException.Failed -> Text(e.text)
-            else -> Text(e.message ?: e.javaClass.simpleName)
+        fun of(e: Throwable): Words = when {
+            e is VoiceException -> e.words
+            // A host from before Android's model knows only the iPhone's: it needs an update.
+            e is MauException.Rejected && e.text.startsWith("unknown model") -> Res(R.string.error_outdated)
+            else -> Error(e)
         }
     }
 }
 
 class VoiceException(val words: Words) : Exception(words.toString())
 
-/** Where the voice settings are kept: SharedPreferences, or a map in tests. */
-interface VoicePrefs {
-    fun string(key: String): String?
-    fun bool(key: String): Boolean?
-    fun put(key: String, value: String?)
-    fun put(key: String, value: Boolean)
-
-    class Shared(private val p: SharedPreferences) : VoicePrefs {
-        override fun string(key: String) = p.getString(key, null)
-        override fun bool(key: String) = if (p.contains(key)) p.getBoolean(key, false) else null
-        override fun put(key: String, value: String?) = p.edit().apply { if (value == null) remove(key) else putString(key, value) }.apply()
-        override fun put(key: String, value: Boolean) = p.edit().putBoolean(key, value).apply()
-    }
-
-    class InMemory : VoicePrefs {
-        val values = mutableMapOf<String, Any>()
-        override fun string(key: String) = values[key] as? String
-        override fun bool(key: String) = values[key] as? Boolean
-        override fun put(key: String, value: String?) {
-            if (value == null) values.remove(key) else values[key] = value
-        }
-        override fun put(key: String, value: Boolean) {
-            values[key] = value
-        }
-    }
-}
-
 /**
  * The engine and its settings (VoiceSettings in Voice.swift). The OpenRouter key is kept sealed
  * in `SecretStore`; the rest in the app's preferences.
  */
-class VoiceSettings(private val prefs: VoicePrefs, private val secrets: SecretStore?, private val keyAccount: String = "openrouter") {
+class VoiceSettings(private val prefs: Prefs, private val secrets: SecretStore?, private val keyAccount: String = "openrouter") {
     private val key = runCatching { secrets?.read(keyAccount) }.getOrNull() ?: ""
     private val hasKey = key.isNotEmpty()
-    private val chosen = VoiceEngine.of(prefs.string("voice.engine")) ?: if (hasKey) VoiceEngine.OPEN_ROUTER else VoiceEngine.LOCAL
+    private val chosen = VoiceEngine.of(prefs.voiceEngine) ?: if (hasKey) VoiceEngine.OPEN_ROUTER else VoiceEngine.LOCAL
 
     private val _engine = MutableStateFlow(chosen)
     val engine: StateFlow<VoiceEngine> = _engine
-    private val _model = MutableStateFlow(prefs.string("voice.model") ?: OpenRouter.DEFAULT_MODEL)
+    private val _model = MutableStateFlow(prefs.voiceModel.ifEmpty { OpenRouter.DEFAULT_MODEL })
     val model: StateFlow<String> = _model
     private val _apiKey = MutableStateFlow(key)
     val apiKey: StateFlow<String> = _apiKey
-    private val _sendAtOnce = MutableStateFlow(prefs.bool("voice.sendAtOnce") ?: true)
+    private val _sendAtOnce = MutableStateFlow(prefs.voiceSendAtOnce)
     /** A finished dictation goes to the agent at once; off, it waits in the field for edits. */
     val sendAtOnce: StateFlow<Boolean> = _sendAtOnce
-    private val _keepRecordings = MutableStateFlow(prefs.bool("voice.keepRecordings") ?: false)
+    private val _keepRecordings = MutableStateFlow(prefs.voiceKeepRecordings)
     /** Each dictation and its text go to the Mac, for training speech models. */
     val keepRecordings: StateFlow<Boolean> = _keepRecordings
-    private val _openRouterAgreed = MutableStateFlow(prefs.bool("voice.openRouterAgreed") == true || chosen == VoiceEngine.OPEN_ROUTER || hasKey)
+    private val _openRouterAgreed = MutableStateFlow(prefs.voiceOpenRouterAgreed || chosen == VoiceEngine.OPEN_ROUTER || hasKey)
     /** The person has agreed that takes go to OpenRouter and the model's provider: asked the first time they choose it. */
     val openRouterAgreed: StateFlow<Boolean> = _openRouterAgreed
 
     fun setEngine(e: VoiceEngine) {
         _engine.value = e
-        prefs.put("voice.engine", e.raw)
+        prefs.voiceEngine = e.raw
     }
 
     fun setModel(m: String) {
         _model.value = m
-        prefs.put("voice.model", m)
+        prefs.voiceModel = m
     }
 
     fun setApiKey(k: String) {
@@ -140,17 +110,17 @@ class VoiceSettings(private val prefs: VoicePrefs, private val secrets: SecretSt
 
     fun setSendAtOnce(on: Boolean) {
         _sendAtOnce.value = on
-        prefs.put("voice.sendAtOnce", on)
+        prefs.voiceSendAtOnce = on
     }
 
     fun setKeepRecordings(on: Boolean) {
         _keepRecordings.value = on
-        prefs.put("voice.keepRecordings", on)
+        prefs.voiceKeepRecordings = on
     }
 
     fun agreeToOpenRouter() {
         _openRouterAgreed.value = true
-        prefs.put("voice.openRouterAgreed", true)
+        prefs.voiceOpenRouterAgreed = true
         setEngine(VoiceEngine.OPEN_ROUTER)
     }
 }
@@ -484,7 +454,7 @@ class Dictation(
         drafts.remove(session)
         val sentMs = now()
         app.scope.launch {
-            runCatching { app.backend.send(text.trimEnd('\n'), session, sentMs) }
+            runCatching { withContext(Dispatchers.IO) { app.backend.send(text.trimEnd('\n'), session, sentMs) } }
                 .onFailure { Log.i("mau", "dictation: not sent: ${it.javaClass.simpleName}") }
         }
     }
@@ -588,7 +558,7 @@ class KeptDictations(val dir: File, private val settings: VoiceSettings, private
                         continue
                     }
                     try {
-                        app.backend.keepDictation(id, m.at, m.text, m.engine, wav.path)
+                        withContext(Dispatchers.IO) { app.backend.keepDictation(id, m.at, m.text, m.engine, wav.path) }
                     } catch (e: MauException.Rejected) {
                         Log.i("mau", "dictation: the host refused a kept one, dropped")
                     } catch (e: MauException.Failed) {
@@ -684,17 +654,17 @@ class Voice private constructor(context: Context, launch: Launch) {
     init {
         val test = launch.isTest
         val base = if (test) File(context.cacheDir, "voice-test").apply { deleteRecursively() } else context.noBackupFilesDir
-        val prefs = context.getSharedPreferences(if (test) "voice.test" else "voice", Context.MODE_PRIVATE)
-        if (test) prefs.edit().clear().commit()
+        // A test's launch remembers only while it runs, as AppModel's.
+        val prefs = if (test) Prefs(null) else Prefs(context.getSharedPreferences("mau", Context.MODE_PRIVATE))
         val secrets = SecretStore.keystore(context.noBackupFilesDir)
         val account = if (test) "openrouter.test" else "openrouter"
         if (test) secrets.write("", account)
-        settings = VoiceSettings(VoicePrefs.Shared(prefs), secrets, account)
+        settings = VoiceSettings(prefs, secrets, account)
         DemoModel.enabled = launch.demoModel
         var dictation: Dictation? = null
         whisper = LocalWhisper(
             File(base, "models"),
-            VoicePrefs.Shared(prefs),
+            prefs,
             scope,
             engine = { settings.engine.value },
             transcribing = { dictation?.state?.value?.transcribing == true },

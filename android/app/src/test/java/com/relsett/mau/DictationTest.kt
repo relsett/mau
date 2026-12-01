@@ -48,7 +48,7 @@ class DictationTest {
 
     @Before fun setUp() {
         dir = Files.createTempDirectory("takes").toFile()
-        settings = VoiceSettings(VoicePrefs.InMemory(), null)
+        settings = VoiceSettings(Prefs(null), null)
         heard.clear()
     }
 

@@ -31,7 +31,7 @@ import kotlinx.coroutines.Job as CoJob
 class LocalWhisper(
     /** Models live in `<dir>/<VARIANT>/`. */
     private val dir: File,
-    private val prefs: VoicePrefs,
+    private val prefs: Prefs,
     private val scope: CoroutineScope,
     private val engine: () -> VoiceEngine,
     /** Some take is being transcribed: the model is not let go under it. */
@@ -77,7 +77,7 @@ class LocalWhisper(
     private val file get() = override ?: File(folder, FILE)
 
     /** The copy from the Mac finished (the key) and the file is there. */
-    val isDownloaded: Boolean get() = override?.exists() ?: (prefs.bool(KEY) == true && file.exists())
+    val isDownloaded: Boolean get() = override?.exists() ?: (prefs.voiceModelReady && file.exists())
 
     private var model: Model? = null
     private var preparation: CoJob? = null
@@ -178,7 +178,7 @@ class LocalWhisper(
         model?.let { m -> thread.execute { m.close() } }
         model = null
         folder.deleteRecursively()
-        prefs.put(KEY, null)
+        prefs.voiceModelReady = false
         _state.value = State.NotDownloaded
     }
 
@@ -188,7 +188,7 @@ class LocalWhisper(
                 file
             } else {
                 fetchThroughMac(app)
-                prefs.put(KEY, true)
+                prefs.voiceModelReady = true
                 file
             }
             _state.value = State.Preparing
@@ -210,16 +210,17 @@ class LocalWhisper(
     }
 
     private suspend fun fetchThroughMac(app: Backend?) {
-        if (app == null) throw VoiceException(Words.Res(R.string.voice_connect_first))
+        if (app == null) throw VoiceException(Words.Res(R.string.error_unpaired))
         folder.mkdirs()
         // 1. The Mac gets the file (or already has it).
-        var info = app.modelInfo(VARIANT)
+        // The core answers on its own thread: called off the main one, resumed on it.
+        var info = withContext(Dispatchers.IO) { app.modelInfo(VARIANT) }
         while (!info.ready) {
             _source.value = info.source
             info.error?.let { throw VoiceException(Words.Res(R.string.voice_host_error, listOf(it))) }
             _state.value = State.MacFetching(info.done.toLong(), maxOf(info.total.toLong(), SIZE))
             delay(1_000)
-            info = app.modelInfo(VARIANT)
+            info = withContext(Dispatchers.IO) { app.modelInfo(VARIANT) }
         }
         _source.value = info.source
         // 2. Copy it here, resuming a partial file.
@@ -246,7 +247,7 @@ class LocalWhisper(
                         _state.update { if (it is State.Copying) State.Copying(done + have.toLong(), total) else it }
                     }
                 }
-                val got = app.fetchModelFile(VARIANT, f.path, have.toULong(), dest.path, progress)
+                val got = withContext(Dispatchers.IO) { app.fetchModelFile(VARIANT, f.path, have.toULong(), dest.path, progress) }
                 if (got.toLong() != size) throw VoiceException(Words.Res(R.string.voice_incomplete, listOf(f.path)))
             }
             base += size
@@ -389,7 +390,6 @@ class LocalWhisper(
         const val FILE = "ggml-large-v3-turbo-q8_0.bin"
         /** Its size, for the download button and the progress before the Mac says (models.rs checks it too). */
         const val SIZE = 874_188_075L
-        private const val KEY = "voice.modelReady"
 
         val WHISPER: (File) -> Model = { f ->
             val w = Whisper.load(f)
