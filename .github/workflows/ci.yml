@@ -1,0 +1,42 @@
+# Unit tests on every push and pull request. The UI tests need a simulator, a debug host
+# and tmux; they stay local (scripts/test-ios).
+# Actions are pinned to a commit; Dependabot (.github/dependabot.yml) moves the pins of tagged
+# releases. dtolnay/rust-toolchain has no releases: its pin to master is moved by hand.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # No relay token: a build without one is what people who clone the repo get. The e2e test
+      # needs the real one (and tmux); the rest never reach the relay.
+      - run: 'cargo test --workspace --locked -- --skip e2e::'
+
+  push-relay:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: push
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: push/go.mod
+      - run: go vet ./...
+      - run: go test ./...

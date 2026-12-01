@@ -1,0 +1,20 @@
+[workspace]
+resolver = "3"
+members = ["core", "host"]
+
+[workspace.dependencies]
+iroh = "1.4.1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "io-util"] }
+anyhow = "1"
+
+[profile.release]
+lto = "thin"
+strip = true
+
+# netdev 0.46.3 (via iroh → netwatch 0.19) doesn't build for iOS; backport of the 0.47 fix.
+# Drop once iroh moves to netwatch ≥ 0.20.
+[patch.crates-io]
+netdev = { path = "vendor/netdev" }
+# iroh 1.4.1 retries hole punching every 60 s after a failed attempt; we need ~5 s
+# (vendor/iroh/src/socket/remote_map/remote_state.rs, UPGRADE_INTERVAL).
+iroh = { path = "vendor/iroh" }

@@ -1,0 +1,284 @@
+#!/bin/bash -e
+# README and App Store shots from one real setup: Herdr with scripted demo agents on the
+# laptop side, the Mau app in the simulator on the phone side, both seeing the same sessions.
+#
+#   scripts/readme-shots/run [en] [ru]       (default: en ru)
+#
+# Everything runs apart from your own: a Herdr session "mau-shots" whose HOME is a demo folder
+# (~/mau-sandbox/shots/demo, its own Herdr config, shell prompt and agent transcripts), drawn
+# in a private tmux server (-L mau-shots) and captured as text, never as a screenshot of the
+# Mac; a debug mau-host with that HOME and its own config dir; a simulator of its own
+# ("Mau Shots", iPhone 17 Pro Max). The agents are scripts/readme-shots/demo-agent installed
+# as claude, codex and omp: no real agent runs. Captures go to $SHOTS_RAW (default
+# build/readme-shots/raw/<lang>); then scripts/readme-shots/compose.py renders the frames
+# (SHOTS_README_OUT, SHOTS_STORE_OUT: where to).
+# Needs tmux, herdr, Google Chrome (compose) and, in a fresh worktree, the core framework and
+# the Xcode project first: scripts/build-ios-core && (cd ios && xcodegen generate).
+cd "$(dirname "$0")/../.."
+ROOT=$PWD
+source "$HOME/.cargo/env"
+SB=$HOME/mau-sandbox/shots
+D=$SB/demo
+RAWBASE=${SHOTS_RAW:-$ROOT/build/readme-shots/raw}
+DD=$SB/dd
+COLS=${SHOTS_COLS:-112}
+ROWS=${SHOTS_ROWS:-34}
+SOCK=$D/.config/herdr/sessions/mau-shots/herdr.sock
+LANGS=${*:-en ru}
+PROMPT="Add pull-to-refresh to the inbox screen"
+VOICE="Nice. Now show a small Offline badge on drafts that haven't synced yet."
+INSTALL="curl --proto '=https' --tlsv1.2 -fsSL https://github.com/relsett/mau/releases/latest/download/install.sh | sh"
+# The demo projects. The phone writes /Users/<anyone>/... as ~/..., so /Users/Shared/src/website
+# reads ~/src/website there; the folder is ours only while it carries the marker, and goes at
+# the end.
+PROJ=${SHOTS_PROJECTS:-/Users/Shared/src}
+
+mkdir -p "$SB"
+# The host, and the app with its UI tests, from this checkout (SHOTS_NO_BUILD=1 skips it).
+if [ -z "${SHOTS_NO_BUILD:-}" ]; then
+  cargo build -q -p mau-host
+  (cd ios && xcodebuild build-for-testing -scheme Mau -destination "generic/platform=iOS Simulator" -derivedDataPath "$DD" \
+    > "$SB/build.log" 2>&1) || { tail -30 "$SB/build.log"; exit 1; }
+fi
+
+H() { env HOME="$D" herdr --session mau-shots "$@"; }
+json() { python3 -c "import json,sys; d=json.load(sys.stdin); print(eval(sys.argv[1]))" "$1"; }
+HOST_PID=
+XB=
+
+stop_all() {
+  [ -n "$XB" ] && kill $XB 2>/dev/null || true
+  [ -n "$HOST_PID" ] && kill $HOST_PID 2>/dev/null || true
+  HOST_PID=
+  if [ -S "$SOCK" ]; then H server stop >/dev/null 2>&1 || true; fi
+  tmux -L mau-shots kill-server 2>/dev/null || true
+  # Our session only: its server runs with the demo HOME.
+  pkill -f "herdr --session mau-shots" 2>/dev/null || true
+  sleep 1
+}
+drop_projects() {
+  [ -e "$PROJ/.mau-shots" ] || return 0
+  rm -rf "$PROJ/website" "$PROJ/api" "$PROJ/mobile" "$PROJ/.mau-shots"
+  rmdir "$PROJ" 2>/dev/null || true
+}
+trap 'stop_all; drop_projects' EXIT
+if [ -e "$PROJ" ] && [ ! -e "$PROJ/.mau-shots" ]; then echo "$PROJ exists and is not ours: set SHOTS_PROJECTS" >&2; exit 1; fi
+
+# --- the demo home: neutral prompt, demo projects, the stand-in agents first on PATH
+demo_home() {
+  rm -rf "$D"
+  mkdir -p "$D/bin" "$D/.config/herdr" "$D/tmp"
+  printf 'onboarding = false\n' > "$D/.config/herdr/config.toml"
+  cat > "$D/.zshrc" <<'EOF'
+export PATH="$HOME/bin:$PATH"
+PROMPT='%F{green}❯%f '
+RPROMPT=''
+unsetopt PROMPT_SP
+EOF
+  touch "$D/.zshenv" "$D/.zprofile" "$D/.zlogin"
+  for k in claude codex omp; do ln -s "$ROOT/scripts/readme-shots/demo-agent" "$D/bin/$k"; done
+  # This machine's name stays out of the pairing code: a neutral one first on the host's PATH.
+  mkdir -p "$SB/bin"
+  printf '#!/bin/sh\necho macbook\n' > "$SB/bin/hostname"; chmod +x "$SB/bin/hostname"
+  drop_projects
+  mkdir -p "$PROJ"; touch "$PROJ/.mau-shots"
+  mkdir -p "$PROJ/website/src/components" "$PROJ/website/src/pages" "$PROJ/api/src/routes" "$PROJ/api/src/middleware" "$PROJ/mobile/src/screens" "$PROJ/mobile/src/drafts"
+  cat > "$PROJ/website/src/components/PricingTable.tsx" <<'EOF'
+import { PricingCard } from "./PricingCard";
+
+const tiers = [
+  { name: "Basic", monthly: 9 },
+  { name: "Pro", monthly: 29 },
+];
+
+export function PricingTable() {
+  return <div className="tiers">{tiers.map((t) => <PricingCard key={t.name} {...t} />)}</div>;
+}
+EOF
+  echo 'export default function Pricing() { return null; }' > "$PROJ/website/src/pages/pricing.tsx"
+  echo 'export const search = () => {};' > "$PROJ/api/src/routes/search.ts"
+  echo 'export function InboxScreen() { return null; }' > "$PROJ/mobile/src/screens/InboxScreen.tsx"
+  echo 'export const drafts = [];' > "$PROJ/mobile/src/drafts/store.ts"
+}
+
+# --- Herdr in a private tmux, three workspaces, an agent in each
+start_herdr() {
+  (cd "$D" && env -i HOME="$D" USER=demo LOGNAME=demo SHELL=/bin/zsh TERM=xterm-256color COLORTERM=truecolor \
+    LANG=en_US.UTF-8 PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin \
+    tmux -L mau-shots -f /dev/null new-session -d -s shots -x $COLS -y $ROWS "herdr --session mau-shots")
+  tmux -L mau-shots set -g status off >/dev/null
+  for _ in $(seq 40); do [ -S "$SOCK" ] && H workspace list >/dev/null 2>&1 && break; sleep 0.5; done
+  sleep 1
+  local first; first=$(H workspace list | json 'd["result"]["workspaces"][0]["workspace_id"]')
+  for ws in website api mobile; do
+    local r; r=$(H workspace create --cwd "$PROJ/$ws" --label $ws --no-focus)
+    eval "WS_$ws=$(echo "$r" | json 'd["result"]["workspace"]["workspace_id"]')"
+    eval "PANE_$ws=$(echo "$r" | json 'd["result"]["root_pane"]["pane_id"]')"
+  done
+  H workspace close "$first" >/dev/null
+  sleep 2
+  H pane run "$PANE_website" "clear; claude" >/dev/null
+  H pane run "$PANE_api" "clear; codex" >/dev/null
+  H pane run "$PANE_mobile" "clear; omp" >/dev/null
+  H workspace focus "$WS_website" >/dev/null
+  H agent focus "$PANE_website" >/dev/null 2>&1 || true
+  # The website agent stops at its question; the api one works; the mobile one is done.
+  for _ in $(seq 60); do
+    H agent get "$PANE_website" 2>/dev/null | grep -q '"agent_status":"blocked"' && break
+    sleep 0.5
+  done
+  name_tabs
+  sleep 2
+}
+
+# Herdr 0.9.1 shows a tab by its number ("1") in its tab bar: named after its agent here, as
+# you would name it.
+name_tabs() {
+  H agent list 2>/dev/null | python3 -c "
+import json,sys
+for a in json.load(sys.stdin)['result']['agents']:
+    if a.get('terminal_title_stripped'): print(a['tab_id'] + '\t' + a['terminal_title_stripped'].lstrip('π> ').strip())" |
+  while IFS=$'\t' read -r tab title; do
+    H tab get "$tab" 2>/dev/null | grep -qE '"label":"[0-9]+"' && H tab rename "$tab" "$title" >/dev/null || true
+  done
+  return 0
+}
+
+laptop() {  # laptop <name> [session]: Herdr's (or the terminal's) screen as text with its colors, nothing of the Mac
+  tmux -L mau-shots capture-pane -e -p -t "${2:-shots}" > "$RAW/$1.ansi"
+}
+
+start_host() {
+  mkdir -p "$D/.config/mau"
+  env HOME="$D" MAU_CONFIG_DIR="$D/.config/mau" HERDR_SOCKET="$SOCK" MAU_TMUX_SOCKET=mau-shots-none \
+    MAU_CLAUDE_AGENTS_DIR="$D/.claude-agents" MAU_CLAUDE_TMP="$D/tmp/claude" MAU_PUSH_URL=http://127.0.0.1:9/v1/send \
+    PATH="$SB/bin:$D/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin" \
+    "$ROOT/target/debug/mau-host" > "$SB/host.out" 2> "$SB/host.log" &
+  HOST_PID=$!
+  for _ in $(seq 60); do grep -q '^serving' "$SB/host.log" 2>/dev/null && break; sleep 0.5; done
+  grep -q '^serving' "$SB/host.log" || { cat "$SB/host.log"; exit 1; }
+  # A terminal of the demo, as after the install: the one-liner, then this host's own pairing
+  # QR, waiting for the phone. (The installer itself is not run: it would install a host for
+  # real.) Its ticket pairs the simulator. The config folder is given relative, so the path it
+# prints names no one.
+  printf '%s' "$INSTALL" > "$SB/install-line"
+  cat > "$SB/install-view" <<VIEW
+printf '\\033[32m❯\\033[0m %s\\n' "\$(cat "$SB/install-line")"
+cd "$D" && env HOME="$D" MAU_CONFIG_DIR=.config/mau PATH="$SB/bin:/usr/bin:/bin" "$ROOT/target/debug/mau-host" pair
+printf '\\033[32m❯\\033[0m '
+exec sleep 86400
+VIEW
+  (cd "$D" && tmux -L mau-shots new-session -d -s term -x 120 -y 46 "sh $SB/install-view")
+  TICKET=
+  for _ in $(seq 40); do
+    TICKET=$(tmux -L mau-shots capture-pane -J -p -t term | grep -m1 -oE '^mau1:[^#[:space:]]+' || true)
+    [ -n "$TICKET" ] && break; sleep 0.5
+  done
+  [ -n "$TICKET" ] || { tmux -L mau-shots capture-pane -p -t term; cat "$SB/host.log"; exit 1; }
+}
+
+sim() {
+  UDID=$(xcrun simctl list devices | grep -m1 "Mau Shots (" | grep -oE '[0-9A-F-]{36}' || true)
+  if [ -z "$UDID" ]; then
+    UDID=$(xcrun simctl create "Mau Shots" com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max \
+      "$(xcrun simctl list runtimes | grep -m1 -oE 'com.apple.CoreSimulator.SimRuntime.iOS-[0-9-]+')")
+  fi
+  xcrun simctl boot "$UDID" 2>/dev/null || true
+  xcrun simctl bootstatus "$UDID" >/dev/null
+  xcrun simctl ui "$UDID" appearance light
+  # No swipe-typing introduction over the keyboard.
+  for k in DidShowContinuousPathIntroduction; do
+    xcrun simctl spawn "$UDID" defaults write com.apple.keyboard.preferences $k -bool true
+  done
+  # No red underlines under the typed message.
+  for k in KeyboardCheckSpelling KeyboardAutocorrection KeyboardPrediction; do
+    xcrun simctl spawn "$UDID" defaults write com.apple.keyboard.preferences $k -bool false
+  done
+  xcrun simctl status_bar "$UDID" override --time 9:41 --dataNetwork wifi --wifiMode active --wifiBars 3 \
+    --cellularMode active --cellularBars 4 --batteryState charged --batteryLevel 100
+  # A fresh app every run: paired with this run's host only.
+  xcrun simctl uninstall "$UDID" com.relsett.mau 2>/dev/null || true
+}
+
+run_lang() {
+  local lang=$1
+  RAW=$RAWBASE/$lang
+  rm -rf "$RAW"; mkdir -p "$RAW/phone" "$RAW/sync"
+  stop_all
+  demo_home
+  start_herdr
+  start_host
+  echo "[$lang] herdr up, host up"
+  sleep 3
+  laptop l1-start
+  sim
+  (cd ios && TEST_RUNNER_MAU_TICKET=$TICKET TEST_RUNNER_SHOT_DIR=$RAW/phone TEST_RUNNER_SYNC_DIR=$RAW/sync \
+    TEST_RUNNER_SHOT_LANG=$lang TEST_RUNNER_SHOT_PROMPT="$PROMPT" TEST_RUNNER_SHOT_VOICE="$VOICE" \
+    xcodebuild test-without-building -scheme Mau -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$DD" \
+    -only-testing:MauUITests/MauReadmeShots > "$RAW/xcode.log" 2>&1) &
+  XB=$!
+  xcrun simctl spawn "$UDID" log stream --style compact --predicate 'process == "Mau"' > "$RAW/app.log" 2>&1 &
+  LOGP=$!
+  local got_l= got_q= got_a= got_v= got_s=
+  for _ in $(seq 900); do
+    if [ -z "$got_l" ] && [ -e "$RAW/sync/list" ]; then sleep 1; laptop l0-install term; got_l=1; echo "[$lang] paired"; fi
+    if [ -z "$got_v" ] && [ -e "$RAW/sync/voice" ]; then
+      got_v=1
+      H workspace focus "$WS_mobile" >/dev/null; H agent focus "$PANE_mobile" >/dev/null 2>&1 || true
+      sleep 1; laptop l3-voice; echo "[$lang] voice"
+      H workspace focus "$WS_website" >/dev/null; H agent focus "$PANE_website" >/dev/null 2>&1 || true
+    fi
+    if [ -z "$got_q" ] && [ -e "$RAW/sync/question" ]; then laptop l2-question; got_q=1; echo "[$lang] question"; fi
+    if [ -z "$got_a" ] && [ -e "$RAW/sync/answered" ]; then laptop l3-answered; got_a=1; echo "[$lang] answered"; fi
+    if [ -z "$got_s" ] && [ -e "$RAW/sync/started" ]; then
+      got_s=1
+      # Back at the laptop: the agent the phone started, in the workspace it picked.
+      local new; new=$(H agent list | python3 -c "
+import json,sys
+for a in json.load(sys.stdin)['result']['agents']:
+    if a['workspace_id']=='$WS_mobile' and a['pane_id']!='$PANE_mobile': print(a['pane_id'])")
+      echo "[$lang] new agent: $new"
+      H workspace focus "$WS_mobile" >/dev/null
+      [ -n "$new" ] && H agent focus "$new" >/dev/null 2>&1 || true
+      sleep 2
+      laptop l4-new
+      H workspace focus "$WS_website" >/dev/null
+      H agent focus "$PANE_website" >/dev/null 2>&1 || true
+      sleep 2
+      laptop l5-website
+      H workspace focus "$WS_mobile" >/dev/null
+      [ -n "$new" ] && H agent focus "$new" >/dev/null 2>&1 || true
+      sleep 1
+      touch "$RAW/sync/laptop"
+    fi
+    name_tabs
+    [ -e "$RAW/sync/done" ] && break
+    kill -0 $XB 2>/dev/null || break
+    sleep 1
+  done
+  echo "[$lang] loop ended: $(ls "$RAW/sync" | tr '\n' ' ') xcodebuild alive: $(kill -0 $XB 2>/dev/null && echo yes || echo no)"
+  sleep 3; kill $XB $LOGP 2>/dev/null || true; XB=
+  grep -E "Test Case .*(passed|failed)|error:|XCTAssert" "$RAW/xcode.log" | sed 's/^.*Test Case/Test Case/' | head -20
+  ls "$RAW/phone"
+  stop_all
+}
+
+# SHOTS_HERDR_ONLY=1: only the laptop side, left running (to look at it with
+# `tmux -L mau-shots attach`); stop it with the next run.
+if [ -n "${SHOTS_HERDR_ONLY:-}" ]; then
+  RAW=$RAWBASE/herdr; mkdir -p "$RAW"; stop_all; demo_home; start_herdr; laptop l1-start; trap - EXIT; exit
+fi
+for lang in $LANGS; do run_lang $lang; done
+trap - EXIT
+stop_all
+drop_projects
+# The app goes with its pairing; the simulator stays for the next run.
+xcrun simctl uninstall "$UDID" com.relsett.mau 2>/dev/null || true
+xcrun simctl shutdown "$UDID" 2>/dev/null || true
+
+# The frames: README (2000 px, 1000 px JPEG) and the App Store set (1320x2868 per language).
+VENV=$ROOT/build/.venv
+[ -x "$VENV/bin/python" ] || { python3 -m venv "$VENV" && "$VENV/bin/pip" -q install pillow; }
+"$VENV/bin/python" -I scripts/readme-shots/compose.py "$RAWBASE" "${SHOTS_README_OUT:-$ROOT/build/readme-shots/readme}" \
+  "${SHOTS_STORE_OUT:-$ROOT/build/readme-shots/appstore}"
+echo "frames in ${SHOTS_README_OUT:-build/readme-shots/readme} and ${SHOTS_STORE_OUT:-build/readme-shots/appstore}"

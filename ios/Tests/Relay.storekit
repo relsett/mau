@@ -1,0 +1,38 @@
+{
+  "identifier" : "5C2A1E7F",
+  "nonRenewingSubscriptions" : [
+
+  ],
+  "products" : [
+    {
+      "displayPrice" : "9.99",
+      "familyShareable" : false,
+      "internalID" : "6700000001",
+      "localizations" : [
+        {
+          "description" : "Use the Mau relay for good, on all your devices.",
+          "displayName" : "Mau relay",
+          "locale" : "en_US"
+        }
+      ],
+      "productID" : "com.relsett.mau.relay",
+      "referenceName" : "Mau relay",
+      "type" : "NonConsumable"
+    }
+  ],
+  "settings" : {
+    "_failTransactionsEnabled" : false,
+    "_locale" : "en_US",
+    "_storefront" : "USA",
+    "_storeKitErrors" : [
+
+    ]
+  },
+  "subscriptionGroups" : [
+
+  ],
+  "version" : {
+    "major" : 4,
+    "minor" : 0
+  }
+}

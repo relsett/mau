@@ -1,0 +1,55 @@
+#!/bin/bash -e
+# iOS UI tests against a real host that sees only a private tmux server running the fake
+# agent. Usage: scripts/test-ios [simulator name]   (default: first available iPhone)
+# SECOND=1 starts a second host too (its own config, tmux and agent "Server session" in
+# folder server-project), paired as a second computer: test40_secondComputer.
+cd "$(dirname "$0")/.."
+source "$HOME/.cargo/env"
+SIM=${1:-$(xcrun simctl list devices available | grep -m1 -oE 'iPhone [^(]+' | sed 's/ *$//')}
+WORK=$(mktemp -d)
+SOCK=mau-ui-$$
+FAKE="python3 $PWD/scripts/fake-agent/claude"
+# The stand-in agent writes a Claude-format transcript here and registers itself.
+export MAU_CLAUDE_PROJECTS=$WORK/projects MAU_CLAUDE_AGENTS_DIR=$WORK/agents FAKE_WRITE_DELAY=3
+cleanup() { [ -n "${KEEP:-}" ] && cp -R "$WORK/result.xcresult" "$WORK/log" "$WORK/xcode.log" "$KEEP/" 2>/dev/null; [ -n "${KEEP:-}" ] && cp "$WORK/second/log" "$KEEP/log2" 2>/dev/null; kill $HOST ${HOST2:-} 2>/dev/null || true; tmux -L $SOCK kill-server 2>/dev/null || true; tmux -L $SOCK-2 kill-server 2>/dev/null || true; rm -rf "$WORK"; }
+trap cleanup EXIT
+
+cargo build -q -p mau-host
+mkdir -p "$WORK/project"
+tmux -L $SOCK new-session -d -s fake -c "$WORK/project" "$FAKE"
+MAU_CLAUDE_TMP=/private/tmp/claude-fake MAU_CODEX_SESSIONS=$WORK/codex MAU_CONFIG_DIR=$WORK MAU_UPLOADS_DIR=$WORK/.config/mau/uploads MAU_CLAUDE_STATUS=$WORK/status MAU_CLAUDE_HOOKS=$WORK/hooks MAU_TMUX_SOCKET=$SOCK MAU_NO_HERDR=1 MAU_AGENT_COMMAND="$FAKE" \
+  target/debug/mau-host > "$WORK/out" 2> "$WORK/log" &
+HOST=$!
+for _ in $(seq 60); do grep -q '^serving' "$WORK/log" 2>/dev/null && break; sleep 0.5; done
+grep -q '^serving' "$WORK/log" || { cat "$WORK/log"; exit 1; }
+# A QR good for one phone: the simulator pairs with it on the first launch.
+TICKET=$(MAU_CONFIG_DIR=$WORK target/debug/mau-host pair 2>/dev/null | grep -m1 '^mau1:') || { cat "$WORK/log"; exit 1; }
+echo "host up: $TICKET, simulator: $SIM"
+TICKET2=
+if [ -n "${SECOND:-}" ]; then
+  W2=$WORK/second
+  mkdir -p "$W2/server-project"
+  FAKE2="env FAKE_TITLE='Server session' MAU_CLAUDE_PROJECTS=$W2/projects MAU_CLAUDE_AGENTS_DIR=$W2/agents $FAKE"
+  tmux -L $SOCK-2 new-session -d -s fake -c "$W2/server-project" "$FAKE2"
+  MAU_CLAUDE_PROJECTS=$W2/projects MAU_CLAUDE_AGENTS_DIR=$W2/agents MAU_CLAUDE_TMP=/private/tmp/claude-fake2 MAU_CODEX_SESSIONS=$W2/codex MAU_CONFIG_DIR=$W2 MAU_UPLOADS_DIR=$W2/.config/mau/uploads MAU_CLAUDE_STATUS=$W2/status MAU_CLAUDE_HOOKS=$W2/hooks MAU_TMUX_SOCKET=$SOCK-2 MAU_NO_HERDR=1 MAU_AGENT_COMMAND="$FAKE2" \
+    target/debug/mau-host > "$W2/out" 2> "$W2/log" &
+  HOST2=$!
+  for _ in $(seq 60); do grep -q '^serving' "$W2/log" 2>/dev/null && break; sleep 0.5; done
+  grep -q '^serving' "$W2/log" || { cat "$W2/log"; exit 1; }
+  TICKET2=$(MAU_CONFIG_DIR=$W2 target/debug/mau-host pair 2>/dev/null | grep -m1 '^mau1:' | cut -d'#' -f1) || { cat "$W2/log"; exit 1; }
+  echo "second host up: $TICKET2"
+fi
+cd ios
+# xcodebuild may hang after the run on this Mac: watch for the summary line and stop it.
+TEST_RUNNER_MAU_TICKET=$TICKET TEST_RUNNER_MAU_TICKET2=$TICKET2 TEST_RUNNER_MAU_TICKET2_NAME=UITestServer xcodebuild test -scheme Mau \
+  -destination "platform=iOS Simulator,name=$SIM" ${ONLY:--only-testing:MauUITests/MauUITests} \
+  -resultBundlePath "$WORK/result.xcresult" > "$WORK/xcode.log" 2>&1 &
+XB=$!
+for _ in $(seq 900); do
+  grep -q "Test Suite '.*tests' \(passed\|failed\)" "$WORK/xcode.log" && break
+  kill -0 $XB 2>/dev/null || break
+  sleep 1
+done
+sleep 2; kill $XB 2>/dev/null || true
+grep -E "Test Case .*(passed|failed)|error:|Executed|All tests" "$WORK/xcode.log" | sed 's/^.*Test Case/Test Case/'
+grep -q "Executed [0-9]* tests\{0,1\}, with 0 failures" "$WORK/xcode.log" && ! grep -q "failed (" "$WORK/xcode.log"

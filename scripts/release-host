@@ -1,0 +1,124 @@
+#!/bin/bash -e
+# Builds mau-host, signs it with Developer ID, notarizes it and packs dist/ for scripts/install.sh,
+# with the Linux builds (x86_64 and arm64, cross-built with cargo-zigbuild) next to it.
+#   scripts/release-host            build, sign, notarize → dist/ (nothing is published)
+#   UPLOAD=1 scripts/release-host   also publish dist/ as the GitHub release host-v<version>
+#                                   (`version` in host/Cargo.toml), marked latest
+# Publishing creates that release (and its tag, on the commit built) and nothing else: no
+# server is touched. A tag that exists already stops it, so each release first bumps the
+# version in host/Cargo.toml, merged into main; it builds only a clean checkout of a commit
+# in GitHub's main.
+cd "$(dirname "$0")/.."
+source "$HOME/.cargo/env"
+# Who signs and notarizes come from the environment:
+#   MAU_SIGN_IDENTITY  "Developer ID Application: Your Name (TEAMID)" (see: security find-identity -v -p codesigning)
+#   MAU_ASC_KEY_ID     App Store Connect API key ID; its key is ~/.appstoreconnect/private_keys/AuthKey_<ID>.p8
+#   MAU_ASC_ISSUER     App Store Connect API issuer ID
+#   MAU_HOST_SIGNING_KEY  the ed25519 ssh key the Linux archives are signed with
+#                         (default ~/.config/mau/host-signing-key); install.sh carries its public half
+# UPLOAD=1 also needs gh, signed in with the right to create releases in REPO (install.sh's).
+need() { [[ -n ${!1} ]] || { echo "Set $1: $2" >&2; exit 1; }; }
+need MAU_SIGN_IDENTITY 'the codesigning identity, "Developer ID Application: Your Name (TEAMID)"'
+need MAU_ASC_KEY_ID 'the App Store Connect API key ID (for notarization)'
+need MAU_ASC_ISSUER 'the App Store Connect API issuer ID (for notarization)'
+ASC_KEY=$HOME/.appstoreconnect/private_keys/AuthKey_$MAU_ASC_KEY_ID.p8
+[[ -f $ASC_KEY ]] || { echo "No App Store Connect key at $ASC_KEY" >&2; exit 1; }
+SIGNING_KEY=${MAU_HOST_SIGNING_KEY:-$HOME/.config/mau/host-signing-key}
+[[ -f $SIGNING_KEY ]] || { echo "No key to sign the Linux archives with at $SIGNING_KEY (set MAU_HOST_SIGNING_KEY)" >&2; exit 1; }
+# Checked before anything is built: a key install.sh would turn away stops the release at once.
+SIGNER=$(sed -n "s/^SIGNER='\(.*\)'$/\1/p" scripts/install.sh)
+[[ $SIGNER == "mau-host $(ssh-keygen -y -f "$SIGNING_KEY" | cut -d' ' -f1-2)" ]] \
+  || { echo "$SIGNING_KEY is not the key in scripts/install.sh (SIGNER)" >&2; exit 1; }
+IDENTITY=$MAU_SIGN_IDENTITY
+ASC=(--key "$ASC_KEY" --key-id "$MAU_ASC_KEY_ID" --issuer "$MAU_ASC_ISSUER")
+
+# The release: its repository is the one install.sh downloads from, its tag the host's version.
+REPO=$(sed -n "s/^REPO='\(.*\)'$/\1/p" scripts/install.sh)
+VERSION=$(sed -n 's/^version = "\(.*\)"$/\1/p' host/Cargo.toml | head -1)
+[[ -n $REPO && -n $VERSION ]] || { echo "No REPO in scripts/install.sh or no version in host/Cargo.toml" >&2; exit 1; }
+grep -qx "TAG=''" scripts/install.sh || { echo "scripts/install.sh has no TAG='' line to fill in" >&2; exit 1; }
+TAG=host-v$VERSION
+COMMIT=$(git rev-parse HEAD)
+# What install.sh fetches, and nothing else (the Mac archive has no .sig: its Developer ID is checked).
+ASSETS=(mau-host.tar.gz mau-host.tar.gz.sha256)
+for arch in x86_64 aarch64; do
+  ASSETS+=("mau-host-linux-$arch.tar.gz" "mau-host-linux-$arch.tar.gz.sha256" "mau-host-linux-$arch.tar.gz.sig")
+done
+ASSETS+=(install.sh)
+# A tag of that name, or a release (a draft has no tag yet). GitHub not answering stops it.
+tag_taken() {
+  local refs
+  refs=$(gh api "repos/$REPO/git/matching-refs/tags/$TAG" --jq ".[] | select(.ref == \"refs/tags/$TAG\") | .ref") \
+    || { echo "Could not ask GitHub about $TAG" >&2; exit 1; }
+  [[ -n $refs ]] || gh release view "$TAG" -R "$REPO" >/dev/null 2>&1
+}
+if [[ -n $UPLOAD ]]; then
+  command -v gh >/dev/null || { echo "UPLOAD=1 needs gh (brew install gh)" >&2; exit 1; }
+  gh auth status >/dev/null 2>&1 || { echo "gh is not signed in (gh auth login)" >&2; exit 1; }
+  # Checked before the build, which takes a while; checked again just before publishing.
+  ! tag_taken || { echo "$TAG is taken in $REPO: bump the version in host/Cargo.toml" >&2; exit 1; }
+  # The tag goes on the commit built: one with changes left out of it, or not in main, would
+  # name sources that are not what the release carries.
+  [[ -z $(git status --porcelain) ]] || { echo "Uncommitted or untracked files: release from a clean checkout of main" >&2; exit 1; }
+  case $(gh api "repos/$REPO/compare/main...$COMMIT" --jq .status 2>/dev/null) in
+  identical | behind) ;;
+  *) echo "$COMMIT is not in $REPO's main: release from main" >&2; exit 1 ;;
+  esac
+fi
+
+MAU_REQUIRE_RELAY_TOKEN=1 cargo build --release -p mau-host
+rm -rf dist && mkdir dist
+cp target/release/mau-host dist/
+codesign --force --options runtime --timestamp --sign "$IDENTITY" --identifier app.mau.host dist/mau-host
+ditto -c -k dist/mau-host dist/notarize.zip
+xcrun notarytool submit dist/notarize.zip "${ASC[@]}" --wait --timeout 30m | tee dist/notarize.log
+grep -q "status: Accepted" dist/notarize.log || { echo "Notarization failed"; exit 1; }
+rm dist/notarize.zip dist/notarize.log
+tar -C dist -czf dist/mau-host.tar.gz mau-host
+(cd dist && shasum -a 256 mau-host.tar.gz > mau-host.tar.gz.sha256)
+# Linux: glibc 2.31 and newer (Ubuntu 20.04, Debian 11 and on).
+command -v cargo-zigbuild >/dev/null || { echo "Install cargo-zigbuild (brew install zig; cargo install cargo-zigbuild)" >&2; exit 1; }
+for arch in x86_64 aarch64; do
+  cargo zigbuild -q --release -p mau-host --target "$arch-unknown-linux-gnu.2.31"
+  mkdir -p "dist/linux-$arch"
+  cp "target/$arch-unknown-linux-gnu/release/mau-host" "dist/linux-$arch/"
+  tar -C "dist/linux-$arch" -czf "dist/mau-host-linux-$arch.tar.gz" mau-host
+  rm -rf "dist/linux-$arch"
+  (cd dist && shasum -a 256 "mau-host-linux-$arch.tar.gz" > "mau-host-linux-$arch.tar.gz.sha256")
+  # A detached signature install.sh checks against SIGNER (namespace mau-host): .tar.gz.sig.
+  ssh-keygen -q -Y sign -f "$SIGNING_KEY" -n mau-host "dist/mau-host-linux-$arch.tar.gz"
+  ssh-keygen -q -Y verify -f <(echo "$SIGNER") -I mau-host -n mau-host \
+    -s "dist/mau-host-linux-$arch.tar.gz.sig" < "dist/mau-host-linux-$arch.tar.gz" >/dev/null
+done
+# The published install.sh names its own release, so it always fetches these archives.
+sed "s|^TAG=''$|TAG='$TAG'|" scripts/install.sh > dist/install.sh
+grep -qx "TAG='$TAG'" dist/install.sh
+for f in "${ASSETS[@]}"; do [[ -s dist/$f ]] || { echo "dist/$f is missing" >&2; exit 1; }; done
+echo "dist/ for $TAG ($COMMIT): ${ASSETS[*]}"
+
+[[ -n $UPLOAD ]] || { echo "Not published (UPLOAD=1 publishes it to $REPO)"; exit 0; }
+! tag_taken || { echo "$TAG was taken while building: not publishing" >&2; exit 1; }
+# gh creates it as a draft, uploads every file, then publishes it: nobody sees it half-uploaded.
+(cd dist && gh release create "$TAG" "${ASSETS[@]}" -R "$REPO" --target "$COMMIT" --latest \
+  --title "Mau host $VERSION" --notes "The Mau host for macOS (Apple silicon) and Linux (x86_64, arm64). To install or update it:
+
+\`\`\`sh
+curl --proto '=https' --tlsv1.2 -fsSL https://github.com/$REPO/releases/latest/download/install.sh | sh
+\`\`\`
+
+The Mac binary is signed with Developer ID and notarized; each Linux archive has an \`ssh-keygen\` signature (\`.sig\`, namespace \`mau-host\`) that install.sh checks.")
+[[ $(gh api "repos/$REPO/releases/latest" --jq .tag_name) == "$TAG" ]] || gh release edit "$TAG" -R "$REPO" --latest >/dev/null
+[[ $(gh api "repos/$REPO/releases/latest" --jq .tag_name) == "$TAG" ]] || { echo "$TAG is not the latest release" >&2; exit 1; }
+diff <(printf '%s\n' "${ASSETS[@]}" | sort) <(gh release view "$TAG" -R "$REPO" --json assets --jq '.assets[].name' | sort) \
+  || { echo "$TAG does not carry exactly the files above" >&2; exit 1; }
+echo "OK $TAG published: https://github.com/$REPO/releases/tag/$TAG"
+# What people run, as they run it: without signing in, which works once the repository is public.
+url=https://github.com/$REPO/releases/latest/download
+for _ in $(seq 1 10); do
+  if curl --proto '=https' --tlsv1.2 -fsSL "$url/install.sh" 2>/dev/null | grep -qx "TAG='$TAG'"; then
+    echo "OK $url/install.sh is $TAG's"; exit 0
+  fi
+  sleep 6
+done
+echo "$TAG is published, but $url/install.sh does not give its install.sh to everyone (is the repository public?). Do not release again: fix that, then check the line." >&2
+exit 1

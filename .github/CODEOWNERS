@@ -1,0 +1,15 @@
+# Code that runs on a contributor's or the maintainer's machine as soon as a branch is checked
+# out or built (agent hooks, scripts, build scripts), the CI and the server deploys are the
+# maintainer's to review; so is everything else. A review is required only once the ruleset on
+# main asks for a code owner's review.
+*                   @relsett
+
+/.claude/           @relsett
+/.github/           @relsett
+/scripts/           @relsett
+/relay/             @relsett
+/push/deploy        @relsett
+/vendor/            @relsett
+**/build.rs         @relsett
+/AGENTS.md          @relsett
+/CLAUDE.md          @relsett

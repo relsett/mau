@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""Generate app-icon candidates through OpenRouter's image models.
+
+Usage: scripts/icon-gen <out dir> [n per prompt]
+The key comes from OPENROUTER_API_KEY, the file OPENROUTER_KEY_FILE, or ~/.config/mau/openrouter.key.
+Model: ICON_MODEL (default google/gemini-2.5-flash-image).
+"""
+import base64, json, os, sys, urllib.request, pathlib
+
+OUT = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "icon-out")
+N = int(sys.argv[2]) if len(sys.argv) > 2 else 2
+MODEL = os.environ.get("ICON_MODEL", "google/gemini-2.5-flash-image")
+key_file = os.environ.get("OPENROUTER_KEY_FILE") or str(pathlib.Path.home() / ".config/mau/openrouter.key")
+key = os.environ.get("OPENROUTER_API_KEY") or pathlib.Path(key_file).read_text().strip().split()[-1]
+
+STYLE = ("Full-bleed square artwork for a premium iOS app icon: the painting itself runs off all four edges, there is NO white or grey area anywhere, the background fills the "
+         "entire canvas edge to edge. Do not draw an icon shape, rounded corners, a frame, a border or white "
+         "margins (iOS masks the corners itself). No text, no letters. Bold, simple silhouette readable at 60 px. Rich lighting, subtle "
+         "depth, glossy materials, cinematic colour, Japanese minimalism, adult and stylish, not childish, "
+         "not cartoonish. Centered subject filling about 70% of the frame.")
+STYLE = os.environ.get("ICON_STYLE", STYLE)
+ONLY = set(os.environ.get("ICON_ONLY", "").split(",")) - {""}
+PROMPTS = {
+    "kitsune": "A sleek white kitsune fox mask with vermilion lacquer markings and gold leaf edges, floating on a deep indigo-to-black gradient, soft rim light, like a luxury ceramic object.",
+    "kitsune-neon": "A minimal kitsune fox mask drawn in glowing neon vermilion lines on matte black glass, Tokyo night mood, faint reflections.",
+    "origami-fox": "A faceted origami fox head folded from metallic copper paper, sharp facets catching warm light, on deep teal velvet.",
+    "remote": "A sculpted matte-white remote control with one glowing amber button, tilted, on a vivid electric-blue to violet gradient, studio lighting, Apple product photography feel.",
+    "dispatcher": "An anime-style young woman operator with a sleek headset, three-quarter view, confident calm expression, cel shading with soft gradients, night-city bokeh in indigo and magenta behind her, elegant and stylish, tasteful.",
+    "prompt-glyph": "A thick glossy chevron and cursor shape (like a terminal prompt) sculpted in molten coral-to-pink glass, glowing softly on a near-black background.",
+}
+
+if os.environ.get("ICON_PROMPTS"):
+    PROMPTS = json.loads(pathlib.Path(os.environ["ICON_PROMPTS"]).read_text())
+
+# ICON_REF: comma-separated images the model keeps the character from.
+REFS = [{"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(pathlib.Path(r).read_bytes()).decode()}}
+        for r in os.environ.get("ICON_REF", "").split(",") if r]
+
+OUT.mkdir(parents=True, exist_ok=True)
+
+def make(name, prompt, i):
+        body = json.dumps({"model": MODEL, "modalities": ["image", "text"], "max_tokens": 8000,
+                           "messages": [{"role": "user", "content": [{"type": "text", "text": f"{STYLE} {prompt}"}] + REFS}]}).encode()
+        req = urllib.request.Request("https://openrouter.ai/api/v1/chat/completions", data=body,
+                                     headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+        try:
+            res = json.load(urllib.request.urlopen(req, timeout=300))
+        except Exception as e:
+            print(f"{name} {i}: {e}", file=sys.stderr)
+            return
+        images = (res.get("choices") or [{}])[0].get("message", {}).get("images") or []
+        if not images:
+            print(f"{name} {i}: no image ({json.dumps(res)[:200]})", file=sys.stderr)
+            return
+        url = images[0]["image_url"]["url"]
+        data = base64.b64decode(url.split(",", 1)[1])
+        (OUT / f"{name}-{i + 1}.png").write_bytes(data)
+        print(f"{name}-{i + 1}.png")
+
+from concurrent.futures import ThreadPoolExecutor
+with ThreadPoolExecutor(6) as pool:
+    for name, prompt in PROMPTS.items():
+        if not ONLY or name in ONLY:
+            for i in range(N):
+                pool.submit(make, name, prompt, i)

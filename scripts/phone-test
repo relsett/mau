@@ -1,0 +1,117 @@
+#!/bin/bash -e
+# UI tests on a real, paired iPhone (over Wi-Fi or cable) against its own Mac: what the
+# simulator cannot show (the iOS version the phone runs, real agents under Herdr, pushes and
+# the Live Activity).
+#
+#   scripts/phone-test [-b] <Class or Class/test>[,<Class/test>…] [ENV=VALUE ...]
+#     -b         build first (always on the first run)
+#     a,b,c      several in one run: the app goes onto the phone once, not once a step
+#     ENV=VALUE  reaches the tests as ProcessInfo env ENV (TEST_RUNNER_ prefixed for you)
+#
+#   scripts/phone-test -b MauPhoneTests                        scroll the top chats, jump
+#   scripts/phone-test MauPhoneTour/testD_sandboxClaude SANDBOX_SUB=run7
+#   scripts/phone-test MauPhoneTour/testN5_askedWhileAway,MauPhoneTour/testZ_cleanup SANDBOX_SUB=run7
+#   scripts/phone-test MauPhoneTour/testM_phases               CPU and memory by phase
+#   CONFIG=Debug scripts/phone-test -b MauPhoneTour/testN1_photo  the Debug-only test hooks
+#
+# The phone must stay unlocked (Auto-Lock off while it runs). The user's own sessions are
+# only read; MauPhoneTour writes only in ~/mau-sandbox/<SANDBOX_SUB>.
+#
+# Out, in build/phone/<name>/: xcode.log, result.xcresult, trace.txt (the app's MAU_TRACE
+# log: scrolling, touches, "res cpu=… mem=…" each second, "main thread silent for N s"),
+# shots/ (the screenshots, numbered) and sheets/ (them side by side, to look through).
+# A hung app (main thread silent 5 s) is killed; so is xcodebuild when it hangs after the run,
+# and when its log stands still for PHONE_QUIET seconds (300): an app that never launched.
+cd "$(dirname "$0")/.."
+BUILD=0
+if [ "$1" = "-b" ]; then BUILD=1; shift; fi
+SEL=${1:?usage: scripts/phone-test [-b] <Class or Class/test>[,…] [ENV=VALUE ...]}; shift
+QUIET=${PHONE_QUIET:-300}
+t0=$(date +%s)
+DEV=${PHONE_UDID:-$(xcrun devicectl list devices 2>/dev/null | awk '/physical/ && /available|connected/ {for (i=1;i<=NF;i++) if ($i ~ /^[0-9A-F]{8}-[0-9A-F]{16}$/) {print $i; exit}}')}
+[ -n "$DEV" ] || { echo "no paired iPhone (set PHONE_UDID)"; exit 1; }
+CONFIG=${CONFIG:-Release}
+DD=$PWD/build/phone/dd-$CONFIG
+NAME=$(echo "$SEL" | tr '/,' '-+' | cut -c1-120)
+OUT=$PWD/build/phone/$NAME
+rm -rf "$OUT"; mkdir -p "$OUT"
+envs=(TEST_RUNNER_MAU_PHONE=1); for e in "$@"; do envs+=("TEST_RUNNER_$e"); done
+# The tour's sandbox steps write only in ~/mau-sandbox/<SANDBOX_SUB>; without the folder they
+# fall back to ~/mau-sandbox itself and pass with a note, so make it.
+for e in "$@"; do case $e in SANDBOX_SUB=?*) mkdir -p "$HOME/mau-sandbox/${e#SANDBOX_SUB=}";; esac; done
+
+XCTESTRUN() { ls "$DD"/Build/Products/*.xctestrun 2>/dev/null | head -1; }
+if [ $BUILD = 1 ] || [ -z "$(XCTESTRUN)" ]; then
+  echo "building $CONFIG for $DEV…"
+  (cd ios && xcodegen generate -q && xcodebuild build-for-testing -scheme Mau -configuration "$CONFIG" \
+    -destination "id=$DEV" -allowProvisioningUpdates -derivedDataPath "$DD" ENABLE_TESTABILITY=YES > "$OUT/build.log" 2>&1) \
+    || { grep -E "error:" "$OUT/build.log" | head; exit 1; }
+fi
+t1=$(date +%s)
+
+# A fresh name, then over the old one; at most 90 s. A copy cut short can wedge CoreDevice for
+# minutes (pkill -f CoreDeviceService brings it back), so copies are few and never overlap.
+pull() {
+  local tmp="$OUT/.trace-$$-$RANDOM"
+  xcrun devicectl device copy from --device "$DEV" --domain-type appDataContainer --domain-identifier com.relsett.mau \
+    --source Documents/trace.txt --destination "$tmp" >/dev/null 2>&1 &
+  local cp=$! n=0
+  while kill -0 $cp 2>/dev/null && [ $n -lt 90 ]; do sleep 1; n=$((n + 1)); done
+  kill $cp 2>/dev/null && wait $cp 2>/dev/null || true
+  [ -s "$tmp" ] && mv -f "$tmp" "$OUT/trace.txt" || rm -f "$tmp"
+}
+
+only=(); IFS=, read -ra sels <<< "$SEL"; for s in "${sels[@]}"; do only+=(-only-testing:"MauUITests/$s"); done
+# Right after an earlier run the app sometimes doesn't launch ("Failed to get launch progress
+# … could not be determined") and xcodebuild then hangs: stopped at once, and tried once more
+# when no test had run yet (one that had may have written in the sandbox).
+for try in 1 2; do
+LAUNCH=0
+start=$(date +%H:%M:%S)
+env "${envs[@]}" xcodebuild test-without-building -xctestrun "$(XCTESTRUN)" -destination "id=$DEV" \
+  "${only[@]}" -resultBundlePath "$OUT/result.xcresult" > "$OUT/xcode.log" 2>&1 &
+XB=$!
+ticks=0
+while kill -0 $XB 2>/dev/null; do
+  sleep 5; ticks=$((ticks + 1))
+  # xcodebuild may hang after the last test: done is done.
+  if grep -qE "\*\* TEST (EXECUTE )?(SUCCEEDED|FAILED) \*\*|Testing failed:" "$OUT/xcode.log"; then sleep 3; kill $XB 2>/dev/null || true; break; fi
+  if grep -q "Failed to get launch progress" "$OUT/xcode.log"; then LAUNCH=1; sleep 2; kill $XB 2>/dev/null || true; break; fi
+  # Nothing new for QUIET seconds: the app never launched, or xcodebuild hangs in a tear-down.
+  if [ $(( $(date +%s) - $(stat -f %m "$OUT/xcode.log" 2>/dev/null || date +%s) )) -ge "$QUIET" ]; then
+    echo "STUCK: xcodebuild wrote nothing for $QUIET s; stopping it"; kill $XB 2>/dev/null || true; break
+  fi
+  [ $((ticks % 4)) = 0 ] || continue
+  pull
+  lag=$(awk -v t="$start" '$1 >= t && /silent for/' "$OUT/trace.txt" 2>/dev/null | tail -1 | sed -E 's/.*silent for ([0-9]+) s.*/\1/')
+  if [ -n "$lag" ] && [ "$lag" -ge 5 ]; then
+    echo "HANG: the main thread was silent for $lag s; killing the app"
+    pid=$(xcrun devicectl device info processes --device "$DEV" 2>/dev/null | grep -E "/Mau\.app/Mau +$" | awk '{print $1}' | head -1)
+    [ -n "$pid" ] && xcrun devicectl device process terminate --device "$DEV" --pid "$pid" >/dev/null 2>&1 || true
+    sleep 3; kill $XB 2>/dev/null || true; break
+  fi
+done
+# Stopped but not going: made to.
+for _ in 1 2 3 4 5; do kill -0 $XB 2>/dev/null || break; sleep 1; done
+kill -9 $XB 2>/dev/null || true
+wait $XB 2>/dev/null || true
+# Again only when it failed in the first test's launch: nothing has run in the sandbox yet.
+[ $LAUNCH = 1 ] && [ $try = 1 ] && [ "$(grep -cE "Test Case .* started" "$OUT/xcode.log")" -le 1 ] \
+  && ! grep -qE "Test Case .* passed" "$OUT/xcode.log" || break
+echo "the app didn't launch; once more"
+rm -rf "$OUT/result.xcresult"; mv "$OUT/xcode.log" "$OUT/xcode-1.log"; sleep 10
+done
+[ $LAUNCH = 1 ] && echo "LAUNCH: the app didn't launch; the run stopped there (the tests after it didn't run)"
+# The app writes its log every second while it runs: stopped, it copies at once.
+pid=$(xcrun devicectl device info processes --device "$DEV" 2>/dev/null | grep -E "/Mau\.app/Mau +$" | awk '{print $1}' | head -1)
+[ -n "$pid" ] && xcrun devicectl device process terminate --device "$DEV" --pid "$pid" >/dev/null 2>&1 || true
+pull
+grep -E "Test Case .*(passed|failed)|error:|Testing failed|encountered an error" "$OUT/xcode.log" | sed -E 's/^.*(Test Case)/\1/'
+grep -E "PHONE |TOUR " "$OUT/xcode.log" | grep -v " shot " | sed -E 's/^.*(PHONE|TOUR) /\1 /' | tail -40
+if grep -q "Timed out while enabling automation mode\|Not authorized for performing UI testing" "$OUT/xcode.log"; then
+  echo "the phone was locked (or touched): unlock it, Auto-Lock off, and run again"
+fi
+[ -d "$OUT/result.xcresult" ] && scripts/shots-sheet "$OUT/result.xcresult" "$OUT" >/dev/null 2>&1 && echo "screenshots: $OUT/shots, sheets: $OUT/sheets"
+echo "out: $OUT"
+t2=$(date +%s)
+echo "time: build $((t1 - t0)) s, tests $((t2 - t1)) s"

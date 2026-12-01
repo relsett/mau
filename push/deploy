@@ -1,0 +1,88 @@
+#!/bin/bash -e
+# Installs or updates the Mau APNs push relay on the relay's server, behind
+# https://$MAU_RELAY_DOMAIN/mau-push/* (Caddy).
+#   MAU_DEPLOY_HOST=user@server   where to deploy (required; no default)
+#   SSH_KEY=~/.ssh/key            the key for it (default ~/.ssh/id_rsa)
+#   MAU_RELAY_DOMAIN=…            the relay's public name (default relay.driftstatic.com)
+# Run relay/deploy first: this reuses its access token from /opt/mau-relay/env.
+#   push/deploy AuthKey_XXXXXXXXXX.p8 [KEYID]   first time or new key (key ID defaults to the file name)
+#   push/deploy                                 update the binary, keep the key on the server
+#   DRY_RUN=1 push/deploy …                     test, build and check locally, touch nothing
+# Touches only: /opt/mau-push, mau-push.service (and its state in /var/lib/mau-push),
+# /etc/caddy/sites/mau-relay.caddy, and /etc/systemd/journald@mau.conf (the "mau" journal
+# namespace, kept 14 days; its journald restarts when that changes).
+HOST=$MAU_DEPLOY_HOST
+DOMAIN=${MAU_RELAY_DOMAIN:-relay.driftstatic.com}
+SSH=(ssh -i "${SSH_KEY:-$HOME/.ssh/id_rsa}" "$HOST")
+GO=${GO:-$(command -v go || echo /opt/homebrew/bin/go)}
+[[ -n $HOST || -n $DRY_RUN ]] || { echo "Set MAU_DEPLOY_HOST=user@server"; exit 1; }
+
+KEY=$1
+KEY_ID=$2
+if [[ -n $KEY ]]; then
+  [[ -f $KEY ]] || { echo "$KEY: no such file"; exit 1; }
+  KEY=$(cd "$(dirname "$KEY")" && pwd)/$(basename "$KEY")
+  [[ -n $KEY_ID ]] || KEY_ID=$(basename "$KEY" .p8 | sed -n 's/^AuthKey_//p')
+  [[ $KEY_ID =~ ^[A-Z0-9]{10}$ ]] || { echo "Pass the 10-character key ID as the second argument"; exit 1; }
+  openssl pkey -in "$KEY" -noout -text 2>/dev/null | grep -q prime256v1 \
+    || { echo "$KEY is not an APNs .p8 key (P-256)"; exit 1; }
+fi
+cd "$(dirname "$0")"
+
+# 1. Build for the server (linux/amd64).
+BUILD=$(mktemp -d)
+trap 'rm -rf "$BUILD"' EXIT
+"$GO" vet ./...
+"$GO" test -count=1 ./... >/dev/null
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 "$GO" build -trimpath -ldflags='-s -w' -o "$BUILD/mau-push" .
+SUM=$(shasum -a 256 "$BUILD/mau-push" | cut -d' ' -f1)
+if [[ -n $DRY_RUN ]]; then
+  echo "Dry run OK: built linux/amd64 ($(du -h "$BUILD/mau-push" | cut -f1)), key ${KEY_ID:-kept on server}, would deploy to ${HOST:-(MAU_DEPLOY_HOST unset)}"
+  exit 0
+fi
+
+# Preconditions, before changing anything: the Caddy site (it stops here if the host has no
+# release yet, see relay/caddy-site), then the server.
+SITE=$(../relay/caddy-site "$DOMAIN")
+"${SSH[@]}" "sudo grep -q '^IROH_RELAY_ACCESS_TOKEN=.' /opt/mau-relay/env" \
+  || { echo "No relay token on $HOST: run relay/deploy first"; exit 1; }
+if [[ -z $KEY ]]; then
+  KEY_ID=$("${SSH[@]}" "sudo test -s /opt/mau-push/AuthKey.p8 && sudo sed -En 's/^MAU_APNS_KEY_ID=//p' /opt/mau-push/env" || true)
+  [[ $KEY_ID =~ ^[A-Z0-9]{10}$ ]] || { echo "No APNs key on $HOST yet: push/deploy AuthKey_XXXXXXXXXX.p8"; exit 1; }
+fi
+
+# 2. Binary, key (root-only, handed to the service through LoadCredential), env. The binary is
+#    staged in a directory of its own (not a name in the shared /tmp anyone could take first),
+#    checked against what we built, then swapped in with a rename.
+"${SSH[@]}" "set -e; d=\$(mktemp -d); trap 'rm -rf \"\$d\"' EXIT; cat > \"\$d/mau-push\"
+  echo '$SUM  '\"\$d/mau-push\" | sha256sum -c --quiet
+  sudo mkdir -p /opt/mau-push
+  sudo install -m 755 \"\$d/mau-push\" /opt/mau-push/mau-push.new && sudo mv -f /opt/mau-push/mau-push.new /opt/mau-push/mau-push" < "$BUILD/mau-push"
+if [[ -n $KEY ]]; then
+  "${SSH[@]}" "sudo sh -c 'umask 077; cat > /opt/mau-push/AuthKey.p8.new && mv -f /opt/mau-push/AuthKey.p8.new /opt/mau-push/AuthKey.p8'" < "$KEY"
+fi
+"${SSH[@]}" "sudo sh -c 'umask 077; { sed -n \"s/^IROH_RELAY_ACCESS_TOKEN=/MAU_PUSH_TOKEN=/p\" /opt/mau-relay/env
+  echo MAU_APNS_KEY_ID=$KEY_ID; } > /opt/mau-push/env.new && mv -f /opt/mau-push/env.new /opt/mau-push/env'"
+
+# 3. systemd unit, then the Caddy route to it.
+"${SSH[@]}" "sudo tee /etc/systemd/journald@mau.conf >/dev/null && sudo systemctl try-restart systemd-journald@mau.service" < ../relay/journald-mau.conf
+"${SSH[@]}" "sudo tee /etc/systemd/system/mau-push.service >/dev/null" < mau-push.service
+"${SSH[@]}" "sudo systemctl daemon-reload && sudo systemctl enable mau-push.service >/dev/null 2>&1 \
+  && sudo systemctl restart mau-push.service"
+"${SSH[@]}" "set -e; d=\$(mktemp -d); trap 'rm -rf \"\$d\"' EXIT; cat > \"\$d/site\"
+  sudo cp /etc/caddy/sites/mau-relay.caddy \"\$d/old\" 2>/dev/null || true
+  sudo install -m 644 \"\$d/site\" /etc/caddy/sites/mau-relay.caddy
+  if ! sudo caddy validate --adapter caddyfile --config /etc/caddy/Caddyfile >/dev/null 2>&1; then
+    [ -s \"\$d/old\" ] && sudo install -m 644 \"\$d/old\" /etc/caddy/sites/mau-relay.caddy
+    echo 'Caddy rejects the new site; kept the old one'; exit 1
+  fi
+  sudo systemctl reload caddy" <<< "$SITE"
+
+# 4. Health: an unauthenticated send must reach the service and get 401.
+for i in $(seq 1 15); do
+  if [[ $(curl -s -o /dev/null -w '%{http_code}' -X POST "https://$DOMAIN/mau-push/v1/send") == 401 ]]; then
+    echo "OK https://$DOMAIN/mau-push/v1/send (key $KEY_ID)"; exit 0
+  fi
+  sleep 2
+done
+echo "Push relay did not answer"; "${SSH[@]}" "sudo journalctl --namespace=mau -u mau-push -n 40 --no-pager"; exit 1

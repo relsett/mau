@@ -1,0 +1,52 @@
+[Unit]
+Description=Mau APNs push relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/opt/mau-push/mau-push
+# MAU_PUSH_TOKEN (copied from the relay's IROH_RELAY_ACCESS_TOKEN: what hosts from before
+# signing send) and MAU_APNS_KEY_ID.
+EnvironmentFile=/opt/mau-push/env
+LoadCredential=apns-key:/opt/mau-push/AuthKey.p8
+Environment=MAU_APNS_KEY_FILE=/run/credentials/mau-push.service/apns-key
+# Our relay's license (license.go): 1 keeps devices past their free trial without one out of
+# the relay. 0 until the app can sell it; the relay asks us only once relay/config.toml says
+# access.http.
+Environment=MAU_RELAY_ENFORCE=0
+# The Macs it knows and the broadcast channels they made (state.json), kept across restarts:
+# a channel it forgot would never be deleted. systemd passes the path as STATE_DIRECTORY.
+StateDirectory=mau-push
+StateDirectoryMode=0700
+# Logs go to the journal namespace "mau", kept 14 days (relay/journald-mau.conf).
+LogNamespace=mau
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+# Hardening: it needs no devices, kernel settings, other address families or privileges;
+# a syscall outside the usual service set fails (EPERM) rather than killing the process.
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+MemoryDenyWriteExecute=yes
+LockPersonality=yes
+MemoryMax=256M
+TasksMax=128
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

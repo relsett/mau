@@ -1,0 +1,111 @@
+#!/bin/bash -e
+# Runs scripts/install.sh on Linux (a Debian container, Docker needed) against a local HTTPS
+# server laid out like GitHub's releases (MAU_RELEASES; latest/download/<file> redirects to
+# download/<tag>/<file>), with a fake mau-host signed by a throwaway key put in a copy of
+# install.sh. The install line as people run it (install.sh from latest/download, pinned to
+# its release as scripts/release-host publishes it) installs; a copy pinned to an older
+# release takes that release's archives, not the latest's; a changed archive (checksum made to
+# match), one signed by another key, one with no signature, a computer without ssh-keygen and
+# one with an ssh-keygen too old do not install.
+#   scripts/test-install-linux
+cd "$(dirname "$0")/.."
+command -v docker >/dev/null || { echo "Needs Docker" >&2; exit 1; }
+W=$(mktemp -d)
+trap 'rm -rf "$W"' EXIT
+
+ssh-keygen -q -t ed25519 -N '' -C test -f "$W/key"
+ssh-keygen -q -t ed25519 -N '' -C other -f "$W/otherkey"
+sed "s|^SIGNER=.*|SIGNER='mau-host $(cut -d' ' -f1-2 "$W/key.pub")'|" scripts/install.sh > "$W/install.sh"
+grep -q "^SIGNER='mau-host ssh-ed25519 " "$W/install.sh"
+grep -qx "TAG=''" "$W/install.sh"
+# install.sh pinned to a release, the way scripts/release-host writes the copy it publishes.
+pinned() { sed "s|^TAG=''$|TAG='$1'|" "$W/install.sh"; }
+
+# A fake mau-host that says it ran, packed as one release of a case: <case>/releases/download/<tag>/,
+# that case's latest release named in <case>/releases/latest-tag.
+pack() { # case, tag, words the binary says, key to sign with (none: no signature)
+  local d="$W/srv/$1/releases/download/$2"
+  mkdir -p "$W/bin" "$d"
+  printf '#!/bin/sh\necho "%s $*"\n' "$3" > "$W/bin/mau-host"
+  chmod 755 "$W/bin/mau-host"
+  for arch in x86_64 aarch64; do
+    local f="$d/mau-host-linux-$arch.tar.gz"
+    tar -C "$W/bin" -czf "$f" mau-host
+    [[ $4 == none ]] || ssh-keygen -q -Y sign -f "$4" -n mau-host "$f"
+  done
+  echo "$2" > "$W/srv/$1/releases/latest-tag"
+}
+pack good host-v9.9.9 "REAL MAU-HOST" "$W/key"
+pinned host-v9.9.9 > "$W/srv/good/releases/download/host-v9.9.9/install.sh"
+# Two releases; the latest is the second, the copy of install.sh run is pinned to the first.
+pack pinned host-v1.0.0 "PINNED MAU-HOST" "$W/key"
+pack pinned host-v2.0.0 "LATEST MAU-HOST" "$W/key"
+pinned host-v1.0.0 > "$W/srv/pinned-install.sh"
+pack other host-v9.9.9 "OTHER KEY" "$W/otherkey"
+pack nosig host-v9.9.9 "NO SIGNATURE" none
+# The download taken over: the archive changed, its checksum made to match, the old signature kept.
+pack evil host-v9.9.9 "EVIL MAU-HOST" none
+cp "$W"/srv/good/releases/download/host-v9.9.9/*.sig "$W/srv/evil/releases/download/host-v9.9.9/"
+for d in "$W"/srv/*/releases/download/*/; do
+  (cd "$d" && for f in *.tar.gz; do shasum -a 256 "$f" > "$f.sha256"; done)
+done
+cp "$W/install.sh" "$W/srv/"
+
+cat > "$W/inside.sh" <<'EOF'
+set -e
+export DEBIAN_FRONTEND=noninteractive
+apt-get -qq update >/dev/null && apt-get -qq install -y curl openssh-client python3 openssl >/dev/null
+cd /w
+openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=localhost -addext subjectAltName=DNS:localhost \
+  -keyout tls.key -out tls.crt -days 1 2>/dev/null
+cat > serve.py <<'PY'
+import http.server, ssl, re
+# GitHub's releases: latest/download/<file> is a redirect to download/<latest tag>/<file>.
+class Releases(http.server.SimpleHTTPRequestHandler):
+    def __init__(self, *a, **k):
+        super().__init__(*a, directory="/w", **k)
+    def do_GET(self):
+        m = re.fullmatch(r"/([a-z]+)/releases/latest/download/([^/]+)", self.path)
+        if not m:
+            return super().do_GET()
+        tag = open(f"/w/{m[1]}/releases/latest-tag").read().strip()
+        self.send_response(302)
+        self.send_header("Location", f"https://localhost:8443/{m[1]}/releases/download/{tag}/{m[2]}")
+        self.end_headers()
+s = http.server.ThreadingHTTPServer(("127.0.0.1", 8443), Releases)
+c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); c.load_cert_chain("/w/tls.crt", "/w/tls.key")
+s.socket = c.wrap_socket(s.socket, server_side=True)
+s.serve_forever()
+PY
+python3 serve.py 2>/dev/null & sleep 1
+# What install.sh needs besides: systemd and tmux (stubs), a user who is not root.
+mkdir -p /stubs && for c in systemctl tmux loginctl; do printf '#!/bin/sh\nexit 0\n' > /stubs/$c; chmod 755 /stubs/$c; done
+useradd -m tester
+fail=0
+run() { # case, expected words, PATH, installs (yes/no), how it is run (default: the copy of install.sh)
+  rm -rf /home/tester/.local
+  how=${5:-sh /w/install.sh}
+  out=$(su tester -c "cd ~ && export PATH=$3 CURL_CA_BUNDLE=/w/tls.crt MAU_RELEASES=https://localhost:8443/$1/releases && $how 2>&1" || true)
+  if printf '%s' "$out" | grep -qF "$2"; then echo "ok   $1: $2"; else echo "FAIL $1: wanted \"$2\", got: $out"; fail=1; fi
+  if [ -e /home/tester/.local/bin/mau-host ]; then got=yes; else got=no; fi
+  [ "$got" = "$4" ] || { echo "FAIL $1: mau-host installed: $got"; fail=1; }
+}
+P=/stubs:/usr/local/bin:/usr/bin:/bin
+# As people run it: install.sh from the latest release, which fetches that release's archives.
+run good "REAL MAU-HOST install" $P yes \
+  "curl --proto '=https' --tlsv1.2 -fsSL \$MAU_RELEASES/latest/download/install.sh | sh"
+run good "REAL MAU-HOST install" $P yes
+run pinned "PINNED MAU-HOST install" $P yes "sh /w/pinned-install.sh"
+run evil "The download is not signed by Mau" $P no
+run other "The download is not signed by Mau" $P no
+run nosig "The download has no signature" $P no
+# Without ssh-keygen: a PATH with everything but it.
+mkdir -p /nokeygen && for b in /usr/bin/* /bin/*; do n=$(basename "$b"); [ "$n" = ssh-keygen ] || ln -sf "$b" /nokeygen/"$n"; done
+run good "Mau needs ssh-keygen" /stubs:/nokeygen no
+# An ssh-keygen older than OpenSSH 8.1, which has no -Y.
+mkdir -p /oldssh && printf '#!/bin/sh\necho "ssh-keygen: illegal option -- Y" >&2\nexit 1\n' > /oldssh/ssh-keygen && chmod 755 /oldssh/ssh-keygen
+run good "needs OpenSSH 8.1 or newer" /oldssh:$P no
+exit $fail
+EOF
+cp "$W/inside.sh" "$W/srv/"
+docker run --rm --platform linux/amd64 -v "$W/srv:/w" debian:12 bash /w/inside.sh

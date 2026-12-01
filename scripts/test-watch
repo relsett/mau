@@ -1,0 +1,60 @@
+#!/bin/bash -e
+# The watch app's UI tests on a watch simulator, against the demo phone (no iPhone, no Mac).
+#
+#   scripts/test-watch [<test>]      e.g. scripts/test-watch testF_anAnswerLocksTheChoicesUntilTheQuestionGoes
+#
+# It runs on a watch simulator of its own, "Mau Watch Tests" (made on the first run): other
+# work on this Mac boots, shuts and resets the shared ones.
+# Out, in build/watch/: xcode.log, result.xcresult and shots/ (each screen the tests keep, by name).
+cd "$(dirname "$0")/.."
+NAME="Mau Watch Tests"
+SIM=$(xcrun simctl list devices available | grep -F "$NAME (" | grep -m1 -oE '[0-9A-F-]{36}' || true)
+if [ -z "$SIM" ]; then
+  # The newest watchOS runtime, and a watch it already has a simulator of.
+  read -r RUNTIME TYPE < <(xcrun simctl list devices available -j | python3 -I -c '
+import json, sys
+devs = json.load(sys.stdin)["devices"]
+watch = sorted((r for r in devs if ".watchOS-" in r and devs[r]), key=lambda r: [int(x) for x in r.split("watchOS-")[1].split("-")])
+if watch:
+    print(watch[-1], devs[watch[-1]][0]["deviceTypeIdentifier"])')
+  [ -n "$RUNTIME" ] || { echo "no watchOS simulator runtime: install one in Xcode (Settings → Components)"; exit 1; }
+  SIM=$(xcrun simctl create "$NAME" "$TYPE" "$RUNTIME")
+fi
+# A bare name is a test of MauWatchUITests; a name with a / is taken as is.
+case ${1:-} in
+  "") ONLY=MauWatchUITests ;;
+  */*) ONLY=MauWatchUITests/$1 ;;
+  *) ONLY=MauWatchUITests/MauWatchUITests/$1 ;;
+esac
+OUT=$PWD/build/watch
+DD=$PWD/build/dd-watch
+rm -rf "$OUT"; mkdir -p "$OUT"
+echo "watch simulator: $NAME ($SIM), $ONLY"
+(cd ios && xcodegen generate -q)
+cd ios
+xcodebuild test -scheme MauWatch -destination "id=$SIM" -parallel-testing-enabled NO \
+  -only-testing:"$ONLY" -derivedDataPath "$DD" -resultBundlePath "$OUT/result.xcresult" > "$OUT/xcode.log" 2>&1 &
+XB=$!
+cd ..
+# xcodebuild may hang after the run on this Mac: watch for the summary line and stop it; 15 min at most.
+for _ in $(seq 900); do
+  grep -qE "Test Suite '.*(tests|xctest)' (passed|failed)" "$OUT/xcode.log" && break
+  kill -0 $XB 2>/dev/null || break
+  sleep 1
+done
+sleep 3; kill $XB 2>/dev/null || true
+wait $XB 2>/dev/null || true
+xcrun xcresulttool export attachments --path "$OUT/result.xcresult" --output-path "$OUT/shots" >/dev/null 2>&1 || true
+# By the screen's name (list.png, chat-loading.png…), not the attachment's id.
+python3 -I - "$OUT/shots" <<'PY' || true
+import json, os, re, sys
+d = sys.argv[1]
+for test in json.load(open(os.path.join(d, "manifest.json"))):
+    for a in test.get("attachments", []):
+        name = re.sub(r"_\d+_[0-9A-F-]{36}", "", a["suggestedHumanReadableName"])
+        os.replace(os.path.join(d, a["exportedFileName"]), os.path.join(d, name))
+PY
+grep -E "Test Case .*(passed|failed)|error:|Executed" "$OUT/xcode.log" | sed -E 's/^.*(Test Case)/\1/' | sort -u
+echo "shots: $OUT/shots"
+# Passed: some tests ran, none failed (0 tests run is not a pass).
+grep -qE "Executed [1-9][0-9]* tests?, with 0 failures" "$OUT/xcode.log" && ! grep -q "failed (" "$OUT/xcode.log"

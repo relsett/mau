@@ -1,0 +1,611 @@
+//! End to end: a private tmux server running the fake agent, this host, and the phone's
+//! Rust client talking to it through our relay — the same path the app uses.
+//! Needs the network (relay.driftstatic.com). `cargo test -p mau-host e2e -- --nocapture`
+
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use mau_core::{
+    ConnState, Listener, Mau, SessionListener,
+    proto::{ChatItem, Choice, Meta, Role, SessionInfo, StepState, Status, ToolState},
+};
+
+use crate::{sessions::Backends, tmux::Tmux};
+
+#[derive(Default)]
+struct App {
+    sessions: Mutex<Vec<SessionInfo>>,
+    usage: Mutex<Vec<mau_core::proto::AgentUsage>>,
+    online: Mutex<bool>,
+    unpaired: Mutex<bool>,
+    moves: Mutex<Vec<Option<mau_core::Relay>>>,
+}
+
+impl Listener for App {
+    fn connection(&self, state: ConnState) {
+        *self.online.lock().unwrap() = matches!(state, ConnState::Online { .. });
+        if state == ConnState::Unpaired {
+            *self.unpaired.lock().unwrap() = true;
+        }
+    }
+    fn sessions(&self, list: Vec<SessionInfo>) {
+        *self.sessions.lock().unwrap() = list;
+    }
+    fn usage(&self, usage: Vec<mau_core::proto::AgentUsage>) {
+        *self.usage.lock().unwrap() = usage;
+    }
+    fn relay_moved(&self, relay: Option<mau_core::Relay>) {
+        self.moves.lock().unwrap().push(relay);
+    }
+}
+
+#[derive(Default)]
+struct View {
+    chat: Mutex<Vec<ChatItem>>,
+    state: Mutex<(Option<Status>, Vec<Choice>)>,
+    activity: Mutex<Option<String>>,
+    question: Mutex<Option<String>>,
+    form: Mutex<Option<mau_core::proto::QuestionForm>>,
+    meta: Mutex<Meta>,
+    statuses: Mutex<Vec<Status>>,
+}
+
+impl SessionListener for View {
+    fn chat(&self, items: Vec<ChatItem>, reset: bool, _key: Option<String>, _resume: u64) {
+        let mut chat = self.chat.lock().unwrap();
+        if reset {
+            chat.clear();
+        }
+        for i in items {
+            match chat.iter_mut().find(|c| c.idx == i.idx) {
+                Some(c) => *c = i,
+                None => chat.push(i),
+            }
+        }
+    }
+    fn state(&self, status: Status, choices: Vec<Choice>, activity: Option<String>, question: Option<String>, form: Option<mau_core::proto::QuestionForm>) {
+        *self.form.lock().unwrap() = form;
+        *self.activity.lock().unwrap() = activity;
+        *self.question.lock().unwrap() = question;
+        self.statuses.lock().unwrap().push(status);
+        *self.state.lock().unwrap() = (Some(status), choices);
+    }
+    fn meta(&self, meta: Meta) {
+        *self.meta.lock().unwrap() = meta;
+    }
+    fn gone(&self) {}
+}
+
+impl View {
+    fn has(&self, role: Role, text: &str) -> bool {
+        self.chat.lock().unwrap().iter().any(|i| i.role == role && i.text == text)
+    }
+
+    fn tool(&self, text: &str) -> Option<ToolState> {
+        self.chat.lock().unwrap().iter().rev().find(|i| i.text == text).and_then(|i| i.tool.as_ref()).map(|t| t.state)
+    }
+
+    fn status(&self) -> Option<Status> {
+        self.state.lock().unwrap().0
+    }
+}
+
+/// What the agent's pane shows on the Mac (the phone no longer gets a terminal).
+async fn screen(tmux: &Tmux, id: &str) -> String {
+    tmux.capture(id.trim_start_matches("tmux:"), 2000).await.unwrap_or_default()
+}
+
+/// Waits until the agent's screen on the Mac contains `text`.
+async fn on_screen(what: &str, secs: u64, tmux: &Tmux, id: &str, text: &str) {
+    let started = Instant::now();
+    while !screen(tmux, id).await.contains(text) {
+        assert!(started.elapsed() < Duration::from_secs(secs), "timed out waiting for: {what}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    eprintln!("  ok after {:.1}s: {what}", started.elapsed().as_secs_f64());
+}
+
+async fn until(what: &str, secs: u64, mut f: impl FnMut() -> bool) {
+    let started = Instant::now();
+    while !f() {
+        assert!(started.elapsed() < Duration::from_secs(secs), "timed out waiting for: {what}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    eprintln!("  ok after {:.1}s: {what}", started.elapsed().as_secs_f64());
+}
+
+fn now_ms() -> i64 {
+    crate::sessions::now_ms()
+}
+
+fn fake_agent() -> String {
+    format!("python3 {}/../scripts/fake-agent/claude", env!("CARGO_MANIFEST_DIR"))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_tmux_fake_agent() {
+    let socket = format!("mau-e2e-{}", std::process::id());
+    let tmux = Tmux { socket: Some(socket.clone()) };
+    let dir = std::env::temp_dir().join(&socket);
+    std::fs::create_dir_all(&dir).unwrap();
+    // SAFETY: set before any thread reads them; only this test uses them. The stand-in agent
+    // writes a Claude-format transcript there and registers itself like `claude agents`.
+    unsafe {
+        std::env::set_var("MAU_AGENT_COMMAND", fake_agent());
+        std::env::set_var("MAU_CLAUDE_PROJECTS", dir.join("projects"));
+        std::env::set_var("MAU_CLAUDE_AGENTS_DIR", dir.join("agents"));
+        std::env::set_var("FAKE_WRITE_DELAY", "0.3");
+        std::env::set_var("MAU_CLAUDE_STATUS", dir.join("status"));
+        std::env::set_var("MAU_CLAUDE_HOOKS", dir.join("hooks"));
+        // Where the stand-in agent puts its background task output.
+        std::env::set_var("MAU_CLAUDE_TMP", "/private/tmp/claude-fake");
+        std::env::set_var("MAU_CONFIG_DIR", dir.join("config"));
+        std::env::set_var("MAU_UPLOADS_DIR", dir.join(".config/mau/uploads"));
+        std::env::set_var("MAU_DICTATIONS_DIR", dir.join("dictations"));
+    }
+    tmux.new_session("fake", dir.to_str().unwrap(), &fake_agent()).await.unwrap();
+
+    let mut bytes = [0u8; 32];
+    crate::getrandom(&mut bytes).unwrap();
+    let secret = iroh::SecretKey::from_bytes(&bytes);
+    let config = dir.join("config");
+    let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(config.clone()).secret().unwrap(), None);
+    let router = crate::start(secret, None, Backends { tmux: tmux.clone(), herdr: None }, config.clone()).await.unwrap();
+
+    let app = Arc::new(App::default());
+    let mau = Mau::new(ticket.clone(), None, None, None, vec![], app.clone()).unwrap();
+    until("online", 30, || *app.online.lock().unwrap()).await;
+    until("fake session listed", 15, || {
+        app.sessions.lock().unwrap().iter().any(|s| s.title == "Fake session" && s.agent == "claude" && s.backend == "tmux")
+    })
+    .await;
+    let id = app.sessions.lock().unwrap().iter().find(|s| s.title == "Fake session").unwrap().id.clone();
+
+    let view = Arc::new(View::default());
+    let watcher = mau.watch(id.clone(), 0, None, view.clone());
+    on_screen("FAKE READY on screen", 10, &tmux, &id, "FAKE READY").await;
+
+    mau.send(id.clone(), "hello".into(), true, now_ms()).await.unwrap();
+    on_screen("echo", 10, &tmux, &id, "ECHO: hello").await;
+    // A message typed long ago (offline) is refused rather than delivered late.
+    let stale = now_ms() - mau_core::proto::SEND_MAX_AGE_MS - 1000;
+    assert!(mau.send(id.clone(), "stale".into(), true, stale).await.is_err(), "an old message is refused");
+    until("chat has the message and the reply", 10, || view.has(Role::User, "hello") && view.has(Role::Assistant, "ECHO: hello")).await;
+    assert!(view.chat.lock().unwrap().iter().all(|i| i.at_ms > 0), "every item has a time");
+    until("model and context", 10, || {
+        let m = view.meta.lock().unwrap();
+        m.model.as_deref() == Some("Opus 5.5") && m.context_pct.is_some_and(|p| p > 9.0 && p < 11.0)
+    })
+    .await;
+
+    // Claude's limits come from its status line (a script saves its input for us).
+    std::fs::create_dir_all(dir.join("status")).unwrap();
+    let resets = 1_900_000_000i64;
+    std::fs::write(
+        dir.join("status/other-session.json"),
+        format!(r#"{{"rate_limits":{{"five_hour":{{"used_percentage":34,"resets_at":{resets}}},"seven_day":{{"used_percentage":12.5}}}}}}"#),
+    )
+    .unwrap();
+    until("limits", 10, || {
+        let m = view.meta.lock().unwrap();
+        m.limits.len() == 2 && m.limits[0].label == "5h" && m.limits[0].used_pct == 34.0 && m.limits[0].resets_ms == resets * 1000
+    })
+    .await;
+    // The same limits reach the sessions screen, once per account.
+    until("usage on the sessions stream", 15, || {
+        app.usage.lock().unwrap().iter().any(|u| u.agent == "claude" && u.limits.iter().any(|l| l.label == "7d"))
+    })
+    .await;
+
+    // The plan shows as a plan, not as steps.
+    mau.send(id.clone(), "plan".into(), true, now_ms()).await.unwrap();
+    until("plan", 10, || {
+        let m = view.meta.lock().unwrap();
+        m.plan.iter().map(|s| (s.text.as_str(), s.state)).collect::<Vec<_>>()
+            == [("Read the code", StepState::Active), ("Write the fix", StepState::Pending), ("Run the tests", StepState::Pending)]
+    })
+    .await;
+    until("planned", 10, || view.has(Role::Assistant, "PLANNED")).await;
+    assert!(!view.chat.lock().unwrap().iter().any(|i| i.text.starts_with("Task")), "plan tools are not steps");
+
+    // "Send now": a message queued behind a long turn is taken at once.
+    mau.send(id.clone(), "work 20".into(), true, now_ms()).await.unwrap();
+    until("long turn", 10, || view.status() == Some(Status::Working)).await;
+    mau.send(id.clone(), "right now".into(), true, now_ms()).await.unwrap();
+    on_screen("queued", 10, &tmux, &id, "QUEUED: right now").await;
+    mau.key(id.clone(), "SendNow".into()).await.unwrap();
+    until("taken now", 10, || view.has(Role::Assistant, "NOW: right now")).await;
+    mau.key(id.clone(), "Escape".into()).await.unwrap();
+    until("long turn stopped", 10, || view.status() == Some(Status::Idle)).await;
+
+    // A form the screen does not show as a question still blocks the session: the transcript says so.
+    mau.send(id.clone(), "quietform".into(), true, now_ms()).await.unwrap();
+    until("quiet form blocks", 10, || {
+        view.status() == Some(Status::Blocked) && view.form.lock().unwrap().as_ref().is_some_and(|f| f.questions[0].question == "Which name?")
+    })
+    .await;
+    until("listed as blocked", 5, || app.sessions.lock().unwrap().iter().any(|s| s.id == id && s.status == Status::Blocked)).await;
+    // A message typed meanwhile closes the form and arrives as a message, not as an answer.
+    mau.send(id.clone(), "hello after the form".into(), true, now_ms()).await.unwrap();
+    until("quiet form closed", 10, || view.has(Role::Assistant, "QUIET DONE") && view.form.lock().unwrap().is_none()).await;
+    until("message after the form", 10, || view.has(Role::User, "hello after the form")).await;
+
+    // What the agent leaves running in the background shows until Claude Code says it ended.
+    mau.send(id.clone(), "bg".into(), true, now_ms()).await.unwrap();
+    until("background task", 10, || view.meta.lock().unwrap().background.iter().any(|b| b.text == "Run the slow suite" && b.kind == "command")).await;
+    let out = view.meta.lock().unwrap().background[0].output.clone().expect("the task's output file");
+    let text = mau.task_output(out).await.unwrap();
+    assert!(text.ends_with("suite line 50\n") && text.contains("suite line 1\n"), "{text}");
+    assert!(mau.task_output("/etc/hosts".into()).await.is_err(), "only Claude Code's task output is readable");
+    mau.send(id.clone(), "bgdone".into(), true, now_ms()).await.unwrap();
+    until("background task ended", 10, || view.meta.lock().unwrap().background.is_empty()).await;
+
+    // Claude's permission mode: read off its footer, switched with Shift+Tab.
+    mau.set_mode(id.clone(), "plan".into()).await.unwrap();
+    until("plan mode", 10, || view.meta.lock().unwrap().mode.as_deref() == Some("plan")).await;
+    mau.set_mode(id.clone(), "default".into()).await.unwrap();
+    until("default mode", 10, || view.meta.lock().unwrap().mode.as_deref() == Some("default")).await;
+
+    // Suggestions: the agent's commands after "/", the project's files after "@".
+    let cmds = mau.complete(id.clone(), "/comp".into()).await.unwrap();
+    assert!(cmds.iter().any(|c| c.insert == "/compact"), "{cmds:?}");
+    std::fs::write(dir.join("notes-for-mau.md"), "x").unwrap();
+    let files = mau.complete(id.clone(), "@notes-for".into()).await.unwrap();
+    assert!(files.iter().any(|c| c.insert == "@notes-for-mau.md"), "{files:?}");
+
+    // Claude's recap for someone coming back.
+    mau.send(id.clone(), "recap".into(), true, now_ms()).await.unwrap();
+    until("recap", 10, || view.has(Role::Recap, "RECAP: the login test is fixed; waiting for your review.")).await;
+
+    // A subagent: its step in the chat names it, and its own chat streams from `<id>#<agent>`.
+    mau.send(id.clone(), "agent".into(), true, now_ms()).await.unwrap();
+    until("agent done", 15, || view.has(Role::Assistant, "AGENT DONE")).await;
+    let call = view.chat.lock().unwrap().iter().find(|i| i.text == "Agent: Look around").and_then(|i| i.tool.clone()).expect("agent step");
+    assert_eq!(call.state, ToolState::Done);
+    let sub_id = format!("{id}#{}", call.agent.expect("the step names its subagent"));
+    let sub = Arc::new(View::default());
+    let _sw = mau.watch(sub_id.clone(), 0, None, sub.clone());
+    until("subagent chat", 10, || {
+        sub.has(Role::User, "Find the config") && sub.has(Role::Assistant, "SUB DONE") && sub.tool("Read config.toml") == Some(ToolState::Done)
+    })
+    .await;
+    until("subagent finished", 5, || sub.status() == Some(Status::Idle)).await;
+    let read = sub.chat.lock().unwrap().iter().find(|i| i.text == "Read config.toml").unwrap().idx;
+    assert_eq!(mau.item(sub_id, read).await.unwrap().text, "Read config.toml");
+
+    // Claude's question form: own text for one question, two picks for the other.
+    mau.send(id.clone(), "form".into(), true, now_ms()).await.unwrap();
+    until("form", 10, || {
+        view.status() == Some(Status::Blocked) && view.form.lock().unwrap().as_ref().is_some_and(|f| f.questions.len() == 2 && f.questions[1].multi)
+    })
+    .await;
+    assert!(mau.answer(id.clone(), "1".into(), None).await.is_err(), "one key cannot answer a form");
+    use mau_core::proto::FormAnswer;
+    let answers = vec![FormAnswer { picks: vec![], text: Some("Teal, please".into()) }, FormAnswer { picks: vec![1, 3], text: None }];
+    mau.answer_form(id.clone(), answers).await.unwrap();
+    until("form answered", 10, || view.has(Role::Assistant, "FORM: Color=Teal, please; Sizes=S, L")).await;
+    until("form gone", 5, || view.form.lock().unwrap().is_none() && view.status() == Some(Status::Idle)).await;
+    mau.send(id.clone(), "form".into(), true, now_ms()).await.unwrap();
+    until("form again", 10, || view.form.lock().unwrap().is_some()).await;
+    let answers = vec![FormAnswer { picks: vec![2], text: None }, FormAnswer { picks: vec![2], text: None }];
+    mau.answer_form(id.clone(), answers).await.unwrap();
+    until("picked", 10, || view.has(Role::Assistant, "FORM: Color=Blue; Sizes=M")).await;
+
+    // Your own name for the session.
+    mau.rename(id.clone(), "Мой проект".into()).await.unwrap();
+    until("renamed", 5, || app.sessions.lock().unwrap().iter().any(|s| s.id == id && s.title == "Мой проект")).await;
+    mau.rename(id.clone(), "".into()).await.unwrap();
+    until("name back", 5, || app.sessions.lock().unwrap().iter().any(|s| s.id == id && s.title == "Fake session")).await;
+
+    // A photo for the agent.
+    // A JPEG's first bytes: the Mac serves back only what looks like a picture.
+    let photo: Vec<u8> = [0xff, 0xd8, 0xff].into_iter().chain((3..700_000u32).map(|i| (i % 251) as u8)).collect();
+    let src = dir.join("photo.jpg");
+    std::fs::write(&src, &photo).unwrap();
+    let saved = mau.upload("IMG_0001.JPG".into(), src.to_string_lossy().into()).await.unwrap();
+    assert!(saved.ends_with(".jpg") && !saved.contains(' ') && saved.contains("/.config/mau/uploads/"), "{saved}");
+    assert_eq!(std::fs::read(&saved).unwrap(), photo);
+
+    // A dictation kept for training, twice (a retry): one take on the Mac.
+    let take: Vec<u8> = (0..64_044u32).map(|i| (i % 253) as u8).collect();
+    let src = dir.join("take.wav");
+    std::fs::write(&src, &take).unwrap();
+    for _ in 0..2 {
+        mau.keep_dictation("D1".into(), 1_700_000_000_000, "Запусти тесты в CI".into(), "local".into(), src.to_string_lossy().into()).await.unwrap();
+    }
+    assert_eq!(std::fs::read(dir.join("dictations/D1.wav")).unwrap(), take);
+    let journal = std::fs::read_to_string(dir.join("dictations/journal.jsonl")).unwrap();
+    assert_eq!(journal.lines().count(), 1, "{journal}");
+    let row: serde_json::Value = serde_json::from_str(journal.trim()).unwrap();
+    assert_eq!((row["text"].as_str(), row["engine"].as_str(), row["seconds"].as_f64()), (Some("Запусти тесты в CI"), Some("local"), Some(2.0)));
+    assert!(mau.keep_dictation("../x".into(), 0, "".into(), "local".into(), src.to_string_lossy().into()).await.is_err());
+
+    // A picture the agent mentions comes back to the phone; other files do not.
+    let got = dir.join("fetched.jpg");
+    assert_eq!(mau.fetch_image(saved.clone(), got.to_string_lossy().into()).await.unwrap(), photo.len() as u64);
+    assert_eq!(std::fs::read(&got).unwrap(), photo);
+    let secret = dir.join("notes.txt");
+    std::fs::write(&secret, "x").unwrap();
+    assert!(mau.fetch_image(secret.to_string_lossy().into(), dir.join("x").to_string_lossy().into()).await.is_err());
+
+    // Multi-line text arrives as one paste.
+    mau.send(id.clone(), "first line".into(), true, now_ms()).await.unwrap();
+    on_screen("second echo", 10, &tmux, &id, "ECHO: first line").await;
+
+    mau.send(id.clone(), "ask".into(), true, now_ms()).await.unwrap();
+    until("question with choices", 10, || {
+        let s = view.state.lock().unwrap();
+        s.0 == Some(Status::Blocked) && s.1.iter().map(|c| c.label.as_str()).collect::<Vec<_>>() == ["Yes", "No"]
+    })
+    .await;
+    until("session blocked in list", 5, || app.sessions.lock().unwrap().iter().any(|s| s.id == id && s.status == Status::Blocked)).await;
+    until("the edit waits in the chat", 5, || view.tool("Edit fake.txt") == Some(ToolState::Running)).await;
+    // An answer from a notification lands only on the question it was for.
+    let question = view.question.lock().unwrap().clone();
+    assert_eq!(question.as_deref(), Some("Do you want to proceed?"));
+    assert!(mau.answer(id.clone(), "1".into(), Some("Another question?".into())).await.is_err());
+    assert!(mau.answer(id.clone(), "7".into(), question.clone()).await.is_err());
+    mau.answer(id.clone(), "1".into(), question).await.unwrap();
+    on_screen("answer", 10, &tmux, &id, "ANSWER: 1").await;
+    until("the edit is done", 10, || view.tool("Edit fake.txt") == Some(ToolState::Done)).await;
+    until("idle again", 10, || view.state.lock().unwrap().0 == Some(Status::Idle)).await;
+
+    mau.send(id.clone(), "work 5".into(), true, now_ms()).await.unwrap();
+    until("working", 10, || view.status() == Some(Status::Working)).await;
+    until("activity line", 5, || view.activity.lock().unwrap().as_deref().is_some_and(|a| a.starts_with("Working…"))).await;
+    until("running step", 5, || view.tool("Fake work") == Some(ToolState::Running)).await;
+    // A message sent while the agent works is queued and still shows as yours.
+    mau.send(id.clone(), "queued while busy".into(), true, now_ms()).await.unwrap();
+    until("queued message in the chat", 10, || view.has(Role::User, "queued while busy")).await;
+    on_screen("done", 15, &tmux, &id, "DONE").await;
+    until("idle after done", 5, || view.status() == Some(Status::Idle)).await;
+    until("step done", 5, || view.tool("Fake work") == Some(ToolState::Done)).await;
+    assert!(view.activity.lock().unwrap().is_none(), "no activity once idle");
+
+    // Stop interrupts the turn.
+    mau.send(id.clone(), "work 30".into(), true, now_ms()).await.unwrap();
+    until("working again", 10, || view.status() == Some(Status::Working)).await;
+    mau.key(id.clone(), "Escape".into()).await.unwrap();
+    on_screen("interrupted", 10, &tmux, &id, "INTERRUPTED").await;
+    until("idle after interrupt", 5, || view.status() == Some(Status::Idle)).await;
+    until("interrupt note", 5, || view.has(Role::Note, "Interrupted")).await;
+    until("interrupted step failed", 5, || {
+        view.chat.lock().unwrap().iter().rfind(|i| i.text == "Fake work").and_then(|i| i.tool.as_ref()).map(|t| t.state)
+            == Some(ToolState::Failed)
+    })
+    .await;
+
+    // A long chat.
+    mau.send(id.clone(), "chat 300".into(), true, now_ms()).await.unwrap();
+    until("long chat", 15, || view.has(Role::Assistant, "reply 300") && view.has(Role::User, "question 1")).await;
+
+    watcher.stop();
+
+    let folders = mau.folders().await.unwrap();
+    assert!(folders.iter().any(|f| f.ends_with(&socket)), "folders: {folders:?}");
+
+    // Past conversations: the fake's own transcript is not "past" while its pane runs.
+    let past = mau.recent().await.unwrap();
+    assert!(past.iter().all(|p| !id.is_empty() && p.title != "hello"), "an open session is listed as past");
+    let new_id = mau.new_session("claude".into(), dir.to_str().unwrap().into(), None, None, None, None).await.unwrap();
+    assert!(new_id.starts_with("tmux:%"), "{new_id}");
+    on_screen("new session ready", 20, &tmux, &new_id, "FAKE READY").await;
+    mau.close(new_id.clone()).await.unwrap();
+    until("closed", 10, || !app.sessions.lock().unwrap().iter().any(|s| s.id == new_id)).await;
+
+    // The QR worked once: another phone with the same ticket is turned away.
+    let other = Arc::new(App::default());
+    let stranger = Mau::new(ticket.clone(), None, None, None, vec![], other.clone()).unwrap();
+    until("stranger refused", 30, || *other.unpaired.lock().unwrap()).await;
+    assert!(other.sessions.lock().unwrap().is_empty(), "a refused phone saw sessions");
+    stranger.stop();
+    // Forgetting the paired phone hangs up on it, and it is refused from then on.
+    let gone = crate::pairing::Pairing::new(config.clone()).forget("all").unwrap();
+    assert_eq!(gone.len(), 1, "exactly one phone was paired");
+    until("forgotten phone refused", 30, || *app.unpaired.lock().unwrap()).await;
+
+    mau.stop();
+    router.shutdown().await.unwrap();
+    tmux.kill_server().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Read-only check against the real Herdr on this Mac:
+/// `MAU_LIVE_ID=herdr:wS:p9 cargo test -p mau-host live_watch -- --ignored --nocapture`
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn live_watch() {
+    let id = std::env::var("MAU_LIVE_ID").expect("MAU_LIVE_ID");
+    let mut bytes = [0u8; 32];
+    crate::getrandom(&mut bytes).unwrap();
+    let secret = iroh::SecretKey::from_bytes(&bytes);
+    let dir = std::env::temp_dir().join("mau-live");
+    std::fs::create_dir_all(&dir).unwrap();
+    let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(dir.clone()).secret().unwrap(), None);
+    let backends = Backends { tmux: Tmux::default(), herdr: Some(crate::herdr::Herdr::default()) };
+    let router = crate::start(secret, None, backends, dir.clone()).await.unwrap();
+    let app = Arc::new(App::default());
+    let mau = Mau::new(ticket.clone(), None, None, None, vec![], app.clone()).unwrap();
+    until("online", 30, || *app.online.lock().unwrap()).await;
+    until("listed", 15, || app.sessions.lock().unwrap().iter().any(|s| s.id == id)).await;
+    let view = Arc::new(View::default());
+    let started = Instant::now();
+    let _w = mau.watch(id.clone(), 0, None, view.clone());
+    until("chat", 15, || !view.chat.lock().unwrap().is_empty()).await;
+    eprintln!("first content in {:.2}s", started.elapsed().as_secs_f64());
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    eprintln!("{} chat items, state {:?}, meta {:?}", view.chat.lock().unwrap().len(), view.state.lock().unwrap().0, view.meta.lock().unwrap());
+    mau.stop();
+    router.shutdown().await.unwrap();
+}
+
+/// Starts a session through the real Herdr and opens it, as the phone does:
+/// `MAU_LIVE_AGENT=omp MAU_LIVE_CWD=/some/dir cargo test -p mau-host live_new_session -- --ignored --nocapture`
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn live_new_session() {
+    let agent = std::env::var("MAU_LIVE_AGENT").unwrap_or_else(|_| "omp".into());
+    let cwd = std::env::var("MAU_LIVE_CWD").expect("MAU_LIVE_CWD");
+    let prompt = std::env::var("MAU_LIVE_PROMPT").ok();
+    let mut bytes = [0u8; 32];
+    crate::getrandom(&mut bytes).unwrap();
+    let secret = iroh::SecretKey::from_bytes(&bytes);
+    let dir = std::env::temp_dir().join("mau-live");
+    std::fs::create_dir_all(&dir).unwrap();
+    let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(dir.clone()).secret().unwrap(), None);
+    let backends = Backends { tmux: Tmux::default(), herdr: Some(crate::herdr::Herdr::default()) };
+    let router = crate::start(secret, None, backends, dir.clone()).await.unwrap();
+    let app = Arc::new(App::default());
+    let mau = Mau::new(ticket.clone(), None, None, None, vec![], app.clone()).unwrap();
+    until("online", 30, || *app.online.lock().unwrap()).await;
+    let started = Instant::now();
+    let r = mau.new_session(agent, cwd, prompt, None, None, None).await;
+    eprintln!("new_session in {:.1}s: {r:?}", started.elapsed().as_secs_f64());
+    let id = r.unwrap();
+    let view = Arc::new(View::default());
+    let _w = mau.watch(id.clone(), 0, None, view.clone());
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    let s = app.sessions.lock().unwrap().iter().find(|s| s.id == id).cloned();
+    eprintln!("listed: {s:?}");
+    eprintln!("{} chat items, state {:?}", view.chat.lock().unwrap().len(), view.state.lock().unwrap().0);
+    mau.stop();
+    router.shutdown().await.unwrap();
+}
+
+struct Count(Mutex<u64>);
+impl mau_core::Progress for Count {
+    fn bytes(&self, have: u64) {
+        *self.0.lock().unwrap() = have;
+    }
+}
+
+/// The Mac fetches the Whisper model, then the phone's core copies files over the link:
+/// `cargo test -p mau-host model_over_link -- --ignored --nocapture`
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn model_over_link() {
+    let mut bytes = [0u8; 32];
+    crate::getrandom(&mut bytes).unwrap();
+    let secret = iroh::SecretKey::from_bytes(&bytes);
+    let dir = std::env::temp_dir().join(format!("mau-model-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(dir.clone()).secret().unwrap(), None);
+    let router = crate::start(secret, None, Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None }, dir.clone()).await.unwrap();
+    let app = Arc::new(App::default());
+    let mau = Mau::new(ticket.clone(), None, None, None, vec![], app.clone()).unwrap();
+    until("online", 30, || *app.online.lock().unwrap()).await;
+    let name = "openai_whisper-large-v3-v20240930_626MB".to_string();
+    let started = Instant::now();
+    let info = loop {
+        let i = mau.model_info(name.clone()).await.unwrap();
+        if i.ready {
+            break i;
+        }
+        assert!(i.error.is_none(), "{:?}", i.error);
+        eprintln!("  mac: {} / {} MB", i.done / 1_000_000, i.total / 1_000_000);
+        assert!(started.elapsed() < Duration::from_secs(1800));
+        tokio::time::sleep(Duration::from_secs(10)).await;
+    };
+    eprintln!("mac has {} files, {} MB, from {}", info.files.len(), info.total / 1_000_000, info.source);
+    let f = info.files.iter().find(|f| f.path.ends_with("TextDecoder.mlmodelc/weights/weight.bin")).unwrap();
+    let dest = dir.join("weight.bin");
+    // Resume: start with the first megabyte already there.
+    let src = crate::models::Models::local(&name, &f.path).unwrap();
+    std::fs::write(&dest, &std::fs::read(&src).unwrap()[..1_000_000]).unwrap();
+    let count = Arc::new(Count(Mutex::new(0)));
+    let t = Instant::now();
+    let got = mau.fetch_model_file(name.clone(), f.path.clone(), 1_000_000, dest.to_string_lossy().into(), count.clone()).await.unwrap();
+    eprintln!("copied {} MB in {:.1}s", got / 1_000_000, t.elapsed().as_secs_f64());
+    assert_eq!(got, f.size);
+    assert_eq!(std::fs::read(&dest).unwrap(), std::fs::read(&src).unwrap());
+    mau.stop();
+    router.shutdown().await.unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A relay of our own on this computer (`iroh-relay`, plain http), stopped when dropped.
+struct LocalRelay {
+    child: std::process::Child,
+    url: String,
+}
+
+impl LocalRelay {
+    /// None without an `iroh-relay` binary (`cargo install iroh-relay --features server`).
+    fn start(port: u16, dir: &std::path::Path) -> Option<Self> {
+        let bin = std::env::var("HOME").ok().map(|h| std::path::Path::new(&h).join(".cargo/bin/iroh-relay")).filter(|p| p.exists())?;
+        let config = dir.join(format!("relay-{port}.toml"));
+        std::fs::write(&config, format!("enable_relay = true\nhttp_bind_addr = \"127.0.0.1:{port}\"\nenable_quic_addr_discovery = false\nenable_metrics = false\n")).unwrap();
+        let child = std::process::Command::new(bin).arg("--config-path").arg(&config).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().ok()?;
+        Some(LocalRelay { child, url: format!("http://127.0.0.1:{port}/") })
+    }
+
+    fn relay(&self) -> mau_core::Relay {
+        mau_core::Relay { url: self.url.clone(), token: None }
+    }
+}
+
+impl Drop for LocalRelay {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// A phone moves the host from one relay of our own to another; a second phone, still on the
+/// old one, finds it on the new one through its list. Needs `iroh-relay`, not the network.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_moves_the_host_to_another_relay() {
+    let dir = std::env::temp_dir().join(format!("mau-relay-move-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (Some(a), Some(b)) = (LocalRelay::start(33461, &dir), LocalRelay::start(33462, &dir)) else {
+        eprintln!("no iroh-relay: skipped");
+        return;
+    };
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut bytes = [0u8; 32];
+    crate::getrandom(&mut bytes).unwrap();
+    let secret = iroh::SecretKey::from_bytes(&bytes);
+    crate::relay::save(&dir, Some(&a.relay())).unwrap();
+    let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(dir.clone()).secret().unwrap(), Some(&a.relay()));
+    let host = crate::start(secret, None, Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None }, dir.clone()).await.unwrap();
+
+    // The first phone knows only relay A; the second has B in its list too.
+    let app = Arc::new(App::default());
+    let mau = Mau::new(ticket.clone(), None, None, None, vec![], app.clone()).unwrap();
+    until("online on relay A", 30, || *app.online.lock().unwrap()).await;
+    // The pairing secret is good for one phone.
+    let id: iroh::EndpointId = host.endpoint().await.id();
+    let ticket2 = mau_core::ticket(id, &crate::pairing::Pairing::new(dir.clone()).renew().unwrap(), Some(&a.relay()));
+    let other = Arc::new(App::default());
+    let second = Mau::new(ticket2, None, None, None, vec![b.relay()], other.clone()).unwrap();
+    until("the second phone online on relay A", 30, || *other.online.lock().unwrap()).await;
+
+    // A relay the host cannot reach is refused, and nothing moves.
+    let nowhere = mau_core::Relay { url: "http://127.0.0.1:9/".into(), token: None };
+    assert!(matches!(mau.move_host(Some(nowhere)).await, Err(mau_core::MauError::Rejected { .. })));
+    assert_eq!(crate::relay::load(&dir), Some(a.relay()));
+
+    mau.move_host(Some(b.relay())).await.unwrap();
+    assert_eq!(crate::relay::load(&dir), Some(b.relay()));
+    assert_eq!(*app.moves.lock().unwrap(), [Some(b.relay())]);
+    until("the host on relay B", 10, || host_relay(&host).is_some_and(|u| u == b.url)).await;
+    until("back online on relay B", 30, || *app.online.lock().unwrap()).await;
+    mau.recent().await.unwrap();
+    // The second phone lost it on A and looks on B, the next relay of its list.
+    until("the second phone finds it on relay B", 120, || other.moves.lock().unwrap().contains(&Some(b.relay()))).await;
+    until("the second phone online on relay B", 30, || *other.online.lock().unwrap()).await;
+
+    mau.stop();
+    second.stop();
+    host.shutdown().await.unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The relay the host's endpoint is on now, if it knows yet.
+fn host_relay(host: &crate::Host) -> Option<String> {
+    let endpoint = tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(host.endpoint()));
+    endpoint.addr().relay_urls().next().map(|u| u.to_string())
+}

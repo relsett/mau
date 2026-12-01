@@ -1,0 +1,31 @@
+# Weekly update pull requests for the pinned GitHub Actions, the Rust crates and the push
+# server's Go modules. Security updates come on their own, outside this schedule.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    # Held back by hand: iroh and netdev are patched copies in vendor/ (Cargo.toml
+    # [patch.crates-io]), libc is pinned for the iOS build (core/Cargo.toml). CI builds
+    # only for Linux and wouldn't catch a bump that breaks them.
+    ignore:
+      - dependency-name: "iroh*"
+      - dependency-name: netdev
+      - dependency-name: libc
+
+  - package-ecosystem: gomod
+    directory: /push
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 2

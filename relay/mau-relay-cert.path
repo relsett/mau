@@ -1,0 +1,8 @@
+[Unit]
+Description=Restart the Mau relay when Caddy renews its certificate
+
+[Path]
+PathChanged=@CERT_DIR@/@DOMAIN@.crt
+
+[Install]
+WantedBy=multi-user.target
