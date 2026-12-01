@@ -7,6 +7,11 @@ class MauApplication : Application() {
     private var model: AppModel? = null
     private var launch: Launch? = null
 
+    override fun onCreate() {
+        super.onCreate()
+        CoreContext.start(this)
+    }
+
     /** The model the screen uses now, if it was started with `launch` (tests read it, never make one). */
     fun current(launch: Launch): AppModel? = model.takeIf { launch == this.launch }
 
