@@ -21,8 +21,9 @@ pub const REPO: &str = "argmaxinc/whisperkit-coreml";
 /// in `ios/App/Voice.swift` (`LocalWhisper.size`).
 const REVISION: &str = "0f63a7800b00dd0226abd051b906c246e1907482";
 
-/// whisper.cpp's ggml models, for Android (`android/…/LocalWhisper.kt`). Pinned the same way:
-/// `api/models/ggerganov/whisper.cpp/tree/<commit>` has each file's size and `lfs.oid`.
+/// whisper.cpp's ggml models: the host's own Whisper (`speech.rs`), and Android apps that ran
+/// it on the phone. Pinned the same way: `api/models/ggerganov/whisper.cpp/tree/<commit>` has
+/// each file's size and `lfs.oid`.
 const GGML_REPO: &str = "ggerganov/whisper.cpp";
 const GGML_REVISION: &str = "5359861c739e955e79d9a303bcbc70fb988958b1";
 
@@ -71,7 +72,7 @@ const VARIANTS: &[Variant] = &[
             Pinned { path: "generation_config.json", size: 2767, sha256: "7fbb053a023be11fbeccd8421811610308143daa93d9617c52aab4a0fa1491c6" },
         ],
     },
-    // Whisper large-v3 turbo, 8-bit, for whisper.cpp on Android phones.
+    // Whisper large-v3 turbo, 8-bit, for whisper.cpp: on the computer (`speech::MODEL`).
     Variant {
         name: "ggml-large-v3-turbo-q8_0",
         repo: GGML_REPO,
