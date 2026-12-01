@@ -25,6 +25,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.relsett.mau.Ui.tag
@@ -258,6 +259,36 @@ class SessionsListTest {
             compose.waitFor("confirm-close", "Close session")
             compose.tag("confirm-close").performClick()
             compose.gone("session-row", "Relay reconnect backoff")
+        }
+    }
+
+    /** The swipe actions (iOS's trailing ones): Rename and Close under the card, Close asked first. */
+    @Test fun swipeActions() {
+        Ui.launch("MAU_DEMO" to "1").use {
+            val relay = row("Relay reconnect backoff")
+            compose.waitFor("session-row", "Relay reconnect backoff")
+            compose.onNode(relay, useUnmergedTree = true).performTouchInput { swipeLeft() }
+            compose.waitFor("swipe-rename")
+            compose.tag("swipe-rename").performClick()
+            compose.waitFor("rename-field")
+            compose.tag("rename-field").performTextReplacement("Backoff, swiped")
+            compose.tag("rename-save").performClick()
+            compose.waitFor("session-row", "Backoff, swiped")
+            // Put back where it was, the actions gone with it.
+            compose.gone("swipe-rename")
+            // A tap on a swiped card closes it, not the session behind it.
+            val swiped = row("Backoff, swiped")
+            compose.onNode(swiped, useUnmergedTree = true).performTouchInput { swipeLeft() }
+            compose.waitFor("swipe-close")
+            compose.onNode(swiped, useUnmergedTree = true).performClick()
+            compose.gone("swipe-close")
+            compose.onAllNodes(hasTestTag("session"), useUnmergedTree = true).assertCountEquals(0)
+            compose.onNode(swiped, useUnmergedTree = true).performTouchInput { swipeLeft() }
+            compose.waitFor("swipe-close")
+            compose.tag("swipe-close").performClick()
+            compose.waitFor("confirm-close", "Close session")
+            compose.tag("confirm-close").performClick()
+            compose.gone("session-row", "Backoff, swiped")
         }
     }
 

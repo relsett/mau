@@ -7,7 +7,7 @@
     <string name="add_hint">Выполните на нём «mau-host pair» и отсканируйте код.</string>
     <string name="connecting_to">Подключение к %1$s…</string>
     <string name="connected_to">Подключено к %1$s</string>
-    <string name="trial_note">Mau подключается через наше реле, первые 14 дней бесплатно. Потом Mau перестанет подключаться, пока вы не оплатите реле один раз или не настроите своё — это бесплатно.</string>
+    <string name="trial_note">Mau подключается через наше реле, первые 14 дней бесплатно. Своё реле всегда бесплатно.</string>
     <string name="not_a_code">Это не код Mau</string>
     <string name="refused">Компьютер не пустил этот телефон. Отсканируйте новый код.</string>
     <string name="no_answer">Компьютер не ответил. Запустите mau-host и отсканируйте код снова.</string>

@@ -2,6 +2,7 @@ package com.relsett.mau
 
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasStateDescription
@@ -223,6 +224,12 @@ class SessionTest {
             compose.waitFor("changed-file-open", "release-notes.md")
             compose.waitForText("+# Mau 2.4")
             assertTrue(count("changed-file-open") == 2)
+            // Done where iOS has it: on the right.
+            val done = compose.tag("bar-close").fetchSemanticsNode().boundsInRoot
+            val bar = compose.onRoot().fetchSemanticsNode().boundsInRoot
+            assertTrue("Done is not on the right", done.left > bar.width / 2)
+            compose.tag("bar-close").performClick()
+            gone("changes-list")
         }
     }
 }

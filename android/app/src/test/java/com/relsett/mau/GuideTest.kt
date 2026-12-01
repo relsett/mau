@@ -60,4 +60,32 @@ class GuideTest {
         assertEquals("End", blocks.last().text)
         assertTrue(blocks.filter { it.text != null }.all { it.text!!.lines().size <= 120 })
     }
+
+    /** The notices read as sentences on a phone: a wrapped paragraph is one line; lists, links and rules keep theirs. */
+    @Test fun noticesRunOnAsSentences() {
+        val text = """
+            Permission is hereby granted, free of charge, to any person obtaining a copy
+            of this software and associated documentation files (the "Software"), to deal
+            in the Software without restriction.
+
+            Copyright (c) 2007-2025 Timothy Wall, Matthias Bläsing and contributors here
+            JNA is dual-licensed.
+            ${"=".repeat(78)}
+            1. Swift packages (iPhone app)
+            2. Speech model
+            WhisperKit 1.1.1 (Argmax OSS), MIT License, a package that is wrapped right
+            https://github.com/argmaxinc/argmax-oss-swift.git
+        """.trimIndent()
+        assertEquals(listOf(
+            "Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the \"Software\"), to deal in the Software without restriction.",
+            "",
+            "Copyright (c) 2007-2025 Timothy Wall, Matthias Bläsing and contributors here",
+            "JNA is dual-licensed.",
+            "=".repeat(78),
+            "1. Swift packages (iPhone app)",
+            "2. Speech model",
+            "WhisperKit 1.1.1 (Argmax OSS), MIT License, a package that is wrapped right",
+            "https://github.com/argmaxinc/argmax-oss-swift.git",
+        ), com.relsett.mau.ui.Notices.reflow(text).lines())
+    }
 }

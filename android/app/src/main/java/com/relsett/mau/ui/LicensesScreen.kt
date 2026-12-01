@@ -27,10 +27,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.relsett.mau.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -38,7 +36,8 @@ import kotlinx.coroutines.withContext
 /**
  * Mau's own license and the third-party notices (ios/App/LicensesView.swift): the Android
  * libraries' (assets/ANDROID_NOTICES), then the repository's THIRD_PARTY_NOTICES (the core's Rust
- * crates, bundled at build time). Some hundreds of KB, so shown in lazily built pieces.
+ * crates, bundled at build time). Some hundreds of KB, so shown in lazily built pieces. The files
+ * are wrapped for a terminal; on a phone their sentences run on (`Notices.reflow`).
  */
 @Composable
 fun LicensesScreen(back: () -> Unit) {
@@ -66,7 +65,7 @@ fun LicensesScreen(back: () -> Unit) {
                     if (b.text == null) {
                         HorizontalDivider(Modifier.padding(vertical = 6.dp))
                     } else {
-                        SelectionContainer { Text(b.text, fontFamily = FontFamily.Monospace, fontSize = 10.sp, lineHeight = 13.sp) }
+                        SelectionContainer { Text(b.text, style = MaterialTheme.typography.bodySmall) }
                     }
                 }
             }
@@ -87,8 +86,44 @@ object Notices {
             runCatching { context.assets.open(name).use { it.readBytes().toString(Charsets.UTF_8) } }.getOrNull()
         }
         if (text.isEmpty()) return listOf(Block("THIRD_PARTY_NOTICES is missing from this build."))
-        return blocks(text.joinToString("\n\n" + "=".repeat(78) + "\n\n"))
+        return blocks(reflow(text.joinToString("\n\n" + "=".repeat(78) + "\n\n")))
     }
+
+    /**
+     * Joins the lines a paragraph was wrapped into, so it wraps to the phone's width instead of
+     * breaking mid-sentence. A line runs on into the next only when it was cut at the file's
+     * width (a long line with spaces); short lines, lists, links, copyright lines and rules stay
+     * as they are.
+     */
+    fun reflow(text: String): String {
+        val out = StringBuilder()
+        var last = ""
+        for (raw in text.split('\n')) {
+            val line = raw.trimEnd()
+            val words = line.trimStart()
+            val joins = last.length >= WRAPPED && ' ' in last.trim() && !last.trimStart().startsWith("Copyright") &&
+                words.isNotEmpty() && !isRule(words) && !isRule(last.trim()) && !startsItem(words)
+            if (joins) out.append(' ').append(words) else {
+                if (out.isNotEmpty()) out.append('\n')
+                out.append(words)
+            }
+            last = line
+        }
+        return out.toString()
+    }
+
+    /** A line this long was cut at the file's width (they are wrapped at 76 to 95). */
+    private const val WRAPPED = 56
+
+    private fun isRule(line: String) = line.length >= 20 && (line[0] == '=' || line[0] == '-') && line.all { it == line[0] }
+
+    /** "- x", "• x", "1. x", "(a) x". */
+    private val item = Regex("""^([-*•]|\(?[0-9a-zA-Z]{1,3}[.)])\s""")
+
+    /** A list's item, a link or a notice's own line: it starts a line of its own. */
+    private fun startsItem(line: String) =
+        item.containsMatchIn(line) ||
+            line.startsWith("http") || line.startsWith("Copyright") || line.startsWith("Licensed under")
 
     /** Runs of about 40 lines, cut at a blank line where one comes soon enough, and a divider for each rule line. */
     fun blocks(text: String, linesPerBlock: Int = 40): List<Block> {
