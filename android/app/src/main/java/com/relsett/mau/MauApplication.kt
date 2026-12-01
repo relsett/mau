@@ -15,6 +15,7 @@ class MauApplication : Application() {
     fun model(launch: Launch, fresh: Boolean): AppModel {
         val current = model
         if (current != null && launch == this.launch && !(fresh && launch.isTest)) return current
+        Voice.forLaunch(this, launch, fresh)
         current?.close()
         return AppModel.launch(this, launch).also {
             model = it

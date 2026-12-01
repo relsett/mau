@@ -12,6 +12,7 @@ use anyhow::{Context, Result, bail, ensure};
 use mau_core::proto::{ModelFile, ModelInfo};
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 
+/// WhisperKit's Core ML model for the iPhone.
 pub const REPO: &str = "argmaxinc/whisperkit-coreml";
 /// The commit of `REPO` the files come from: pinned, so that what `main` becomes does not
 /// reach the phones unseen. A new one means new sizes and hashes below (from the tree API,
@@ -19,6 +20,11 @@ pub const REPO: &str = "argmaxinc/whisperkit-coreml";
 /// LFS file; the others are small, hash them yourself) and, if the total changes, the size
 /// in `ios/App/Voice.swift` (`LocalWhisper.size`).
 const REVISION: &str = "0f63a7800b00dd0226abd051b906c246e1907482";
+
+/// whisper.cpp's ggml models, for Android (`android/…/LocalWhisper.kt`). Pinned the same way:
+/// `api/models/ggerganov/whisper.cpp/tree/<commit>` has each file's size and `lfs.oid`.
+const GGML_REPO: &str = "ggerganov/whisper.cpp";
+const GGML_REVISION: &str = "5359861c739e955e79d9a303bcbc70fb988958b1";
 
 /// A file of a variant with its size and SHA-256 at `REVISION`.
 struct Pinned {
@@ -29,32 +35,51 @@ struct Pinned {
 
 struct Variant {
     name: &'static str,
+    /// The Hugging Face repo and the commit of it the files come from.
+    repo: &'static str,
+    revision: &'static str,
+    /// The folder of the files in the repo ("" for its top).
+    dir: &'static str,
     files: &'static [Pinned],
 }
 
-/// The only variants the phone may ask for, and their files.
-const VARIANTS: &[Variant] = &[Variant {
-    name: "openai_whisper-large-v3-v20240930_626MB",
-    files: &[
-        Pinned { path: "AudioEncoder.mlmodelc/analytics/coremldata.bin", size: 243, sha256: "56793886ab1adb9ca8a4e335efbe8af6640f40d958ab2d29c3ad2d7d6f712e95" },
-        Pinned { path: "AudioEncoder.mlmodelc/coremldata.bin", size: 348, sha256: "ffa9eb76e8e9d9be75a4d527e5249e61d67fd43081c5aa110fd24efa6c8c5ea3" },
-        Pinned { path: "AudioEncoder.mlmodelc/metadata.json", size: 1922, sha256: "a87a3375afe79e88e27af30247e234e706b98679dedfd1b021a74f7ee108c669" },
-        Pinned { path: "AudioEncoder.mlmodelc/model.mil", size: 934263, sha256: "3cec2580fb07b12a88087f0e1586c6ba2982980eb36499561e1ffca2b0950442" },
-        Pinned { path: "AudioEncoder.mlmodelc/weights/weight.bin", size: 421968768, sha256: "e4740fa28ed65907af754af893dfce98473fafb84dd8d718ad346985fe7678c1" },
-        Pinned { path: "MelSpectrogram.mlmodelc/analytics/coremldata.bin", size: 243, sha256: "c5be419f8622083ac7046306400643539f0e7577c843448c36defc090d41e7ce" },
-        Pinned { path: "MelSpectrogram.mlmodelc/coremldata.bin", size: 329, sha256: "2bfc12cffc2e45e039c7a18f384f09adffb72c182fcd93f9413d405d1a6c1130" },
-        Pinned { path: "MelSpectrogram.mlmodelc/metadata.json", size: 1850, sha256: "2bc552e09a6f124d9e6c178dd1a6979e010206acb26308b2224887c9dcbeb35f" },
-        Pinned { path: "MelSpectrogram.mlmodelc/model.mil", size: 10143, sha256: "c270b95b5f81d7f7d0b8a3e8f991d4e5812a37cad29349868a35b91f3a6a4463" },
-        Pinned { path: "MelSpectrogram.mlmodelc/weights/weight.bin", size: 373376, sha256: "009d9fb8f6b589accfa08cebf1c712ef07c3405229ce3cfb3a57ee033c9d8a49" },
-        Pinned { path: "TextDecoder.mlmodelc/analytics/coremldata.bin", size: 243, sha256: "3913b8c9716b284a917cf3744f4d415f2a05e2b910594a14c6cc10092284d3f8" },
-        Pinned { path: "TextDecoder.mlmodelc/coremldata.bin", size: 633, sha256: "3faabaf66930e66956d8291d0ff485fb382496e30a91a7185548b9b898ce90a9" },
-        Pinned { path: "TextDecoder.mlmodelc/metadata.json", size: 4924, sha256: "994f6030d7b1a8be999940444c3cf5d6a57d40ddd4423cf1d1fc93520aa1b052" },
-        Pinned { path: "TextDecoder.mlmodelc/model.mil", size: 217177, sha256: "dbe833be9e64348c95b7fa598d0ae4309a91aedce4e82fa500a714b0e4b5d754" },
-        Pinned { path: "TextDecoder.mlmodelc/weights/weight.bin", size: 203199860, sha256: "d69700903d518ada33170ab77faaaf464496fb9ff65752c6d5a6109aa2fb02db" },
-        Pinned { path: "config.json", size: 1149, sha256: "f01d83dd891791d6f12421c05d3ed8ebbe70866f10d6c9a7a7e80b558ce5a0f1" },
-        Pinned { path: "generation_config.json", size: 2767, sha256: "7fbb053a023be11fbeccd8421811610308143daa93d9617c52aab4a0fa1491c6" },
-    ],
-}];
+/// The only variants the phone may ask for, and their files. A host older than a variant
+/// answers "unknown model": the app says to update Mau on the computer.
+const VARIANTS: &[Variant] = &[
+    Variant {
+        name: "openai_whisper-large-v3-v20240930_626MB",
+        repo: REPO,
+        revision: REVISION,
+        dir: "openai_whisper-large-v3-v20240930_626MB",
+        files: &[
+            Pinned { path: "AudioEncoder.mlmodelc/analytics/coremldata.bin", size: 243, sha256: "56793886ab1adb9ca8a4e335efbe8af6640f40d958ab2d29c3ad2d7d6f712e95" },
+            Pinned { path: "AudioEncoder.mlmodelc/coremldata.bin", size: 348, sha256: "ffa9eb76e8e9d9be75a4d527e5249e61d67fd43081c5aa110fd24efa6c8c5ea3" },
+            Pinned { path: "AudioEncoder.mlmodelc/metadata.json", size: 1922, sha256: "a87a3375afe79e88e27af30247e234e706b98679dedfd1b021a74f7ee108c669" },
+            Pinned { path: "AudioEncoder.mlmodelc/model.mil", size: 934263, sha256: "3cec2580fb07b12a88087f0e1586c6ba2982980eb36499561e1ffca2b0950442" },
+            Pinned { path: "AudioEncoder.mlmodelc/weights/weight.bin", size: 421968768, sha256: "e4740fa28ed65907af754af893dfce98473fafb84dd8d718ad346985fe7678c1" },
+            Pinned { path: "MelSpectrogram.mlmodelc/analytics/coremldata.bin", size: 243, sha256: "c5be419f8622083ac7046306400643539f0e7577c843448c36defc090d41e7ce" },
+            Pinned { path: "MelSpectrogram.mlmodelc/coremldata.bin", size: 329, sha256: "2bfc12cffc2e45e039c7a18f384f09adffb72c182fcd93f9413d405d1a6c1130" },
+            Pinned { path: "MelSpectrogram.mlmodelc/metadata.json", size: 1850, sha256: "2bc552e09a6f124d9e6c178dd1a6979e010206acb26308b2224887c9dcbeb35f" },
+            Pinned { path: "MelSpectrogram.mlmodelc/model.mil", size: 10143, sha256: "c270b95b5f81d7f7d0b8a3e8f991d4e5812a37cad29349868a35b91f3a6a4463" },
+            Pinned { path: "MelSpectrogram.mlmodelc/weights/weight.bin", size: 373376, sha256: "009d9fb8f6b589accfa08cebf1c712ef07c3405229ce3cfb3a57ee033c9d8a49" },
+            Pinned { path: "TextDecoder.mlmodelc/analytics/coremldata.bin", size: 243, sha256: "3913b8c9716b284a917cf3744f4d415f2a05e2b910594a14c6cc10092284d3f8" },
+            Pinned { path: "TextDecoder.mlmodelc/coremldata.bin", size: 633, sha256: "3faabaf66930e66956d8291d0ff485fb382496e30a91a7185548b9b898ce90a9" },
+            Pinned { path: "TextDecoder.mlmodelc/metadata.json", size: 4924, sha256: "994f6030d7b1a8be999940444c3cf5d6a57d40ddd4423cf1d1fc93520aa1b052" },
+            Pinned { path: "TextDecoder.mlmodelc/model.mil", size: 217177, sha256: "dbe833be9e64348c95b7fa598d0ae4309a91aedce4e82fa500a714b0e4b5d754" },
+            Pinned { path: "TextDecoder.mlmodelc/weights/weight.bin", size: 203199860, sha256: "d69700903d518ada33170ab77faaaf464496fb9ff65752c6d5a6109aa2fb02db" },
+            Pinned { path: "config.json", size: 1149, sha256: "f01d83dd891791d6f12421c05d3ed8ebbe70866f10d6c9a7a7e80b558ce5a0f1" },
+            Pinned { path: "generation_config.json", size: 2767, sha256: "7fbb053a023be11fbeccd8421811610308143daa93d9617c52aab4a0fa1491c6" },
+        ],
+    },
+    // Whisper large-v3 turbo, 8-bit, for whisper.cpp on Android phones.
+    Variant {
+        name: "ggml-large-v3-turbo-q8_0",
+        repo: GGML_REPO,
+        revision: GGML_REVISION,
+        dir: "",
+        files: &[Pinned { path: "ggml-large-v3-turbo-q8_0.bin", size: 874_188_075, sha256: "317eb69c11673c9de1e1f0d459b253999804ec71ac4c23c17ecf5fbe24e259a1" }],
+    },
+];
 
 fn variant(name: &str) -> Result<&'static Variant> {
     VARIANTS.iter().find(|v| v.name == name).with_context(|| format!("unknown model {name}"))
@@ -134,7 +159,7 @@ impl Models {
         }
         let total = v.files.iter().map(|f| f.size).sum();
         Ok(ModelInfo {
-            source: format!("huggingface.co/{REPO}/{variant}"),
+            source: source(v),
             ready: complete,
             files: v.files.iter().map(|f| ModelFile { path: f.path.to_string(), size: f.size }).collect(),
             done: if complete { total } else { p.done },
@@ -163,7 +188,7 @@ impl Models {
                 eprintln!("model {}: {} is not the pinned file, fetching it again", v.name, f.path);
                 std::fs::remove_file(&dest)?;
             }
-            let url = format!("https://huggingface.co/{REPO}/resolve/{REVISION}/{}/{}", v.name, f.path);
+            let url = format!("https://huggingface.co/{}/resolve/{}/{}", v.repo, v.revision, in_repo(v, f.path));
             fetch(&http, &url, &dest, f, &progress).await?;
         }
         Ok(())
@@ -230,6 +255,16 @@ async fn sha256_file(path: &Path) -> Result<String> {
         Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
     })
     .await?
+}
+
+/// Where the Mac gets a variant, for the phone's settings screen.
+fn source(v: &Variant) -> String {
+    if v.dir.is_empty() { format!("huggingface.co/{}", v.repo) } else { format!("huggingface.co/{}/{}", v.repo, v.dir) }
+}
+
+/// A file's path in its repo.
+fn in_repo(v: &Variant, path: &str) -> String {
+    if v.dir.is_empty() { path.to_string() } else { format!("{}/{path}", v.dir) }
 }
 
 fn on_disk(variant: &str, path: &str) -> u64 {
@@ -343,10 +378,14 @@ mod tests {
 
     #[test]
     fn the_pinned_files() {
-        assert_eq!(REVISION.len(), 40);
-        for v in VARIANTS {
-            // What the phone expects of the whole (`LocalWhisper.size` in ios/App/Voice.swift).
-            assert_eq!(v.files.iter().map(|f| f.size).sum::<u64>(), 626_718_238);
+        // What each phone expects of the whole: `LocalWhisper.size` in ios/App/Voice.swift and
+        // `LocalWhisper.SIZE` in android/…/LocalWhisper.kt.
+        let totals = [("openai_whisper-large-v3-v20240930_626MB", 626_718_238), ("ggml-large-v3-turbo-q8_0", 874_188_075)];
+        assert_eq!(VARIANTS.len(), totals.len());
+        for (v, (name, total)) in VARIANTS.iter().zip(totals) {
+            assert_eq!(v.name, name);
+            assert_eq!(v.revision.len(), 40);
+            assert_eq!(v.files.iter().map(|f| f.size).sum::<u64>(), total, "{name}");
             let mut paths: Vec<_> = v.files.iter().map(|f| f.path).collect();
             paths.sort();
             paths.dedup();
@@ -360,5 +399,30 @@ mod tests {
         assert!(Models::local(v, "../secret").is_err());
         assert!(Models::local(v, "other.bin").is_err());
         assert!(Models::local("other", "config.json").is_err());
+    }
+
+    /// The iPhone's model from its folder of WhisperKit's repo; Android's from the top of
+    /// whisper.cpp's, each at its own pinned commit.
+    #[test]
+    fn where_each_variant_comes_from() {
+        let kit = variant("openai_whisper-large-v3-v20240930_626MB").unwrap();
+        assert_eq!(source(kit), "huggingface.co/argmaxinc/whisperkit-coreml/openai_whisper-large-v3-v20240930_626MB");
+        assert_eq!(in_repo(kit, "config.json"), "openai_whisper-large-v3-v20240930_626MB/config.json");
+        let ggml = variant("ggml-large-v3-turbo-q8_0").unwrap();
+        assert_eq!(source(ggml), "huggingface.co/ggerganov/whisper.cpp");
+        assert_eq!(in_repo(ggml, "ggml-large-v3-turbo-q8_0.bin"), "ggml-large-v3-turbo-q8_0.bin");
+        assert_eq!(ggml.revision, GGML_REVISION);
+        // Its file lands in a folder of its own, as the iPhone's do.
+        let local = Models::local("ggml-large-v3-turbo-q8_0", "ggml-large-v3-turbo-q8_0.bin").unwrap();
+        assert!(local.ends_with("ggml-large-v3-turbo-q8_0/ggml-large-v3-turbo-q8_0.bin"), "{}", local.display());
+        assert!(Models::local("ggml-large-v3-turbo-q8_0", "config.json").is_err());
+    }
+
+    /// What an older host says to a variant it does not know: the app reads "unknown model".
+    #[test]
+    fn an_unknown_variant_is_refused_by_name() {
+        let models = Arc::new(Models::default());
+        let e = models.info("ggml-large-v3-turbo-q4_0").unwrap_err();
+        assert_eq!(format!("{e:#}"), "unknown model ggml-large-v3-turbo-q4_0");
     }
 }

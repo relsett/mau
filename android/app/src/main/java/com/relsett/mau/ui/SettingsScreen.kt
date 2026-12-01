@@ -39,9 +39,9 @@ import com.relsett.mau.R
 
 /**
  * Settings, from the gear over the sessions (ios/App/SettingsView.swift): Leave the demo (in
- * the demo), Connection (Computers, Relays), Privacy, Help (How it works, Send log, Verbose
- * log), About (Licenses, version). Voice, statistics and the relay's purchase are not on Android.
- * `open` goes to one of its pages (`Routes`).
+ * the demo), Connection (Computers, Relays), Voice, Privacy, Help (How it works, Send log,
+ * Verbose log), About (Licenses, version). Statistics and the relay's purchase are not on
+ * Android. `open` goes to one of its pages (`Routes`).
  */
 @Composable
 fun SettingsScreen(model: AppModel, back: () -> Unit, open: (String) -> Unit) {
@@ -66,6 +66,9 @@ fun SettingsScreen(model: AppModel, back: () -> Unit, open: (String) -> Unit) {
                 Divider()
             }
             SettingRow(stringResource(R.string.relays), Modifier.testTag("menu-relays"), onClick = { open(Routes.RELAYS) })
+        }
+        Section {
+            SettingRow(stringResource(R.string.voice), Modifier.testTag("menu-voice"), onClick = { open(Routes.VOICE) })
         }
         Section(stringResource(R.string.privacy)) {
             SettingRow(stringResource(R.string.privacy_policy), Modifier.testTag("menu-privacy"), onClick = { Outside.open(context, privacyPolicyUrl(ru)) })
