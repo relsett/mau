@@ -10,8 +10,8 @@ and what to run before a pull request. Read them before changing anything you do
 Every change, however small, goes through a branch and a pull request:
 
 1. **Start**: read FEATURES.md and run `scripts/in-flight` to see what the other branches
-   are changing. Work in a worktree of your own (`git worktree add ../mau-<name> -b <name>`),
-   never in someone else's.
+   are changing. Work in a worktree of your own, branched from `develop`
+   (`git worktree add ../mau-<name> -b <name> origin/develop`), never in someone else's.
 2. **Build it** with tests: a unit test for logic, a UI test or a step in the phone tour
    (`ios/UITests/MauPhoneTour.swift`) for anything on screen; on the watch, a test in
    `ios/WatchUITests/MauWatchUITests.swift` against the demo phone (`ios/Watch/DemoPhone.swift`).
@@ -21,12 +21,19 @@ Every change, however small, goes through a branch and a pull request:
    tour on the real iPhone whenever it is reachable (the simulator runs a different iOS and
    has missed real bugs: taps eaten by interactive glass, a LazyVStack layout hang on iOS 26).
    The full regression (the `regression` skill) runs before a release, not for every PR.
-6. **Merge** once CI and the change's tests are green (the maintainer, or the
+6. **Merge into `develop`** once CI and the change's tests are green (the maintainer, or the
    maintainer's own agent, merges it), then remove the worktree and the branch.
 
-The `feature` skill walks through all of it. Nothing is committed or pushed to `main`
-directly (a hook stops it); the one exception is the "Build N" bump that `scripts/testflight`
-makes.
+The `feature` skill walks through all of it.
+
+**Two branches.** `develop` is where changes land, each tested on its own. `main` is the last
+release: what passed the full regression. A release runs the `regression` skill on `develop`
+and, when it is green, merges `develop` into `main` through a pull request. TestFlight builds,
+host releases and deploys come from `main` only. A fix that can't wait for the next release
+branches from `main`, goes to `main` by a pull request, and `main` then goes back into
+`develop` the same way, as does the "Build N" bump. Nothing is committed or pushed to `main`
+or `develop` directly (a hook stops it); the one exception is the "Build N" bump that
+`scripts/testflight` makes on `main`.
 
 **TestFlight builds and deploys happen only when the user asks** (`testflight` and `deploy`
 skills). Merging is not shipping.

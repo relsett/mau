@@ -9,8 +9,9 @@ Do the whole chain yourself; don't ask the user how to deliver it.
 
 1. Be on main in the main checkout, up to date, with nothing uncommitted. Every pull request
    that should be in the build is merged.
-2. The full regression (the `regression` skill) passed on main as it is now: pull requests
-   run only their own tests, so a release runs everything once.
+2. What's in main went through a release: the full regression (the `regression` skill) passed
+   on develop and develop was merged into main. Pull requests into develop run only their own
+   tests, so a release runs everything once.
 3. If the build needs a host or server change that isn't out yet, deploy that first (the
    `deploy` skill): the order is relay, push server, host, then the app.
 4. Run it:
@@ -23,7 +24,10 @@ Do the whole chain yourself; don't ask the user how to deliver it.
    rebuilds the core framework, archives Release, uploads, and pushes the bump only after the
    upload succeeded. Logs are in `build/testflight/<N>/`.
    After a failed upload, fix the cause and run `NO_BUMP=1 scripts/testflight`.
-5. Tell the user in one line: build N is uploaded and what's in it since the last build
+5. Bring the bump back into develop, so the two don't part:
+   `gh pr create --base develop --head main --title "Build N into develop" --body ""` and
+   `gh pr merge <n> --merge` (never `--delete-branch`).
+6. Tell the user in one line: build N is uploaded and what's in it since the last build
    (`git log --oneline <previous "Build" commit>..HEAD --first-parent`).
 
 The key IDs, issuer and team come from `~/.config/mau/release.env`; the key itself is in

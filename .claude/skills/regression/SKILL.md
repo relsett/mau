@@ -1,13 +1,13 @@
 ---
 name: regression
-description: Full regression of Mau before a release: Rust, Go and iOS unit tests, all UI tests on the simulator, and the whole app tour on the real iPhone when it is reachable. Use before a TestFlight build or a deploy, or when asked to check that nothing broke. A single pull request runs only its own tests (the `feature` skill).
+description: Full regression of Mau before a release, and the release itself (develop into main): Rust, Go and iOS unit tests, all UI tests on the simulator, Android's tests, and the whole app tour on the real iPhone when it is reachable. Use before a TestFlight build or a deploy, when asked to make a release or a stable version, or to check that nothing broke. A single pull request runs only its own tests (the `feature` skill).
 ---
 
 # Full regression
 
 Run everything, not just the part you changed: in this repo a change on one side (host,
-core, app) keeps breaking another. It runs before a release, from main (a pull request
-runs only its own tests). Afterwards close every sandbox pane the tour left in Herdr. Each step ends in pass or fail; keep the last lines of each output as evidence.
+core, app) keeps breaking another. It runs before a release, on `develop` (a pull request
+runs only its own tests); when it is green, `develop` goes into `main` (Release, below). Afterwards close every sandbox pane the tour left in Herdr. Each step ends in pass or fail; keep the last lines of each output as evidence.
 
 ## 1. Rust and Go
 
@@ -28,6 +28,14 @@ cd ios && xcodebuild test -scheme Mau -only-testing:MauTests \
   -destination "platform=iOS Simulator,name=$(xcrun simctl list devices available | grep -m1 -oE 'iPhone [^(]+' | sed 's/ *$//')"
 scripts/test-ios    # all UI tests against a local debug host, tmux and a fake agent
 scripts/test-watch  # the watch's UI tests against the demo phone; look at build/watch/shots
+```
+
+## 2b. Android
+
+```sh
+scripts/build-android-core
+(cd android && ./gradlew -q testDebugUnitTest)
+scripts/test-android        # on the phone or an emulator (ANDROID_SERIAL); never uninstalls
 ```
 
 ## 3. The real iPhone
@@ -54,10 +62,24 @@ changes: it runs a different iOS and has missed real bugs.
   (`ONLY=-only-testing:MauUITests/MauUITests/test24_newsWhileDraggingWaits scripts/test-ios`).
 
 When a failure is new, compare with main (run the same test from the main checkout) before
-deciding whose it is. Add a new known flake here only after it has failed on main too.
+deciding whose it is: main is the last release. Add a new known flake here only after it has
+failed on main too.
 
 ## The report
 
 A short table, one line per step: pass / fail / not run (and why), the counts
 ("Executed 40 tests, with 0 failures"), and for the phone what you looked at. Post it as a
 comment on the PR (`gh pr comment <n> --body-file …`).
+
+## Release: develop into main
+
+Only when every step passed (or the user accepted what failed), and the user asked for a
+release:
+
+```sh
+gh pr create --base main --head develop --title "Release $(date +%Y-%m-%d)" --body-file <the report>
+gh pr merge <n> --merge          # never --delete-branch: develop stays
+```
+
+Then `main` is the stable version: TestFlight builds and deploys come from it (the
+`testflight` and `deploy` skills, again only when asked).
