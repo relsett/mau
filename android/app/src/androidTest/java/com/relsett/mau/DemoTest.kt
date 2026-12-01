@@ -5,6 +5,8 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
+import org.junit.Assert.assertTrue
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.relsett.mau.Ui.tag
 import com.relsett.mau.Ui.waitFor
@@ -21,11 +23,14 @@ class DemoTest {
     @Test fun sessionsInTheirSpaces() {
         Ui.launch("MAU_DEMO" to "1").use {
             compose.waitFor("session-row")
-            // Herdr's spaces in its order; titles without the agent's glyph.
-            compose.waitFor("project", "Mau")
-            compose.waitFor("project", "Notes")
             compose.waitForText("Fix flaky login test on CI")
             compose.waitForText(Ui.string(R.string.waiting_answer))
+            compose.tag("tab-spaces").performClick()
+            // Herdr's spaces in its order (under the sessions that need you); titles without the agent's glyph.
+            compose.onNode(hasTestTag("sessions")).performScrollToNode(hasTestTag("project") and hasText("Notes", substring = true))
+            val mau = compose.onNode(hasTestTag("project") and hasText("Mau", substring = true)).fetchSemanticsNode().boundsInRoot
+            val notes = compose.onNode(hasTestTag("project") and hasText("Notes", substring = true)).fetchSemanticsNode().boundsInRoot
+            assertTrue("Notes before Mau", mau.top < notes.top)
             compose.onAllNodes(hasText("✳", substring = true), useUnmergedTree = true).assertCountEquals(0)
             // Online is not said.
             compose.onAllNodes(hasTestTag("connecting") or hasTestTag("offline"), useUnmergedTree = true).assertCountEquals(0)

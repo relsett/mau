@@ -1,0 +1,256 @@
+package com.relsett.mau
+
+import android.app.LocaleManager
+import android.os.Build
+import android.os.LocaleList
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.ComposeTestRule
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.relsett.mau.Ui.tag
+import com.relsett.mau.Ui.waitFor
+import com.relsett.mau.Ui.waitForText
+import com.relsett.mau.ui.ListPrefs
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * The sessions list against the demo (MauDemoTests and MauUITests on iOS): the tabs, search,
+ * folds, unread marks, limits, rename and close, the computers above the list, the empty list.
+ */
+@RunWith(AndroidJUnit4::class)
+class SessionsListTest {
+    @get:Rule val compose = createEmptyComposeRule()
+
+    /** Every test starts on Recent, nothing folded, every computer. */
+    @Before fun fresh() {
+        Ui.context.getSharedPreferences(ListPrefs.DEMO_FILE, 0).edit().clear().commit()
+    }
+
+    private fun rows() = compose.onAllNodes(hasTestTag("session-row"), useUnmergedTree = true).fetchSemanticsNodes().size
+
+    /** Says `words`, itself (merged) or in a part of it. */
+    private fun says(words: String) = hasText(words, substring = true) or hasAnyDescendant(hasText(words, substring = true))
+
+    private fun row(title: String) = hasTestTag("session-row") and says(title)
+
+    private fun ComposeTestRule.gone(tag: String, text: String? = null, ms: Long = 10_000) = waitUntil(ms) {
+        val m = if (text == null) hasTestTag(tag) else hasTestTag(tag) and says(text)
+        onAllNodes(m, useUnmergedTree = true).fetchSemanticsNodes().isEmpty()
+    }
+
+    private fun scrollTo(m: SemanticsMatcher) {
+        compose.onNode(hasTestTag("sessions")).performScrollToNode(m)
+    }
+
+    /** Recent first, on the left, the one the app opens with; Workspaces groups; the choice is kept. */
+    @Test fun recentAndWorkspaces() {
+        Ui.launch("MAU_DEMO" to "1").use {
+            compose.waitFor("tab-recent")
+            compose.tag("tab-recent").assertIsSelected()
+            val recent = compose.tag("tab-recent").fetchSemanticsNode().boundsInRoot
+            val spaces = compose.tag("tab-spaces").fetchSemanticsNode().boundsInRoot
+            assertTrue("Recent is not on the left", recent.left < spaces.left)
+            compose.waitFor("session-row")
+            compose.onAllNodes(hasTestTag("project"), useUnmergedTree = true).assertCountEquals(0)
+            // The question waits on top, the time on each card.
+            compose.waitForText("Fix flaky login test on CI")
+            compose.tag("tab-spaces").performClick()
+            compose.tag("tab-spaces").assertIsSelected()
+            compose.waitFor("project", "Mau")
+        }
+        Ui.launch("MAU_DEMO" to "1").use {
+            compose.waitFor("tab-spaces")
+            compose.tag("tab-spaces").assertIsSelected()
+            compose.waitFor("project")
+            compose.tag("tab-recent").performClick()
+            compose.tag("tab-recent").assertIsSelected()
+        }
+    }
+
+    /** test15_search: a word finds its session, a word in nothing finds nothing. */
+    @Test fun search() {
+        Ui.launch("MAU_DEMO" to "1").use {
+            compose.waitFor("session-row")
+            compose.tag("search").performTextInput("flaky")
+            compose.waitUntil(5_000) { rows() == 1 }
+            compose.waitFor("session-row", "Fix flaky login test on CI")
+            // The folder and the agent count too; an old session is found as well.
+            compose.tag("search").performTextReplacement("notes codex")
+            compose.waitFor("session-row", "Trip packing list")
+            compose.tag("search").performTextReplacement("zzz")
+            compose.waitUntil(5_000) { rows() == 0 }
+            compose.waitFor("no-results", "zzz")
+            compose.tag("search-clear").performClick()
+            compose.waitFor("session-row")
+            // The usage line is back with no search.
+            compose.waitFor("usage")
+        }
+    }
+
+    /** test31_projectFolds: a space folds to its header and back; "N more"; Inactive opens. */
+    @Test fun foldsAndInactive() {
+        Ui.launch("MAU_DEMO" to "1").use {
+            compose.waitFor("tab-spaces")
+            compose.tag("tab-spaces").performClick()
+            val mau = hasTestTag("project") and says("Mau")
+            scrollTo(mau)
+            compose.waitFor("session-row", "Relay reconnect backoff")
+            compose.onNode(mau, useUnmergedTree = true).performClick()
+            compose.gone("session-row", "Relay reconnect backoff")
+            val state = compose.onNode(mau, useUnmergedTree = true).fetchSemanticsNode().config.getOrNull(SemanticsProperties.StateDescription)
+            assertEquals("Collapsed", state)
+            compose.onNode(mau, useUnmergedTree = true).performClick()
+            compose.waitFor("session-row", "Relay reconnect backoff")
+            // Three of Mau's four, then all of them.
+            scrollTo(hasTestTag("more-sessions"))
+            compose.onAllNodes(row("Whisper warm-up on launch"), useUnmergedTree = true).assertCountEquals(0)
+            compose.tag("more-sessions").performClick()
+            scrollTo(row("Whisper warm-up on launch"))
+            // Untouched for days: folded at the bottom until asked for.
+            compose.onAllNodes(row("Trip packing list"), useUnmergedTree = true).assertCountEquals(0)
+            scrollTo(hasTestTag("older"))
+            compose.tag("older").performClick()
+            scrollTo(row("Trip packing list"))
+            scrollTo(row("Pairing QR one-time secret"))
+        }
+    }
+
+    /** test10_unreadMark: a reply you have not read is marked until the session is opened. */
+    @Test fun unreadMark() {
+        Ui.launch("MAU_DEMO" to "1").use {
+            val pi = row("Speed up search on the docs site")
+            compose.waitFor("session-row", "Speed up search on the docs site")
+            compose.onAllNodes(hasTestTag("unread"), useUnmergedTree = true).assertCountEquals(1)
+            compose.onAllNodes(hasTestTag("unread") and hasAnyAncestor(pi), useUnmergedTree = true).assertCountEquals(1)
+            compose.onNode(pi, useUnmergedTree = true).performClick()
+            compose.waitFor("session")
+            compose.waitForText("Speed up search on the docs site")
+            compose.tag("back").performClick()
+            compose.waitFor("session-row", "Speed up search on the docs site")
+            compose.onAllNodes(hasTestTag("unread"), useUnmergedTree = true).assertCountEquals(0)
+        }
+    }
+
+    /** The limits line: once one passes 75%, in words. */
+    @Test fun limitsLine() {
+        Ui.launch("MAU_DEMO" to "1").use {
+            compose.waitFor("usage", "Codex has used 88% of the weekly limit")
+            compose.onAllNodes(hasText("Claude has used", substring = true), useUnmergedTree = true).assertCountEquals(0)
+        }
+    }
+
+    /** test12_renameAndClose, against the demo: from the long press, with the iOS words. */
+    @Test fun renameAndClose() {
+        Ui.launch("MAU_DEMO" to "1").use {
+            val relay = row("Relay reconnect backoff")
+            compose.waitFor("session-row", "Relay reconnect backoff")
+            compose.onNode(relay, useUnmergedTree = true).performTouchInput { longClick() }
+            compose.waitFor("menu-rename")
+            compose.tag("menu-rename").performClick()
+            compose.waitFor("rename-field")
+            compose.tag("rename-field").performTextReplacement("Backoff, renamed")
+            compose.tag("rename-save").performClick()
+            compose.waitFor("session-row", "Backoff, renamed")
+            // An empty name gives back the agent's own.
+            compose.onNode(row("Backoff, renamed"), useUnmergedTree = true).performTouchInput { longClick() }
+            compose.waitFor("menu-rename")
+            compose.tag("menu-rename").performClick()
+            compose.waitFor("rename-field")
+            compose.tag("rename-field").performTextReplacement("")
+            compose.waitForText(Ui.string(R.string.list_agents_name))
+            compose.tag("rename-save").performClick()
+            compose.waitFor("session-row", "Relay reconnect backoff")
+
+            compose.onNode(relay, useUnmergedTree = true).performTouchInput { longClick() }
+            compose.waitFor("menu-close")
+            compose.tag("menu-close").performClick()
+            // Asked first, under the session's name.
+            compose.waitFor("confirm-close", "Close session")
+            compose.tag("confirm-close").performClick()
+            compose.gone("session-row", "Relay reconnect backoff")
+        }
+    }
+
+    /** The computers above the list: all, each with its dot, one at a time, each with its own empty list. */
+    @Test fun hostRow() {
+        Ui.launch("MAU_DEMO" to "1", "MAU_DEMO_HOSTS" to "1").use {
+            compose.waitFor("host-chip", "All computers")
+            compose.onAllNodes(hasTestTag("host-chip"), useUnmergedTree = true).assertCountEquals(3)
+            compose.onAllNodes(hasTestTag("host-online"), useUnmergedTree = true).assertCountEquals(2)
+            // Another computer's cards say where they are.
+            compose.waitFor("session-row", "Server · ops")
+            compose.onNode(hasTestTag("host-chip") and says("Server"), useUnmergedTree = true).performClick()
+            compose.gone("session-row", "Fix flaky login test on CI")
+            compose.waitFor("session-row", "Nightly backup check")
+            // The limits are the primary's.
+            compose.onAllNodes(hasTestTag("usage"), useUnmergedTree = true).assertCountEquals(0)
+            compose.onNode(hasTestTag("host-chip") and says("MacBook"), useUnmergedTree = true).performClick()
+            compose.gone("session-row", "Nightly backup check")
+            compose.waitFor("session-row", "Fix flaky login test on CI")
+            // Nothing left on Server: its own empty list.
+            compose.onNode(hasTestTag("host-chip") and says("Server"), useUnmergedTree = true).performClick()
+            // Another computer's session renames too.
+            compose.waitFor("session-row", "Nightly backup check")
+            compose.onNode(row("Nightly backup check"), useUnmergedTree = true).performTouchInput { longClick() }
+            compose.waitFor("menu-rename")
+            compose.tag("menu-rename").performClick()
+            compose.waitFor("rename-field")
+            compose.tag("rename-field").performTextReplacement("Backups, renamed")
+            compose.tag("rename-save").performClick()
+            compose.waitFor("session-row", "Backups, renamed")
+            for (title in listOf("Backups, renamed", "Rotate the TLS certificates")) {
+                compose.waitFor("session-row", title)
+                compose.onNode(row(title), useUnmergedTree = true).performTouchInput { longClick() }
+                compose.waitFor("menu-close")
+                compose.tag("menu-close").performClick()
+                compose.waitFor("confirm-close")
+                compose.tag("confirm-close").performClick()
+                compose.gone("session-row", title)
+            }
+            compose.waitFor("host-empty", "No agents on Server yet")
+            compose.onNode(hasTestTag("host-chip") and says("All computers"), useUnmergedTree = true).performClick()
+            compose.waitFor("session-row", "Fix flaky login test on CI")
+        }
+    }
+
+    /** MauDemoTests.testEmptyListAfterPairing, in English and Russian. */
+    @Test fun emptyListAfterPairing() {
+        // The app's own language is set per app from Android 13 on.
+        assumeTrue(Build.VERSION.SDK_INT >= 33)
+        val locales = Ui.context.getSystemService(LocaleManager::class.java)
+        try {
+            for ((lang, title, button) in listOf(Triple("en", "No agents yet", "Start agent"), Triple("ru", "Пока нет агентов", "Запустить агента"))) {
+                InstrumentationRegistry.getInstrumentation().runOnMainSync { locales.applicationLocales = LocaleList.forLanguageTags(lang) }
+                Ui.launch("MAU_DEMO" to "1", "MAU_DEMO_EMPTY" to "1").use {
+                    compose.waitFor("sessions-empty", title)
+                    compose.waitForText("tmux")
+                    compose.waitFor("empty-start", button)
+                    compose.tag("empty-start").performClick()
+                }
+            }
+        } finally {
+            InstrumentationRegistry.getInstrumentation().runOnMainSync { locales.applicationLocales = LocaleList.getEmptyLocaleList() }
+        }
+    }
+}

@@ -13,6 +13,8 @@ data class Launch(
     val demoEmpty: Boolean = false,
     /** MAU_DEMO_LOST=1: the demo's computer stops answering. */
     val demoLost: Boolean = false,
+    /** MAU_DEMO_HOSTS=1: the demo with a second computer, for the row of computers above the list. */
+    val demoHosts: Boolean = false,
     /** MAU_UNPAIRED=1: the pairing screen, whatever this phone has paired (nothing of it changes). */
     val unpaired: Boolean = false,
     /** MAU_TICKET: a test host's code, paired under a test identity and not kept. */
@@ -37,6 +39,7 @@ data class Launch(
                 demo = on("MAU_DEMO"),
                 demoEmpty = on("MAU_DEMO_EMPTY"),
                 demoLost = on("MAU_DEMO_LOST"),
+                demoHosts = on("MAU_DEMO_HOSTS"),
                 unpaired = on("MAU_UNPAIRED"),
                 ticket = intent.getStringExtra("MAU_TICKET")?.takeIf { Tickets.parse(it) != null },
                 ticket2 = intent.getStringExtra("MAU_TICKET2")?.takeIf { Tickets.parse(it) != null },

@@ -4,10 +4,17 @@ import android.icu.text.DateFormat
 import android.icu.text.MeasureFormat
 import android.icu.util.Measure
 import android.icu.util.MeasureUnit
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -16,111 +23,332 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsTopHeight
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.relsett.mau.AppModel
 import com.relsett.mau.Connection
 import com.relsett.mau.Format
+import com.relsett.mau.HostID
 import com.relsett.mau.LinkState
 import com.relsett.mau.R
 import com.relsett.mau.SessionList
+import com.relsett.mau.core.AgentUsage
+import com.relsett.mau.core.ConnState
+import com.relsett.mau.core.MauException
 import com.relsett.mau.core.SessionInfo
 import com.relsett.mau.core.Status
 import com.relsett.mau.sortMs
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
 /**
- * The sessions (ios/App/SessionsView.swift), for now in their spaces and folders. The full list
- * (tabs, unread, search, limits, folding, the host filter) grows here.
+ * The sessions (ios/App/SessionsView.swift): Recent, what ran lately, the latest first; or
+ * Workspaces, what needs you on top and the rest in their Herdr spaces and tmux folders. Above
+ * them a search, the computers when there are several, and the accounts' limits once one runs
+ * low. A tap opens a session (`onOpen`); a long press renames or closes it.
+ *
+ * `onNewSession(host, folder, space)`: Start agent, + and "New session here" (all null: the
+ * computer picked above the list, any folder).
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun SessionsScreen(model: AppModel, openSettings: () -> Unit) {
+fun SessionsScreen(
+    model: AppModel,
+    openSettings: () -> Unit,
+    onOpen: (String) -> Unit = {},
+    onNewSession: (host: String?, folder: String?, space: String?) -> Unit = { _, _, _ -> },
+) {
     val sessions by model.sessions.collectAsState()
     val loaded by model.list.loaded.collectAsState()
     val unpaired by model.connection.unpaired.collectAsState()
+    val seen by model.list.lastSeen.collectAsState()
+    val usage by model.list.usage.collectAsState()
+    val ticket by model.ticket.collectAsState()
+    val extras by model.extras.collectAsState()
+    val primaryName by model.primaryName.collectAsState()
     val p = LocalPalette.current
+    val context = LocalContext.current
+    val prefs = remember { ListPrefs.of(context, demo = model.isDemo) }
+    var query by rememberSaveable { mutableStateOf("") }
     var confirmForget by remember { mutableStateOf(false) }
-    val groups = remember(sessions) { SessionList.groups(sessions) }
-    LazyColumn(
-        Modifier.fillMaxSize().testTag("sessions"),
-        contentPadding = PaddingValues(bottom = 16.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()),
-    ) {
-        item(key = "top") {
-            Column(Modifier.statusBarsPadding().padding(horizontal = 8.dp)) {
-                IconButton(openSettings, Modifier.testTag("menu")) {
-                    Icon(Icons.Filled.Settings, stringResource(R.string.settings), tint = p.accent)
+    var renaming by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var closing by remember { mutableStateOf<SessionInfo?>(null) }
+    var failure by remember { mutableStateOf<Pair<Int, Throwable>?>(null) }
+    /** Groups showing all their sessions, not only the latest few; "older" opens Inactive. */
+    var unfolded by remember { mutableStateOf(emptySet<String>()) }
+
+    // Each computer: does it answer now, and has it been away a while (its sessions as they were).
+    val primaryLink = links(model.connection)
+    val extraLinks = extras.associate { h -> key(h.host) { h.host to links(h.connection) } }
+    fun linkOf(id: String) = HostID.host(id)?.let { extraLinks[it] } ?: primaryLink
+
+    // A session that just went quiet moves down once it has settled.
+    var tick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(sessions, tick) {
+        val at = model.list.settlesAt() ?: return@LaunchedEffect
+        delay(at - System.currentTimeMillis() + 200)
+        tick++
+    }
+
+    // The computer picked above the list; one since forgotten shows every computer again.
+    val chosen = when {
+        prefs.host == "mac" && ticket != null && extras.isNotEmpty() -> "mac"
+        extras.any { it.host == prefs.host } -> prefs.host
+        else -> ""
+    }
+    val chosenName = when (chosen) {
+        "" -> null
+        "mac" -> primaryName
+        else -> extras.firstOrNull { it.host == chosen }?.name?.value
+    }
+    val chosenHost = if (chosen == "" || chosen == "mac") null else chosen
+    fun onChosen(s: SessionInfo) = when (chosen) {
+        "" -> true
+        "mac" -> HostID.host(s.id) == null
+        else -> HostID.host(s.id) == chosen
+    }
+
+    val status: (SessionInfo) -> Status = { model.list.steadyStatus(it) }
+    val isUnread: (SessionInfo) -> Boolean = { model.list.isUnread(it, seen) }
+    val shown = remember(sessions, query, chosen) { sessions.filter { SessionList.matches(it, query) && onChosen(it) } }
+    val now = remember(sessions, tick, query) { System.currentTimeMillis() }
+    val open: (String) -> Unit = { id ->
+        model.markSeen(id)
+        onOpen(id)
+    }
+
+    val rows: LazyListScope.(List<SessionInfo>, (SessionInfo) -> String?) -> Unit = { list, place ->
+        items(list, key = { it.id }) { s ->
+            val link = linkOf(s.id)
+            SessionCard(
+                s, place(s), unread = isUnread(s), status = status(s), stale = link.lost, live = link.answers,
+                open = { open(s.id) },
+                rename = { renaming = s.id to Format.title(s.title) },
+                close = { closing = s },
+                modifier = Modifier.animateItem(),
+            )
+        }
+    }
+
+    val listState = rememberLazyListState()
+    // While you scroll the list, nothing in it moves: the news waits for you to stop.
+    LaunchedEffect(listState) { snapshotFlow { listState.isScrollInProgress }.collect { model.list.freeze(it) } }
+    DisposableEffect(Unit) { onDispose { model.list.freeze(false) } }
+
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(
+            Modifier.fillMaxSize().testTag("sessions"),
+            state = listState,
+            contentPadding = PaddingValues(bottom = 16.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()),
+        ) {
+            item(key = "top") {
+                Column(Modifier.statusBarsPadding().padding(horizontal = 8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(openSettings, Modifier.testTag("menu")) {
+                            Icon(Icons.Filled.Settings, stringResource(R.string.settings), tint = p.accent)
+                        }
+                        Spacer(Modifier.weight(1f))
+                        IconButton({ onNewSession(chosenHost, null, null) }, Modifier.testTag("new-session")) {
+                            Icon(Icons.Filled.Add, stringResource(R.string.list_new_session), tint = p.accent)
+                        }
+                    }
+                    Text(
+                        stringResource(R.string.sessions),
+                        Modifier.padding(horizontal = 8.dp),
+                        style = MaterialTheme.typography.headlineLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    if (!unpaired) LinkLine(model.listLink)
                 }
-                Text(
-                    stringResource(R.string.sessions),
-                    Modifier.padding(horizontal = 8.dp),
-                    style = MaterialTheme.typography.headlineLarge,
-                    fontWeight = FontWeight.Bold,
-                )
-                if (!unpaired) LinkLine(model.listLink)
             }
-        }
-        model.leaveDemo?.let { leave -> item(key = "demo") { DemoCard(leave) } }
-        if (unpaired && !model.isDemo) {
-            item(key = "unpaired") { UnpairedCard(rescan = { model.repairing.value = true }, forget = { confirmForget = true }) }
-        }
-        when {
-            sessions.isEmpty() && loaded -> item(key = "empty") { EmptyState() }
-            // Turned away, the computer sends no list: the card above says what to do.
-            sessions.isEmpty() && unpaired -> {}
-            sessions.isEmpty() -> item(key = "loading") {
-                Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(30.dp)) }
+            model.leaveDemo?.let { leave -> item(key = "demo") { DemoCard(leave) } }
+            if (unpaired && !model.isDemo) {
+                item(key = "unpaired") { UnpairedCard(rescan = { model.repairing.value = true }, forget = { confirmForget = true }) }
             }
-            else -> for (g in groups) {
-                item(key = "group:" + g.key) { GroupHeader(g.name) }
-                items(g.sessions, key = { it.id }) { s ->
-                    // A space can hold several folders: the card names its own.
-                    val folder = Format.folder(s.cwd)
-                    SessionCard(s, place = if (g.space != null && !folder.equals(g.name, ignoreCase = true)) folder else null)
+            when {
+                sessions.isEmpty() && loaded -> item(key = "empty") {
+                    // Only when the computer is there to start it.
+                    EmptyState(start = if (!unpaired && primaryLink.online) ({ onNewSession(chosenHost, null, null) }) else null)
+                }
+                // Turned away, the computer sends no list: the card above says what to do.
+                sessions.isEmpty() && unpaired -> {}
+                sessions.isEmpty() -> item(key = "loading") {
+                    Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(30.dp)) }
+                }
+                else -> {
+                    item(key = "search") { SearchField(query) { query = it } }
+                    item(key = "tabs") { TabSwitch(prefs.tab, prefs::choose) }
+                    if (extras.isNotEmpty()) item(key = "hosts") {
+                        HostRow(chosen, prefs::pick) { chip ->
+                            chip(stringResource(R.string.list_all_computers), "", null)
+                            if (ticket != null) chip(primaryName, "mac", primaryLink.answers)
+                            for (h in extras) chip(h.name.collectAsState().value, h.host, extraLinks[h.host]?.answers ?: false)
+                        }
+                    }
+                    // The limits are the primary's: not over another computer's sessions alone.
+                    if (query.isEmpty() && chosenHost == null && Limits.shows(usage)) item(key = "usage") { LimitsLine(usage) }
+                    if (shown.isEmpty() && query.isEmpty() && chosenName != null) {
+                        // One computer picked, and nothing runs there yet.
+                        item(key = "host-empty") { Quiet(stringResource(R.string.list_no_agents_on, chosenName), "host-empty") }
+                    } else if (shown.isEmpty()) {
+                        item(key = "no-results") { Quiet(stringResource(R.string.list_no_results, query), "no-results") }
+                    }
+                    val place: (SessionInfo) -> String? = { it.group.ifEmpty { Format.folder(it.cwd) } }
+                    if (prefs.tab == ListPrefs.Tab.Recent) {
+                        // Every space's sessions from the last day in one list. A search looks everywhere.
+                        val recent = SessionList.recentOrder(
+                            if (query.isEmpty()) shown.filter { SessionList.isRecent(it, status(it), now) } else shown, status,
+                        )
+                        if (recent.isEmpty() && shown.isNotEmpty()) {
+                            item(key = "nothing-recent") { Quiet(stringResource(R.string.list_nothing_recent), "nothing-recent") }
+                        }
+                        rows(recent, place)
+                    } else {
+                        val searching = query.isNotEmpty()
+                        val sections = SessionList.sections(shown, searching, status, isUnread, now)
+                        // What needs you and what is running, from every space, above the spaces.
+                        for ((title, list) in listOf(
+                            R.string.list_waiting_for_you to sections.waiting,
+                            R.string.list_new_replies to sections.unread,
+                            R.string.list_working to sections.working,
+                        )) {
+                            if (list.isEmpty()) continue
+                            item(key = "top:$title") { SectionTitle(stringResource(title), Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 4.dp)) }
+                            rows(list, place)
+                        }
+                        for (g in sections.groups) {
+                            val isFolded = g.key in prefs.folded && !searching
+                            val all = searching || g.key in unfolded
+                            val visible = if (all) g.sessions else g.sessions.take(LATEST)
+                            item(key = "group:" + g.key) {
+                                FoldHeader(
+                                    g.name, g.sessions.size, isFolded, enabled = !searching, tag = "project",
+                                    toggle = {
+                                        prefs.fold(g.key, !isFolded)
+                                        if (!isFolded) unfolded = unfolded - g.key
+                                    },
+                                    here = {
+                                        val first = g.sessions.firstOrNull()
+                                        onNewSession(first?.let { HostID.host(it.id) }, first?.cwd, g.space)
+                                    },
+                                    modifier = Modifier.animateItem(),
+                                )
+                            }
+                            if (isFolded) continue
+                            // A space can hold several folders: the card names its own.
+                            rows(visible) { s -> Format.folder(s.cwd).takeIf { g.space != null && !it.equals(g.name, ignoreCase = true) } }
+                            if (visible.size < g.sessions.size) item(key = "more:" + g.key) {
+                                TextButton(
+                                    { unfolded = unfolded + g.key },
+                                    Modifier.padding(horizontal = 12.dp).heightIn(min = 44.dp).testTag("more-sessions"),
+                                ) {
+                                    val more = g.sessions.size - visible.size
+                                    Text(pluralStringResource(R.plurals.list_more, more, more), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                        // Sessions nobody touched for days, folded until asked for.
+                        if (sections.inactive.isNotEmpty()) {
+                            val openOld = OLDER in unfolded
+                            item(key = "older") {
+                                FoldHeader(
+                                    stringResource(R.string.list_inactive), sections.inactive.size, folded = !openOld, tag = "older",
+                                    toggle = { unfolded = if (openOld) unfolded - OLDER else unfolded + OLDER },
+                                )
+                            }
+                            if (openOld) rows(sections.inactive, place)
+                        }
+                    }
                 }
             }
         }
+        // The list scrolls under the status bar, not through its words.
+        Box(Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars).background(p.page.copy(alpha = 0.94f)))
     }
     if (confirmForget) {
         AlertDialog(
@@ -134,6 +362,354 @@ fun SessionsScreen(model: AppModel, openSettings: () -> Unit) {
             },
             dismissButton = { TextButton({ confirmForget = false }) { Text(stringResource(R.string.cancel)) } },
         )
+    }
+    renaming?.let { (id, title) ->
+        // An empty name gives back the agent's own (the field's placeholder says so).
+        var name by remember(id) { mutableStateOf(title) }
+        AlertDialog(
+            onDismissRequest = { renaming = null },
+            title = { Text(stringResource(R.string.rename)) },
+            text = {
+                OutlinedTextField(
+                    name, { name = it }, Modifier.testTag("rename-field"),
+                    label = { Text(stringResource(R.string.name)) },
+                    placeholder = { Text(stringResource(R.string.list_agents_name)) },
+                    singleLine = true,
+                )
+            },
+            confirmButton = {
+                TextButton({
+                    renaming = null
+                    // Unchanged, the agent's own title stays its own (not pinned as a name).
+                    if (name.trim() != title) act(model, R.string.list_rename_failed, { failure = it }) { model.rename(id, name.trim()) }
+                }, Modifier.testTag("rename-save")) { Text(stringResource(R.string.save)) }
+            },
+            dismissButton = { TextButton({ renaming = null }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
+    closing?.let { s ->
+        AlertDialog(
+            onDismissRequest = { closing = null },
+            title = { Text(Format.title(s.title)) },
+            confirmButton = {
+                TextButton({
+                    closing = null
+                    act(model, R.string.list_close_failed, { failure = it }) { model.close(s.id) }
+                }, Modifier.testTag("confirm-close")) { Text(stringResource(R.string.list_close_session), color = p.danger) }
+            },
+            dismissButton = { TextButton({ closing = null }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
+    failure?.let { (title, e) ->
+        AlertDialog(
+            onDismissRequest = { failure = null },
+            title = { Text(stringResource(title)) },
+            text = { Text(failureText(e)) },
+            confirmButton = { TextButton({ failure = null }) { Text(stringResource(R.string.list_ok)) } },
+        )
+    }
+}
+
+/**
+ * Asks a computer for something in the model's scope, so that leaving the list (a session opened
+ * meanwhile) does not cancel it; a failure is said, under `title`.
+ */
+private fun act(model: AppModel, title: Int, failed: (Pair<Int, Throwable>) -> Unit, ask: suspend () -> Unit) {
+    model.scope.launch {
+        try {
+            ask()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            failed(title to e)
+        }
+    }
+}
+
+/** How many of a group's sessions show before "N more". */
+private const val LATEST = 3
+
+/** The Inactive section's key among the groups opened. */
+private const val OLDER = "older"
+
+/** A computer's link as the list shows it. */
+private data class Links(val online: Boolean, val lost: Boolean) {
+    /** It answers now: what is asked of it can be done. */
+    val answers: Boolean get() = online && !lost
+}
+
+@Composable
+private fun links(c: Connection): Links {
+    val state by c.state.collectAsState()
+    val lost by c.lost.collectAsState()
+    return Links(state is ConnState.Online, lost)
+}
+
+/** What went wrong, in words for the screen (MauError.message in ios/App/Backend.swift). */
+@Composable
+private fun failureText(e: Throwable): String = when (e) {
+    is MauException.Unreachable -> stringResource(R.string.list_unreachable)
+    is MauException.Unpaired -> stringResource(R.string.list_unpaired)
+    is MauException.TimedOut -> stringResource(R.string.list_timed_out)
+    is MauException.Outdated -> stringResource(R.string.list_outdated)
+    is MauException.Rejected -> e.text
+    is MauException.Failed -> e.text
+    else -> e.localizedMessage ?: e.toString()
+}
+
+/** The search over every session: title, folder, agent. */
+@Composable
+private fun SearchField(query: String, change: (String) -> Unit) {
+    val p = LocalPalette.current
+    BasicTextField(
+        query, change,
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).testTag("search"),
+        singleLine = true,
+        textStyle = MaterialTheme.typography.bodyLarge.copy(color = p.text),
+        cursorBrush = SolidColor(p.accent),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        decorationBox = { field ->
+            Row(
+                Modifier.background(p.sunken, CircleShape).heightIn(min = 44.dp).padding(start = 12.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Filled.Search, null, Modifier.size(20.dp), tint = p.secondary)
+                Box(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                    if (query.isEmpty()) Text(stringResource(R.string.list_search), style = MaterialTheme.typography.bodyLarge, color = p.secondary)
+                    field()
+                }
+                if (query.isNotEmpty()) {
+                    IconButton({ change("") }, Modifier.size(36.dp).testTag("search-clear")) {
+                        Icon(Icons.Filled.Clear, stringResource(R.string.cancel), Modifier.size(18.dp), tint = p.secondary)
+                    }
+                }
+            }
+        },
+    )
+}
+
+/** Recent or Workspaces: big and easy to hit, the highlight sliding from one to the other. */
+@Composable
+private fun TabSwitch(tab: ListPrefs.Tab, choose: (ListPrefs.Tab) -> Unit) {
+    val p = LocalPalette.current
+    BoxWithConstraints(
+        Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth()
+            .background(p.sunken, CircleShape).padding(2.dp).testTag("sessions-tab"),
+    ) {
+        val half = maxWidth / 2
+        val x by animateDpAsState(if (tab == ListPrefs.Tab.Recent) 0.dp else half, label = "tab")
+        Box(Modifier.offset(x = x).width(half).height(44.dp).shadow(2.dp, CircleShape).background(p.surface, CircleShape))
+        Row {
+            for ((t, words, tag) in listOf(
+                Triple(ListPrefs.Tab.Recent, R.string.list_recent, "tab-recent"),
+                Triple(ListPrefs.Tab.Spaces, R.string.list_workspaces, "tab-spaces"),
+            )) {
+                val on = tab == t
+                Box(
+                    Modifier.weight(1f).height(44.dp).clip(CircleShape)
+                        .selectable(selected = on, role = Role.Tab) { choose(t) }.testTag(tag),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(stringResource(words), fontWeight = FontWeight.SemiBold, color = if (on) p.text else p.secondary, maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
+/** The computers above the list, when there is more than one: all of them, or one at a time. */
+@Composable
+private fun HostRow(chosen: String, pick: (String) -> Unit, chips: @Composable (chip: @Composable (String, String, Boolean?) -> Unit) -> Unit) {
+    val p = LocalPalette.current
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp).testTag("host-filter"),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        chips { name, tag, online ->
+            val on = chosen == tag
+            Row(
+                Modifier.clip(CircleShape)
+                    .background(if (on) p.accent.copy(alpha = 0.22f) else p.secondary.copy(alpha = 0.12f))
+                    .border(1.dp, if (on) p.accent else Color.Transparent, CircleShape)
+                    .selectable(selected = on, role = Role.Tab) { pick(tag) }
+                    .heightIn(min = 34.dp).padding(horizontal = 12.dp)
+                    .testTag("host-chip"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (online != null) {
+                    Box(Modifier.size(7.dp).background(if (online) p.added else p.secondary.copy(alpha = 0.5f), CircleShape).testTag(if (online) "host-online" else "host-offline"))
+                }
+                Text(name, style = MaterialTheme.typography.bodyMedium, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1)
+            }
+        }
+    }
+}
+
+/** The accounts' limits, once one runs low (75%). */
+object Limits {
+    fun shows(usage: List<AgentUsage>): Boolean = usage.any { u -> u.limits.any { it.usedPct >= 75 } }
+}
+
+private fun usageColor(used: Double, p: Palette): Color = when {
+    used >= 90 -> p.danger
+    used >= 75 -> p.attention
+    else -> p.accent
+}
+
+/**
+ * The limits at the top of the list, in words (LimitsLine in ios/App/UsageViews.swift):
+ * "Codex has used 88% of the weekly limit · resets Sun 01:00".
+ */
+@Composable
+private fun LimitsLine(usage: List<AgentUsage>) {
+    val p = LocalPalette.current
+    val locale = LocalConfiguration.current.locales[0]
+    Column(
+        Modifier.padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 4.dp).semantics(mergeDescendants = true) {}.testTag("usage"),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        for (u in usage) for (l in u.limits.filter { it.usedPct >= 75 }) {
+            val color = usageColor(l.usedPct, p)
+            val pct = "${Math.round(l.usedPct)}%"
+            val line = stringResource(R.string.list_limit_used, Format.agent(u.agent), pct, phrase(l.label))
+            val resets = if (l.resetsMs > 0) " · " + stringResource(R.string.list_resets, resetsAt(l.resetsMs, locale)) else ""
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                UsageRing(l.usedPct, color)
+                // One text, so a long line wraps as a sentence, not in columns.
+                Text(
+                    buildAnnotatedString {
+                        val at = line.indexOf(pct)
+                        if (at < 0) append(line) else {
+                            append(line.substring(0, at))
+                            withStyle(SpanStyle(color = color, fontWeight = FontWeight.Bold)) { append(pct) }
+                            append(line.substring(at + pct.length))
+                        }
+                        append(resets)
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = p.secondary,
+                )
+            }
+        }
+    }
+}
+
+/** "7d" → "the weekly limit", "5h" → "the 5-hour limit": the limit inside a sentence. */
+@Composable
+private fun phrase(label: String): String {
+    val n = label.dropLast(1).toIntOrNull()
+    return when {
+        n == null -> stringResource(R.string.list_limit_other, label)
+        label.endsWith("h") -> pluralStringResource(R.plurals.list_limit_hours, n, n)
+        label.endsWith("d") && n == 7 -> stringResource(R.string.list_limit_weekly)
+        label.endsWith("d") -> pluralStringResource(R.plurals.list_limit_days, n, n)
+        else -> stringResource(R.string.list_limit_other, label)
+    }
+}
+
+/** "14:00" today, "Fri 01:00" later. */
+private fun resetsAt(ms: Long, locale: Locale): String {
+    val then = Calendar.getInstance().apply { timeInMillis = ms }
+    val today = Calendar.getInstance()
+    val sameDay = then.get(Calendar.YEAR) == today.get(Calendar.YEAR) && then.get(Calendar.DAY_OF_YEAR) == today.get(Calendar.DAY_OF_YEAR)
+    return DateFormat.getInstanceForSkeleton(if (sameDay) "jmm" else "EEEjmm", locale).format(Date(ms))
+}
+
+/** How much of a limit is used, as a small ring: full at 100%, starting at the top. */
+@Composable
+private fun UsageRing(used: Double, color: Color) {
+    val track = LocalPalette.current.text.copy(alpha = 0.15f)
+    Canvas(Modifier.size(12.dp)) {
+        val stroke = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
+        drawCircle(track, style = Stroke(width = 2.dp.toPx()))
+        drawArc(color, -90f, 360f * (used.coerceIn(2.0, 100.0) / 100).toFloat(), useCenter = false, style = stroke)
+    }
+}
+
+/** One line where something is not there: a computer with nothing running, a search with no match. */
+@Composable
+private fun Quiet(words: String, tag: String) {
+    Text(
+        words,
+        Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 40.dp).testTag(tag),
+        style = MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.SemiBold,
+        color = LocalPalette.current.secondary,
+        textAlign = TextAlign.Center,
+    )
+}
+
+@Composable
+private fun SectionTitle(words: String, modifier: Modifier = Modifier) {
+    Text(
+        words,
+        modifier,
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.SemiBold,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+/**
+ * A section's header that folds it: its name, how many it holds, the chevron. `here`: a long
+ * press offers a new session in that space or folder.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun FoldHeader(
+    name: String, count: Int, folded: Boolean, tag: String, toggle: () -> Unit,
+    enabled: Boolean = true, here: (() -> Unit)? = null, modifier: Modifier = Modifier,
+) {
+    val p = LocalPalette.current
+    var menu by remember { mutableStateOf(false) }
+    val state = stringResource(if (folded) R.string.list_collapsed else R.string.list_expanded)
+    val turn by animateFloatAsState(if (folded) -90f else 0f, label = "chevron")
+    Box(modifier) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp).clip(RoundedCornerShape(Radius.inner))
+                .combinedClickable(enabled = enabled, onLongClick = here?.let { { menu = true } }, onClick = toggle)
+                .heightIn(min = 44.dp).padding(start = 12.dp, end = 16.dp, top = 8.dp)
+                .semantics { stateDescription = state }
+                .testTag(tag),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SectionTitle(name, Modifier.weight(1f))
+            Text("$count", style = MaterialTheme.typography.bodySmall, color = p.secondary)
+            Icon(Icons.Filled.KeyboardArrowDown, null, Modifier.size(18.dp).rotate(turn), tint = p.secondary)
+        }
+        if (here != null) {
+            DropdownMenu(menu, { menu = false }) {
+                DropdownMenuItem(
+                    { Text(stringResource(R.string.list_new_session_here)) },
+                    onClick = {
+                        menu = false
+                        here()
+                    },
+                    leadingIcon = { Icon(Icons.Filled.Add, null) },
+                    modifier = Modifier.testTag("new-here"),
+                )
+            }
+        }
+    }
+}
+
+/** Paired, and nothing runs yet: how an agent shows up here, and the way to start one. */
+@Composable
+private fun EmptyState(start: (() -> Unit)?) {
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 48.dp).testTag("sessions-empty"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        CatImage(Cat.Thinking, 150.dp)
+        Text(stringResource(R.string.no_agents), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Text(stringResource(R.string.no_agents_hint), color = LocalPalette.current.secondary, textAlign = TextAlign.Center)
+        if (start != null) {
+            Button(start, Modifier.padding(top = 8.dp).testTag("empty-start")) { Text(stringResource(R.string.list_start_agent)) }
+        }
     }
 }
 
@@ -198,18 +774,6 @@ private fun UnpairedCard(rescan: () -> Unit, forget: () -> Unit) {
     }
 }
 
-/** Paired, and nothing runs yet: how an agent shows up here. */
-@Composable
-private fun EmptyState() {
-    Column(
-        Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 64.dp).testTag("sessions-empty"),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(stringResource(R.string.no_agents), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        Text(stringResource(R.string.no_agents_hint), color = LocalPalette.current.secondary, textAlign = TextAlign.Center)
-    }
-}
 
 @Composable
 private fun Card(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
@@ -221,75 +785,6 @@ private fun Card(modifier: Modifier = Modifier, content: @Composable () -> Unit)
     )
 }
 
-@Composable
-private fun GroupHeader(name: String) {
-    Text(
-        name,
-        Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 4.dp).testTag("project"),
-        style = MaterialTheme.typography.titleSmall,
-        fontWeight = FontWeight.SemiBold,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-    )
-}
-
-/**
- * A session in the list: its card says what it is; one sign at the edge says how it stands (the
- * waiting cat: waiting for you; a spinner: working).
- */
-@Composable
-private fun SessionCard(s: SessionInfo, place: String?) {
-    val p = LocalPalette.current
-    val waiting = s.status == Status.BLOCKED
-    val shape = RoundedCornerShape(Radius.card)
-    Surface(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp).testTag("session-row"),
-        shape = shape,
-        // Waiting for you: the one warm card in the list.
-        color = if (waiting) p.attention.copy(alpha = 0.10f).compositeOver(p.surface) else p.surface,
-        border = if (waiting) BorderStroke(1.5.dp, p.attention.copy(alpha = 0.8f)) else null,
-    ) {
-        Column(Modifier.heightIn(min = 70.dp).padding(horizontal = 16.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(verticalAlignment = Alignment.Top) {
-                Text(
-                    Format.title(s.title),
-                    Modifier.weight(1f),
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.width(8.dp))
-                Age(s.sortMs)
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                val small = MaterialTheme.typography.bodySmall
-                if (waiting) {
-                    Text(stringResource(R.string.waiting_answer), style = small, fontWeight = FontWeight.SemiBold, color = p.attention, maxLines = 1)
-                    Text(" · ", style = small, color = p.secondary)
-                }
-                Text(
-                    listOfNotNull(place, Format.agent(s.agent)).joinToString(" · "),
-                    Modifier.weight(1f),
-                    style = small,
-                    color = p.secondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                val working = stringResource(R.string.working)
-                when (s.status) {
-                    Status.BLOCKED -> Image(painterResource(R.drawable.cat_waiting), null, Modifier.size(40.dp))
-                    Status.WORKING -> CircularProgressIndicator(
-                        Modifier.size(16.dp).semantics { contentDescription = working },
-                        strokeWidth = 2.dp,
-                        color = p.secondary,
-                    )
-                    else -> {}
-                }
-            }
-        }
-    }
-}
 
 /** "now", "5 min", "2 hr", "3 days", then the date: how long ago, without "ago". */
 @Composable
@@ -321,4 +816,116 @@ private fun age(ms: Long, now: Long, nowWord: String, locale: Locale): String {
         secs < 7 * 86_400 -> f.format(Measure(secs / 86_400, MeasureUnit.DAY))
         else -> DateFormat.getInstanceForSkeleton("dMMM", locale).format(Date(ms))
     }
+}
+
+/**
+ * A session in the list: its card says what it is; one sign at the edge says how it stands (the
+ * waiting cat: waiting for you; the reading cat: working; the dozing cat: a reply to read). A tap
+ * opens it; a long press renames or closes it, while its computer answers.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun SessionCard(
+    s: SessionInfo, place: String?, unread: Boolean, status: Status, stale: Boolean, live: Boolean,
+    open: () -> Unit, rename: () -> Unit, close: () -> Unit, modifier: Modifier = Modifier,
+) {
+    val p = LocalPalette.current
+    // A question for you, and the computer still there to take the answer.
+    val waiting = status == Status.BLOCKED && !stale
+    val shape = RoundedCornerShape(Radius.card)
+    var menu by remember { mutableStateOf(false) }
+    Box(modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp)) {
+        Surface(
+            Modifier.fillMaxWidth().clip(shape)
+                .combinedClickable(onLongClick = { menu = true }, onClick = open)
+                .testTag("session-row"),
+            shape = shape,
+            // Waiting for you: the one warm card in the list.
+            color = if (waiting) p.attention.copy(alpha = 0.10f).compositeOver(p.surface) else p.surface,
+            border = if (waiting) BorderStroke(1.5.dp, p.attention.copy(alpha = 0.8f)) else null,
+        ) {
+            Column(Modifier.heightIn(min = 70.dp).padding(horizontal = 16.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(verticalAlignment = Alignment.Top) {
+                    if (unread) {
+                        val words = stringResource(R.string.list_unread)
+                        Box(
+                            Modifier.padding(top = 7.dp, end = 8.dp).size(9.dp).background(p.accent, CircleShape)
+                                .semantics { contentDescription = words }.testTag("unread"),
+                        )
+                    }
+                    Text(
+                        Format.title(s.title),
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = if (unread) FontWeight.Bold else FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Age(s.sortMs)
+                }
+                Row(Modifier.heightIn(min = 24.dp), verticalAlignment = Alignment.CenterVertically) {
+                    val small = MaterialTheme.typography.bodySmall
+                    if (waiting) {
+                        Text(stringResource(R.string.waiting_answer), style = small, fontWeight = FontWeight.SemiBold, color = p.attention, maxLines = 1)
+                        Text(" · ", style = small, color = p.secondary)
+                    }
+                    Text(
+                        listOfNotNull(place, Format.agent(s.agent)).joinToString(" · "),
+                        Modifier.weight(1f),
+                        style = small,
+                        color = p.secondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    StatusSign(status, stale, unread, phase(s.id))
+                }
+            }
+        }
+        DropdownMenu(menu, { menu = false }) {
+            DropdownMenuItem(
+                { Text(stringResource(R.string.rename)) },
+                onClick = {
+                    menu = false
+                    rename()
+                },
+                enabled = live,
+                modifier = Modifier.testTag("menu-rename"),
+            )
+            DropdownMenuItem(
+                { Text(stringResource(R.string.list_close_session), color = if (live) p.danger else p.secondary) },
+                onClick = {
+                    menu = false
+                    close()
+                },
+                enabled = live,
+                modifier = Modifier.testTag("menu-close"),
+            )
+        }
+    }
+}
+
+/**
+ * One sign per state at the card's edge. Without the computer the status is only the last one
+ * known: the cat is still and grey.
+ */
+@Composable
+private fun StatusSign(status: Status, stale: Boolean, unread: Boolean, phase: Double) {
+    val size = 48.dp
+    val m = Modifier.padding(start = 8.dp).then(if (stale) Modifier.alphaOf(0.35f) else Modifier)
+    when (status) {
+        Status.BLOCKED -> CatImage(Cat.Waiting, size, stringResource(R.string.list_waiting_for_you), m)
+        Status.WORKING -> MovingCat(Moment.Reading, size, still = stale, label = stringResource(R.string.working), modifier = m)
+        // Done, with a reply you have not read: the cat that waited dozes off. Read, no cat.
+        else -> if (unread) MovingCat(Moment.Dozing, size, still = stale, phase = phase, label = stringResource(R.string.list_finished), modifier = m)
+    }
+}
+
+private fun Modifier.alphaOf(a: Float) = this.then(Modifier.graphicsLayer { alpha = a })
+
+/** The same for a session every launch, spread over 0…1 (FNV-1a, as SessionCard.phase on iOS). */
+internal fun phase(id: String): Double {
+    var h = 2166136261u
+    for (b in id.toByteArray()) h = (h xor b.toUByte().toUInt()) * 16777619u
+    return (h % 1000u).toDouble() / 1000
 }
