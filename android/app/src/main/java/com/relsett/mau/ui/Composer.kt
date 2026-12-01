@@ -66,6 +66,8 @@ import com.relsett.mau.Composing
 import com.relsett.mau.R
 import com.relsett.mau.SessionStore
 import com.relsett.mau.Uploads
+import com.relsett.mau.Dictation
+import com.relsett.mau.Voice
 import com.relsett.mau.core.Completion
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -78,7 +80,7 @@ import kotlinx.coroutines.withContext
  * stops nothing. "/" lists the agent's commands, "@" the project's files; + attaches photos and files.
  */
 @Composable
-fun Composer(model: AppModel, store: SessionStore, agent: String, enabled: Boolean) {
+fun Composer(model: AppModel, store: SessionStore, agent: String, enabled: Boolean, openVoiceSettings: () -> Unit) {
     val p = LocalPalette.current
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -161,6 +163,23 @@ fun Composer(model: AppModel, store: SessionStore, agent: String, enabled: Boole
         text = ""
         images = emptyList()
     }
+    // Dictation (ui/DictationViews.kt): what is said comes into the field; said is meant, so it goes
+    // at once with what was typed before it, unless dictations wait for edits.
+    val voice = Voice.get(context)
+    ListenForDictation(model, store.id) { spoken ->
+        if (spoken.isEmpty()) return@ListenForDictation
+        text = Dictation.append(spoken, text)
+        store.draft = text
+        if (voice.settings.sendAtOnce.value) send()
+    }
+    // Dictated while this composer was closed and kept for it.
+    LaunchedEffect(store.id) {
+        voice.dictation.takeDraft(store.id)?.let {
+            text = Dictation.append(it, text)
+            store.draft = text
+        }
+    }
+    val phase = dictationPhase(store.id)
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (suggestions.isNotEmpty()) Suggestions(suggestions) { c ->
             text = Composing.accept(text, c.insert)
@@ -170,7 +189,11 @@ fun Composer(model: AppModel, store: SessionStore, agent: String, enabled: Boole
         if (images.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for (name in images) Attached(name) { images = images - name }
         }
-        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        // A take cut short (the app closed mid-way): its recording is still here.
+        LeftoverTake(model, store.id)
+        if (phase !is Dictation.Phase.Idle) {
+            DictationRow(model, store.id, openVoiceSettings)
+        } else Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box {
                 RoundButton(Icons.Filled.Add, stringResource(R.string.attach), prominent = false, enabled = enabled, tag = "attach") { attaching = true }
                 DropdownMenu(attaching, { attaching = false }) {
@@ -203,9 +226,12 @@ fun Composer(model: AppModel, store: SessionStore, agent: String, enabled: Boole
                     maxLines = 6,
                 )
             }
-            // TODO(android-voice): the mic (dictation) takes this place while the field is empty, as on iOS.
-            RoundButton(Icons.Filled.KeyboardArrowUp, stringResource(R.string.send), prominent = true,
-                enabled = enabled && Composing.message(text, images.size) != null, tag = "send", action = ::send)
+            // The button says what it does now: the mic while there is nothing to send, Send once there is.
+            if (Composing.message(text, images.size) != null) {
+                RoundButton(Icons.Filled.KeyboardArrowUp, stringResource(R.string.send), prominent = true, enabled = enabled, tag = "send", action = ::send)
+            } else {
+                MicButton(model, store.id, openVoiceSettings)
+            }
         }
     }
     refused?.let { why ->

@@ -784,6 +784,21 @@ class AppModel(
         return deliver(o.id, s)
     }
 
+    /**
+     * A dictation finished after its session's screen closed (`Dictation.elsewhere`): sent there
+     * with the draft before it, as Send would have, or left in the draft when dictations wait for edits.
+     */
+    fun dictated(spoken: String, id: String, sendAtOnce: Boolean) {
+        val s = store(id)
+        val text = Dictation.append(spoken, s.draft)
+        if (!sendAtOnce) {
+            s.draft = text
+            return
+        }
+        s.draft = ""
+        send(text.trimEnd('\n'), s)
+    }
+
     /** Sends a failed message again, as of now. */
     fun retry(id: java.util.UUID, s: SessionStore): Deferred<Delivery>? {
         if (!s.retrying(id)) return null

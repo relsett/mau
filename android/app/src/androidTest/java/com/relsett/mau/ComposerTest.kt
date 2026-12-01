@@ -5,6 +5,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performScrollToNode
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.relsett.mau.Ui.tag
 import com.relsett.mau.Ui.waitFor
@@ -127,5 +128,45 @@ class ComposerTest {
             compose.tag("choice-3").performClick()
             compose.waitForText(Ui.string(R.string.message))
         }
+    }
+
+    /** The mic in its place while there is nothing to send: what is said reaches the session. */
+    @Test fun dictationReachesTheSession() {
+        open("demo:3", "MAU_FAKE_DICTATION" to "Run the tests|1").use {
+            compose.waitFor("mic")
+            compose.tag("mic").performClick()
+            compose.waitFor("dictation-done")
+            compose.tag("dictation-done").performClick()
+            said("Run the tests")
+        }
+    }
+
+    /**
+     * MauDemoTests.testDictationGoesOnInAnotherSession: a take still transcribing when its screen
+     * closes goes to its own session (its draft, or sent from it), not to the one on screen.
+     */
+    @Test fun dictationGoesOnAfterTheScreenCloses() {
+        open("demo:3", "MAU_FAKE_DICTATION" to "Publish the page|3").use {
+            compose.waitFor("mic")
+            compose.tag("mic").performClick()
+            compose.waitFor("dictation-done")
+            compose.tag("dictation-done").performClick()
+            compose.waitFor("transcribe-cancel")
+            compose.tag("back").performClick()
+            compose.waitFor("session-row")
+            Thread.sleep(4_000)
+            val row = hasTestTag("session-row") and androidx.compose.ui.test.hasAnyDescendant(androidx.compose.ui.test.hasText("Release notes", substring = true))
+            compose.tag("sessions").performScrollToNode(row)
+            compose.onNode(row, useUnmergedTree = true).performClick()
+            said("Publish the page")
+        }
+    }
+
+    /** In the field (dictations wait for edits) or sent (they go at once). */
+    private fun said(text: String) = compose.waitUntil(15_000) {
+        val words = androidx.compose.ui.test.hasText(text, substring = true)
+        compose.onAllNodes(hasTestTag("composer") and words, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() ||
+            compose.onAllNodes(hasTestTag("user-message") and androidx.compose.ui.test.hasAnyDescendant(words), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() ||
+            compose.onAllNodes(hasTestTag("outbox-text") and androidx.compose.ui.test.hasAnyDescendant(words), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
     }
 }

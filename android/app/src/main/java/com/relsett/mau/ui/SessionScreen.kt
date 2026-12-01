@@ -72,6 +72,8 @@ fun SessionScreen(
     openFile: (String) -> Unit,
     /** The files of the session (Show files). */
     openFiles: () -> Unit,
+    /** Voice settings, when the mic has no engine to use yet. */
+    openVoiceSettings: () -> Unit = {},
 ) {
     val p = LocalPalette.current
     val store = model.store(id)
@@ -92,14 +94,14 @@ fun SessionScreen(
             openFile = openFile,
             modifier = Modifier.weight(1f),
         )
-        BottomBar(model, store, status, agent, openSubagent, openFile)
+        BottomBar(model, store, status, agent, openSubagent, openFile, openVoiceSettings)
     }
     if (settings) SessionSettings(model, title, store, agent) { settings = false }
 }
 
 /** What changed, the plan, what runs, (the question and the composer come with android-composer). */
 @Composable
-private fun BottomBar(model: AppModel, store: SessionStore, status: Status, agent: String, openSubagent: (String) -> Unit, openFile: (String) -> Unit) {
+private fun BottomBar(model: AppModel, store: SessionStore, status: Status, agent: String, openSubagent: (String) -> Unit, openFile: (String) -> Unit, openVoiceSettings: () -> Unit) {
     // While the agent works, its plan is part of the working line: one card, not two. A session that ended mid-turn keeps the card.
     val planInWorkingLine = status == Status.WORKING && !store.gone
     val plan = store.meta?.plan
@@ -116,7 +118,7 @@ private fun BottomBar(model: AppModel, store: SessionStore, status: Status, agen
         // A long question scrolls past half the screen.
         val cap = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp / 2).dp
         Card(status == Status.BLOCKED && (form == null || form.questions.isEmpty()) && store.choices.isNotEmpty()) { QuestionCard(model, store, cap) }
-        Composer(model, store, agent, enabled = !store.gone)
+        Composer(model, store, agent, enabled = !store.gone, openVoiceSettings = openVoiceSettings)
     }
 }
 
