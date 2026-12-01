@@ -40,7 +40,10 @@ struct CatImage: View {
 ///   be read (168 frames).
 /// The frames turn on a layer, like the spinner: no SwiftUI body runs per frame, the turn is
 /// kept across the app going to the background, and put back if it is ever missing when the
-/// view is on screen (a list row reused). Still with Reduce Motion, or when the status is only
+/// view is on screen. The layer is one of its own under the view's: a list's
+/// `prepareForReuse` strips the animations of every view in a cell, also of a card it
+/// redraws in place on screen (a session that finished, in Recent), and nothing would put the
+/// turn back there. Still with Reduce Motion, or when the status is only
 /// the last thing the Mac said.
 struct MovingCat: View {
     enum Moment: String {
@@ -143,15 +146,21 @@ final class FramesLayerView: UIView {
     private var moving = false
     private var phase = 0.0
     private static let key = "frames"
+    /// The frames, on a layer UIKit does not clear the animations of (see `MovingCat`).
+    private let turnLayer = CALayer()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         isUserInteractionEnabled = false
         backgroundColor = .clear
-        layer.contentsGravity = .resizeAspect
+        turnLayer.contentsGravity = .resizeAspect
+        layer.addSublayer(turnLayer)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// The turn is on (for the tests).
+    var turning: Bool { turnLayer.animation(forKey: Self.key) != nil }
 
     func show(_ frames: [CGImage], moving: Bool, phase: Double) {
         guard frames.first !== self.frames.first || moving != self.moving || phase != self.phase else { return play() }
@@ -160,9 +169,9 @@ final class FramesLayerView: UIView {
         self.phase = phase
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        layer.contents = frames.first
+        turnLayer.contents = frames.first
         CATransaction.commit()
-        layer.removeAnimation(forKey: Self.key)
+        turnLayer.removeAnimation(forKey: Self.key)
         play()
     }
 
@@ -173,12 +182,16 @@ final class FramesLayerView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        turnLayer.frame = bounds
+        CATransaction.commit()
         play()
     }
 
     /// The turn, put on whenever it is missing and the view is on screen.
     private func play() {
-        guard window != nil, moving, frames.count > 1, layer.animation(forKey: Self.key) == nil else { return }
+        guard window != nil, moving, frames.count > 1, turnLayer.animation(forKey: Self.key) == nil else { return }
         let turn = CAKeyframeAnimation(keyPath: "contents")
         turn.values = frames
         turn.calculationMode = .discrete
@@ -186,6 +199,6 @@ final class FramesLayerView: UIView {
         turn.timeOffset = phase * turn.duration
         turn.repeatCount = .infinity
         turn.isRemovedOnCompletion = false
-        layer.add(turn, forKey: Self.key)
+        turnLayer.add(turn, forKey: Self.key)
     }
 }

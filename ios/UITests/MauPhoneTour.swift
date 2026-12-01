@@ -777,6 +777,70 @@ final class MauPhoneTour: XCTestCase {
         tidy(name: ProcessInfo.processInfo.environment["SANDBOX_SUB"] ?? "mau-sandbox")
     }
 
+    // MARK: K. The dozing cat, in Recent
+
+    /// A sandbox Claude finishes while the list is on Recent: its card's cat goes from reading
+    /// to dozing and keeps moving (it stood still there on iOS 26).
+    func testK_dozingCatInRecent() {
+        let sub = ProcessInfo.processInfo.environment["SANDBOX_SUB"] ?? "mau-sandbox"
+        let recent = element("tab-recent")
+        // First the cards already there (only looked at): a finished, unread one dozes. A note,
+        // not a failure: a computer that stopped answering, or Reduce Motion, holds its cat still.
+        if wait(recent, 10) { recent.tap(); sleep(2) } else { note("no Recent tab") }
+        for l in dozingCards().filter({ !moves($0) }).map(\.label) { note("cat still in Recent: \(l)") }
+
+        // Then one that finishes while Recent is on screen.
+        guard startSandbox(agent: "Claude", title: "sandbox", first: "Reply with exactly: cat hello") else {
+            // Start may have been tapped before it gave up.
+            return tidy(name: sub)
+        }
+        _ = waitFor("cat hello", 120, "cat-first")
+        send("Run the shell command `sleep 20` with Bash, then reply with exactly: cat done")
+        dismissKeyboard()
+        guard wait(element("working"), 30) else { note("cat: never working"); back(); tidy(name: sub); return }
+        back()
+        if wait(recent, 10) { recent.tap(); sleep(1) }
+        shot("cat-working")
+        // Its card: the first that is the sandbox's (its place may turn from the folder into
+        // the Herdr space on the way).
+        var card: XCUIElement?
+        let deadline = Date().addingTimeInterval(120)
+        var seen = ""
+        while Date() < deadline, card == nil {
+            let labels = rows.allElementsBoundByIndex.prefix(4).map(\.label)
+            let all = labels.joined(separator: " | ")
+            if all != seen { say("cat rows: \(all)"); seen = all }
+            card = rows.allElementsBoundByIndex.prefix(4).first {
+                Self.isSandbox($0.label) && ($0.label.contains("Finished") || $0.label.contains("Закончено"))
+            }
+            if card == nil { sleep(2) }
+        }
+        guard let card else {
+            XCTFail("the sandbox card never showed finished in Recent"); shot("cat-no-card")
+            return tidy(name: sub)
+        }
+        sleep(2); shot("cat-dozing")
+        XCTAssertTrue(moves(card), "the dozing cat stands still in Recent after its agent finished")
+        tidy(name: sub)
+    }
+
+    /// The finished, unread cards on screen.
+    private func dozingCards() -> [XCUIElement] {
+        rows.allElementsBoundByIndex.prefix(8).filter {
+            $0.exists && $0.isHittable && ($0.label.contains("Finished") || $0.label.contains("Закончено"))
+        }
+    }
+
+    /// The cat's corner of a card changes within five seconds (`MauUITests.trailing`).
+    private func moves(_ e: XCUIElement) -> Bool {
+        let first = MauUITests.trailing(e.screenshot().image, 72)
+        for _ in 0..<20 {
+            usleep(250_000)
+            if MauUITests.trailing(e.screenshot().image, 72) != first { return true }
+        }
+        return false
+    }
+
     // MARK: Z. Closes what the tour left open
 
     /// Answers a question form of several questions in a session already waiting on one

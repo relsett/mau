@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 
 /// End-to-end tests against a real Mac host. The host must have a tmux session whose pane
@@ -923,6 +924,129 @@ final class MauUITests: XCTestCase {
         XCTAssertTrue(picked.waitForExistence(timeout: 5), "Choose did not come back with \(name)")
         XCTAssertTrue(element("start").exists, "not back on the new session")
         app.buttons["Cancel"].firstMatch.tap()
+    }
+
+    /// The agent finishes while the list is on screen: its card's cat goes from reading to
+    /// dozing and keeps moving, in Recent (where the card stays and changes in place) as in
+    /// Workspaces (where it moves to New replies); also when it finished while the app was away.
+    func test37_dozingCatMovesInRecent() {
+        for (tab, away) in [("tab-recent", false), ("tab-recent", true), ("tab-spaces", false)] {
+            let button = element(tab)
+            XCTAssertTrue(button.waitForExistence(timeout: long), "no \(tab)")
+            button.tap()
+            openFakeSession()
+            send("work 4")
+            XCTAssertTrue(element("working").waitForExistence(timeout: long))
+            app.navigationBars.buttons.element(boundBy: 0).tap()
+            if away {
+                sleep(1)
+                XCUIDevice.shared.press(.home)
+                sleep(10)
+                app.activate()
+            }
+            let row = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier == 'session-row' AND label CONTAINS 'Fake session'")).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 10))
+            let finished = NSPredicate(format: "label CONTAINS 'Finished' OR label CONTAINS 'Закончено'")
+            expectation(for: finished, evaluatedWith: row)
+            waitForExpectations(timeout: long)
+            sleep(2)
+            XCTAssertTrue(moves(row), "the dozing cat stands still in \(tab)")
+            // Read again, for the next round and the next test.
+            row.tap()
+            XCTAssertTrue(composer.waitForExistence(timeout: 10))
+            app.navigationBars.buttons.element(boundBy: 0).tap()
+        }
+    }
+
+    /// In Recent the card of an agent that finishes moves up over a newer one: its cat dozes
+    /// and keeps moving after the move.
+    func test38_dozingCatMovesAfterMovingUp() {
+        let tabButton = element("tab-recent")
+        XCTAssertTrue(tabButton.waitForExistence(timeout: long))
+        tabButton.tap()
+        let rows = app.descendants(matching: .any).matching(identifier: "session-row")
+        func card(_ id: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'session-row' AND value == %@", id)).firstMatch
+        }
+        let fake = row(titled: "Fake session")
+        XCTAssertTrue(fake.waitForExistence(timeout: long))
+        let fakeID = fake.value as? String ?? ""
+        XCTAssertFalse(fakeID.isEmpty, "rows carry no id")
+        // A second session (B), started here: the card that was not there before.
+        let before = Set(rows.allElementsBoundByIndex.compactMap { $0.value as? String })
+        app.buttons["new-session"].tap()
+        XCTAssertTrue(element("folder-row").waitForExistence(timeout: long), "no folders")
+        let tag = token("second")
+        let prompt = element("prompt")
+        prompt.tap()
+        prompt.typeText(tag)
+        app.buttons["start"].tap()
+        XCTAssertTrue(text(containing: "ECHO: \(tag)").waitForExistence(timeout: long), "B did not answer")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        var bID = ""
+        let deadline = Date().addingTimeInterval(long)
+        while bID.isEmpty && Date() < deadline {
+            bID = rows.allElementsBoundByIndex.compactMap { $0.value as? String }.first { !before.contains($0) } ?? ""
+            if bID.isEmpty { sleep(1) }
+        }
+        XCTAssertFalse(bID.isEmpty, "B is not in the list")
+        // A works for a while; meanwhile B gets the newest message, so A is below B …
+        card(fakeID).tap()
+        send("work 20")
+        XCTAssertTrue(element("working").waitForExistence(timeout: long))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        card(bID).tap()
+        let ping = token("ping")
+        send(ping)
+        XCTAssertTrue(text(containing: "ECHO: \(ping)").waitForExistence(timeout: long))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(card(fakeID).waitForExistence(timeout: 10))
+        // … until it finishes and its reply puts it on top.
+        let finished = NSPredicate(format: "label CONTAINS 'Finished' OR label CONTAINS 'Закончено'")
+        expectation(for: finished, evaluatedWith: card(fakeID))
+        waitForExpectations(timeout: long)
+        sleep(2)
+        let onTop = rows.firstMatch.value as? String == fakeID
+        let moved = moves(card(fakeID))
+        // A read again, B closed, before the verdict: the next tests find the fake session alone.
+        card(fakeID).tap()
+        XCTAssertTrue(composer.waitForExistence(timeout: 10))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        let b = card(bID)
+        XCTAssertTrue(b.waitForExistence(timeout: 10))
+        b.swipeLeft()
+        let close = app.buttons["Close"].exists ? app.buttons["Close"] : app.buttons["Закрыть"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        close.tap()
+        let confirm = app.buttons["Close session"].exists ? app.buttons["Close session"] : app.buttons["Закрыть сессию"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5), "no confirmation")
+        confirm.tap()
+        XCTAssertTrue(b.waitForNonExistence(timeout: long), "B still listed")
+        XCTAssertTrue(onTop, "A did not move to the top")
+        XCTAssertTrue(moved, "the dozing cat stands still after moving up")
+    }
+
+    /// The cat's corner of a card changes within `seconds`: the trailing 72 points, where the
+    /// cat sits, apart from the age and the words.
+    private func moves(_ e: XCUIElement, seconds: Double = 5) -> Bool {
+        func corner() -> Data? { Self.trailing(e.screenshot().image, 72) }
+        let first = corner()
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline {
+            usleep(250_000)
+            if corner() != first { return true }
+        }
+        return false
+    }
+
+    /// The trailing `points` of a picture, bottom part (the cat under the age), as PNG.
+    static func trailing(_ image: UIImage, _ points: CGFloat) -> Data? {
+        guard let cg = image.cgImage else { return nil }
+        let scale = CGFloat(cg.width) / image.size.width
+        let w = Int(points * scale), h = cg.height / 2
+        return cg.cropping(to: CGRect(x: cg.width - w, y: cg.height - h, width: w, height: h))
+            .map { UIImage(cgImage: $0).pngData() } ?? nil
     }
     // MARK: Several computers (SECOND=1 scripts/test-ios)
 
