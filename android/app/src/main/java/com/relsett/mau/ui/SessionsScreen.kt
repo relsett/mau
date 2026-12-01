@@ -5,7 +5,10 @@ import android.icu.text.MeasureFormat
 import android.icu.util.Measure
 import android.icu.util.MeasureUnit
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animate
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.mutableFloatStateOf
+import kotlinx.coroutines.Job
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
@@ -226,11 +229,15 @@ fun SessionsScreen(
         onOpen(id)
     }
 
+    // The card swiped open to its actions: one at a time, put back as the list scrolls.
+    var swiped by remember { mutableStateOf<String?>(null) }
     val rows: LazyListScope.(List<SessionInfo>, (SessionInfo) -> String?) -> Unit = { list, place ->
         items(list, key = { it.id }) { s ->
             val link = linkOf(s.id)
             SessionCard(
                 s, place(s), unread = isUnread(s), status = status(s), stale = link.lost, live = link.answers,
+                swiped = swiped == s.id,
+                onSwiped = { on -> if (on) swiped = s.id else if (swiped == s.id) swiped = null },
                 open = { open(s.id) },
                 rename = { renaming = s.id to Format.title(s.title) },
                 close = { closing = s },
@@ -241,7 +248,12 @@ fun SessionsScreen(
 
     val listState = rememberLazyListState()
     // While you scroll the list, nothing in it moves: the news waits for you to stop.
-    LaunchedEffect(listState) { snapshotFlow { listState.isScrollInProgress }.collect { model.list.freeze(it) } }
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress }.collect {
+            model.list.freeze(it)
+            if (it) swiped = null
+        }
+    }
     DisposableEffect(Unit) { onDispose { model.list.freeze(false) } }
 
     Box(Modifier.fillMaxSize()) {
@@ -843,6 +855,7 @@ private fun age(ms: Long, now: Long, nowWord: String, locale: Locale): String {
 @Composable
 private fun SessionCard(
     s: SessionInfo, place: String?, unread: Boolean, status: Status, stale: Boolean, live: Boolean,
+    swiped: Boolean, onSwiped: (Boolean) -> Unit,
     open: () -> Unit, rename: () -> Unit, close: () -> Unit, modifier: Modifier = Modifier,
 ) {
     val p = LocalPalette.current
@@ -850,13 +863,22 @@ private fun SessionCard(
     val waiting = status == Status.BLOCKED && !stale
     val shape = RoundedCornerShape(Radius.card)
     var menu by remember { mutableStateOf(false) }
-    // How far the card is swiped to the left (0: closed; -reveal: its actions show).
+    // How far the card is swiped to the left (0: closed; -reveal: its actions show). Moved at
+    // once while dragged, animated only to where it settles.
     val reveal = with(LocalDensity.current) { SWIPE_REVEAL.toPx() }
-    val swipe = remember { Animatable(0f) }
+    var dx by remember { mutableFloatStateOf(0f) }
+    val showsActions by remember { derivedStateOf { dx < 0f } }
     val scope = rememberCoroutineScope()
-    fun settle(open: Boolean) = scope.launch { swipe.animateTo(if (open) -reveal else 0f) }
+    var settling by remember { mutableStateOf<Job?>(null) }
+    fun settle(open: Boolean) {
+        settling?.cancel()
+        settling = scope.launch { animate(dx, if (open) -reveal else 0f) { v, _ -> dx = v } }
+        onSwiped(open)
+    }
+    // Another card swiped open, or the list scrolled: this one goes back.
+    LaunchedEffect(swiped) { if (!swiped && dx < 0f) settle(false) }
     Box(modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp)) {
-        if (swipe.value < 0f) {
+        if (showsActions) {
             Row(Modifier.matchParentSize(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
                 SwipeAction(Icons.Filled.Edit, stringResource(R.string.rename), p.fill, live, "swipe-rename") {
                     settle(false)
@@ -870,15 +892,16 @@ private fun SessionCard(
         }
         Surface(
             Modifier.fillMaxWidth()
-                .offset { IntOffset(swipe.value.roundToInt(), 0) }
+                .offset { IntOffset(dx.roundToInt(), 0) }
                 .draggable(
-                    rememberDraggableState { d -> scope.launch { swipe.snapTo((swipe.value + d).coerceIn(-reveal, 0f)) } },
+                    rememberDraggableState { d -> dx = (dx + d).coerceIn(-reveal, 0f) },
                     Orientation.Horizontal,
-                    onDragStopped = { v -> settle(if (abs(v) > FLING) v < 0 else swipe.value < -reveal / 2) },
+                    onDragStarted = { settling?.cancel() },
+                    onDragStopped = { v -> settle(if (abs(v) > FLING) v < 0 else dx < -reveal / 2) },
                 )
                 .clip(shape)
                 // Open, a tap puts the card back rather than opening the session.
-                .combinedClickable(onLongClick = { menu = true }, onClick = { if (swipe.value < 0f) settle(false) else open() })
+                .combinedClickable(onLongClick = { menu = true }, onClick = { if (dx < 0f) settle(false) else open() })
                 .testTag("session-row"),
             shape = shape,
             // Waiting for you: the one warm card in the list.
