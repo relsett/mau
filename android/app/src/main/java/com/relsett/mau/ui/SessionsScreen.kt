@@ -107,6 +107,8 @@ fun SessionsScreen(model: AppModel, openSettings: () -> Unit) {
         }
         when {
             sessions.isEmpty() && loaded -> item(key = "empty") { EmptyState() }
+            // Turned away, the computer sends no list: the card above says what to do.
+            sessions.isEmpty() && unpaired -> {}
             sessions.isEmpty() -> item(key = "loading") {
                 Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(30.dp)) }
             }
