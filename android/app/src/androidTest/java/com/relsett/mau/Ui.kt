@@ -33,7 +33,7 @@ object Ui {
         var out: T? = null
         InstrumentationRegistry.getInstrumentation().runOnMainSync {
             val m = (context.applicationContext as MauApplication).current(Launch.from(intent))
-                ?: throw AssertionError("the app runs with other extras than $extras")
+                ?: throw AssertionError("the app runs with other extras than " + extras.joinToString())
             out = read(m)
         }
         @Suppress("UNCHECKED_CAST")

@@ -152,7 +152,7 @@ fun SessionsScreen(
     val primaryName by model.primaryName.collectAsState()
     val p = LocalPalette.current
     val context = LocalContext.current
-    val prefs = remember { ListPrefs.of(context, demo = model.isDemo) }
+    val prefs = remember { if (model.isTest && !model.isDemo) ListPrefs(null) else ListPrefs.of(context, demo = model.isDemo) }
     var query by rememberSaveable { mutableStateOf("") }
     var confirmForget by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<Pair<String, String>?>(null) }

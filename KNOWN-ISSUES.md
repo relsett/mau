@@ -108,8 +108,11 @@ the tree from the instrumentation thread, at the moment the app writes, loses th
 invalidation (a Compose test-harness race, not seen in the app). `questionForm` now settles on
 the model first; another test that waits on the screen for a change the demo makes in the
 background can still hit it: wait with `Ui.settle` first.
+The same phone's tour saw the list's search field stay empty after `performTextReplacement`,
+`performTextInput` and even `input text` while the live list kept changing (by hand it takes text
+every time), so `PhoneTour.tidy` finds its row by the card naming the run's folder instead.
 - Seen: phone e6c3e55c, 2026-12-01 (compose ui-test 1.8.3).
-- Code: `android/app/src/androidTest/java/com/relsett/mau/Ui.kt` (`settle`), `ComposerTest.kt` (`questionForm`).
+- Code: `android/app/src/androidTest/java/com/relsett/mau/Ui.kt` (`settle`), `ComposerTest.kt` (`questionForm`), `PhoneTour.kt` (`tidy`).
 
 ### The tour leaves sandbox sessions open in Herdr
 `tidy()` does not find the sandbox row in the list ("sandbox row not in the list") and

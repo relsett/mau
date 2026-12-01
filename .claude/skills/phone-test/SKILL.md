@@ -1,6 +1,6 @@
 ---
 name: phone-test
-description: Run Mau's UI tests and the app tour on the user's real, paired iPhone over Wi-Fi, read the app's trace, find hangs and crashes. Use whenever a UI change, a fix for a phone-only bug, or the regression needs checking on the device, and when asked to test "on the phone".
+description: Run Mau's UI tests and the app tour on the user's real, paired iPhone over Wi-Fi (and the Android tour on the user's Android phone over USB), read the app's trace, find hangs and crashes. Use whenever a UI change, a fix for a phone-only bug, or the regression needs checking on the device, and when asked to test "on the phone".
 ---
 
 # Testing on the real iPhone
@@ -60,3 +60,33 @@ If the phone isn't found, set `PHONE_UDID` (from `xcrun devicectl list devices`)
 Tour steps live in `ios/UITests/MauPhoneTour.swift`, ordered by name (`testA_…`,
 `testN3_…`). Take a `shot("name")` on every screen worth looking at. Write only inside the
 sandbox session the step opens, and close it.
+
+## Android
+
+The owner's Android phone (USB, "Stay awake" on, no secure lock) runs the same kind of tour,
+`android/app/src/androidTest/java/com/relsett/mau/PhoneTour.kt`, against this Mac:
+
+```sh
+scripts/phone-test-android -b run=and3                         # the whole tour
+scripts/phone-test-android testD_sandboxClaude,testZ_cleanup run=and3
+scripts/phone-test-android pair                                # a code on the phone's clipboard
+```
+
+It pairs under the app's test identity with a code of this Mac's (kept in
+`~/.config/mau/android-tour-ticket`; `FRESH=1` takes a new one), so the owner's pairing,
+drafts, outbox and list stay as they were. Steps: A the list (tabs, a group folded and back, a
+long press, Settings, Voice, Relays, Computers), B New session looked at and cancelled, C the
+Mac's first sessions read (header, settings, steps, changes, `/` and `@` typed and cleared, never
+sent), D a Claude session in `~/mau-sandbox/<run>` (trust question, a queued message, a question
+form, a file and its card, files, settings, a dictation through `MAU_FAKE_DICTATION`, the attach
+menu, Stop, then renamed and closed from the list), Z whatever is left in the sandbox closed.
+Out in `build/phone-android/<name>/`: `tour.log` (notes), `am.log`, `shots/`. The script closes
+any Herdr pane still open in the run's folder.
+
+- Install with `adb install -r` only, never uninstall: a new install of `com.relsett.mau` (or its
+  test package) brings Xiaomi's "Install via USB" prompt, which only the owner can tap, and takes
+  the pairing with it.
+- This Mac's path to the relay drops for minutes at a time: a step that notes "the Mac did not
+  answer" or a reply that never came is worth one more run before it is a bug.
+- `scripts/phone-test-android pair` puts a fresh code on the clipboard; on the phone, Mau → Scan
+  QR → Paste code pairs the owner's own identity.
