@@ -149,3 +149,9 @@ show "FAKE READY" within 20 s; run again alone, it passed.
 entry labelled "Host", fails. The rest of the test (paste, connect, both hosts listed) passes.
 - Seen: simulator 2026-11-26 (branch ios-harden, which does not touch this).
 - Code: `ios/UITests/MauUITests.swift` (`test39_addHostByPaste`), `ios/App/AppModel.swift` (`primaryName`).
+
+### `the_phone_answers_a_permission_prompt_through_its_waiting_hook` failed once in a full run
+`cargo test --workspace` failed it once (`host/src/hooks.rs:681`); alone and in two more full
+runs it passed. Likely timing under load.
+- Seen: Mac 2026-12-01 (branch holder-tabs, which does not touch hooks).
+- Code: `host/src/hooks.rs`.

@@ -58,7 +58,8 @@ pub struct SessionInfo {
     /// The Herdr space's id ("w3"): a new session can open in it. None outside Herdr.
     #[serde(default)]
     pub space: Option<String>,
-    /// The space's place in Herdr's sidebar (1 = top); 0 outside Herdr.
+    /// The group's place in its holder's sidebar (1 = top): the Herdr space's, or tmux's
+    /// session's; 0 when it has none. Older apps read it only for Herdr spaces.
     #[serde(default)]
     pub space_order: u32,
     /// Tells this session from an earlier one that had the same `id`: Herdr hands a closed
@@ -67,6 +68,12 @@ pub struct SessionInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[uniffi(default = None)]
     pub instance: Option<String>,
+    /// The session's group in its holder's own sidebar (`backend` names the holder): the Herdr
+    /// space's name, tmux's session name. None from older hosts: the app groups by space,
+    /// else by folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[uniffi(default = None)]
+    pub holder_group: Option<String>,
 }
 
 /// Style bits of a `Span`.
@@ -572,5 +579,22 @@ mod tests {
         let new = SessionInfo { instance: Some("term_1".into()), ..s };
         let back: SessionInfo = serde_json::from_str(&serde_json::to_string(&new).unwrap()).unwrap();
         assert_eq!(back.instance.as_deref(), Some("term_1"));
+    }
+
+    #[test]
+    fn holder_group_is_optional_both_ways() {
+        // A host from before `holder_group`: still read, and the app groups as it did.
+        let old = r#"{"id":"tmux:%1","backend":"tmux","agent":"claude","title":"t","cwd":"/a","status":"Idle","activity_ms":0,"has_chat":true}"#;
+        let s: SessionInfo = serde_json::from_str(old).unwrap();
+        assert_eq!(s.holder_group, None);
+        assert!(!serde_json::to_string(&s).unwrap().contains("holder_group"));
+        // An older app ignores the field it does not know.
+        let new = SessionInfo { holder_group: Some("main".into()), space_order: 2, ..s };
+        let json = serde_json::to_string(&new).unwrap();
+        let back: SessionInfo = serde_json::from_str(&json).unwrap();
+        assert_eq!((back.holder_group.as_deref(), back.space_order), (Some("main"), 2));
+        let mut v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        v.as_object_mut().unwrap().insert("unknown_later".into(), 1.into());
+        assert!(serde_json::from_value::<SessionInfo>(v).is_ok());
     }
 }
