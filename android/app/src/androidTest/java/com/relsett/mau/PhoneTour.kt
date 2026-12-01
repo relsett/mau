@@ -135,6 +135,10 @@ class PhoneTour {
         Thread.sleep(500)
     }
 
+    private fun shell(command: String) {
+        InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command).close()
+    }
+
     /** The keyboard down, without a Back that could leave the screen when there is none. */
     private fun hideKeyboard() {
         scenario?.onActivity { a ->
@@ -152,7 +156,8 @@ class PhoneTour {
     /** Waits for the reply `s`, answering the folder-trust question on the way ("Yes…", never "No"). */
     private fun waitFor(s: String, seconds: Int, name: String): Boolean {
         for (i in 0 until seconds) {
-            if (reply(s)) { shot("$name-came"); return true }
+            // Not a form's option of the same words: the agent's own reply, once the form is gone.
+            if (reply(s) && !has("form")) { shot("$name-came"); return true }
             if (has("question-card") && exists(choice("Yes"))) {
                 shot("$name-question")
                 compose.onAllNodes(choice("Yes"), useUnmergedTree = true).onFirst().performClick()
@@ -278,14 +283,8 @@ class PhoneTour {
                 tag("changes").performClick()
                 if (wait("changes-list", ms = 3_000)) { shot("s$i-changes"); back() }
             }
-            // Typed, never sent: the test identity's draft, not the owner's.
-            type("/"); Thread.sleep(2000); shot("s$i-slash")
-            type("@"); Thread.sleep(2000); shot("s$i-at")
-            type("A longer line that wraps onto a second and then a third line, to see the field grow with what is typed")
-            Thread.sleep(500); shot("s$i-typed")
-            tag("composer").performTextClearance()
-            hideKeyboard()
-            if (has("composer")) back()
+            // Nothing typed here: these are the owner's live agents (the composer is tried in D).
+            back()
             Thread.sleep(800)
             shot("s$i-back")
         }
@@ -300,12 +299,10 @@ class PhoneTour {
         val folder = Format.folder(dir!!)
         if (!wait("folder-row", folder, ms = 30_000)) return note("the sandbox folder is not in New session")
         // Only ever in the sandbox: the chosen row must be it.
-        val chosen = hasTestTag("folder-row") and isSelected()
-        val picked = compose.onAllNodes(chosen, useUnmergedTree = true).fetchSemanticsNodes()
-            .flatMap { n -> n.config.getOrElseNullable(SemanticsProperties.Text) { null }.orEmpty().map { it.text } }
-        if (picked.none { it == folder || it.endsWith(dir.substringAfterLast('/')) } && !exists(chosen and hasAnyDescendant(hasText(folder)))) {
-            return note("the chosen folder isn't the sandbox: not starting")
-        }
+        // The row shows the path under home as "~/…": the whole of it, not only the folder's name.
+        val under = dir.replace(Regex("^/(Users|home)/[^/]+"), "~")
+        val chosen = hasTestTag("folder-row") and isSelected() and (hasAnyDescendant(hasText(under)) or hasAnyDescendant(hasText(dir)))
+        if (!exists(chosen)) return note("the chosen folder isn't the sandbox: not starting")
         shot("claude-new-filled")
         tag("prompt").performScrollTo().performTextInput("Reply with exactly: tour hello")
         shot("claude-prompt")
@@ -314,6 +311,14 @@ class PhoneTour {
         if (!wait("composer", ms = 60_000)) { shot("claude-not-open"); return note("the session did not open") }
         shot("claude-opened")
         waitFor("tour hello", 120, "claude-first")
+
+        // The composer: "/" and "@" suggestions, a long line, cleared (here, in the sandbox only).
+        type("/co"); if (wait("suggestions", ms = 10_000)) shot("claude-slash") else note("no suggestions for /co")
+        type("@no"); Thread.sleep(2500); shot("claude-at")
+        type("A longer line that wraps onto a second and then a third line, to see the field grow with what is typed")
+        Thread.sleep(500); shot("claude-typed")
+        tag("composer").performTextClearance()
+        hideKeyboard()
 
         // Working, with a message queued behind the turn.
         send("Write a 600-word essay about the sea, then reply with exactly: essay done")
@@ -397,12 +402,19 @@ class PhoneTour {
     private fun tidy() {
         val dir = sandbox ?: return
         if (!wait("session-row", ms = 10_000)) return note("no list to tidy in")
-        val mine = model { m -> m.sessions.value.firstOrNull { it.cwd.trimEnd('/') == dir }?.let { Format.title(it.title) } }
-            ?: return note("the sandbox session is not in the list")
-        tag("search").performTextInput(mine)
-        Thread.sleep(1000)
-        val row = hasTestTag("session-row") and hasAnyDescendant(hasText(mine))
-        if (!exists(row)) return note("sandbox row not in the list")
+        // The tour's row: the only card naming the run's folder ("and5 · Claude"); the newest, so
+        // at the top of Recent. Nothing is renamed or closed unless exactly one card names it.
+        // (Not through the search: text typed into it did not take while the test drove the app.)
+        val run = dir.substringAfterLast('/')
+        fun only(): SemanticsMatcher? {
+            Thread.sleep(1500)
+            shot("list")
+            val mine = hasTestTag("session-row") and hasAnyDescendant(hasText("$run · ", substring = true))
+            val n = compose.onAllNodes(mine, useUnmergedTree = true).fetchSemanticsNodes().size
+            if (n != 1) { note("$n cards for the sandbox, not one: left as they are"); return null }
+            return mine
+        }
+        val row = only() ?: return
         shot("sandbox-in-list")
         compose.onAllNodes(row, useUnmergedTree = true).onFirst().performTouchInput { longClick() }
         if (wait("menu-rename", ms = 3_000)) {
@@ -415,13 +427,9 @@ class PhoneTour {
                 shot("renamed")
             }
         } else note("no Rename on a long press")
-        tag("search").performTextReplacement("Phone tour")
-        Thread.sleep(1000)
-        val renamed = hasTestTag("session-row") and hasAnyDescendant(hasText("Phone tour"))
-        if (!exists(renamed)) note("the renamed row is not in the list")
-        val target = if (exists(renamed)) renamed else row
-        if (!exists(target)) return
-        compose.onAllNodes(target, useUnmergedTree = true).onFirst().performTouchInput { longClick() }
+        val again = only() ?: return
+        if (!exists(again and hasAnyDescendant(hasText("Phone tour")))) note("the rename did not show in the list")
+        compose.onAllNodes(again, useUnmergedTree = true).onFirst().performTouchInput { longClick() }
         if (wait("menu-close", ms = 3_000)) {
             tag("menu-close").performClick()
             if (wait("confirm-close", ms = 3_000)) {
@@ -431,7 +439,6 @@ class PhoneTour {
                 shot("closed")
             }
         } else note("no Close on a long press")
-        if (has("search-clear")) tag("search-clear").performClick()
     }
 
     // Z. Whatever the tour left open in its sandbox, closed through the Mac
@@ -440,7 +447,11 @@ class PhoneTour {
         val dir = sandbox
         assumeTrue("needs -e sandbox", dir != null)
         start()
-        compose.waitUntil(30_000) { model { it.sessions.value.isNotEmpty() } }
+        // The live list, not the one kept from before: a few seconds after the Mac answers.
+        if (!runCatching { compose.waitUntil(60_000) { model { it.connection.state.value is ConnState.Online && it.sessions.value.isNotEmpty() } } }.isSuccess) {
+            return note("no list from the Mac: the sandbox ($dir) may still hold sessions")
+        }
+        Thread.sleep(3000)
         // Only what runs in the sandbox's own folder (or below it): never a session of the owner's.
         val left = model { m -> m.sessions.value.filter { it.cwd.trimEnd('/') == dir || it.cwd.startsWith("$dir/") }.map { it.id } }
         val app = model { it }
