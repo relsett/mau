@@ -5,6 +5,28 @@ the PR that fixes it. Say where it was seen and what is known about the cause.
 
 ## App and host
 
+### Our relay's datacenter is out of reach from some networks at times
+From the owner's home ISP (MGTS, Moscow) relay.driftstatic.com (Yandex Cloud KZ) stops answering
+for minutes now and then, while the server itself is fine and other networks reach it. The phone
+then has no way to a computer it is not on one LAN with. Once the path is back, so is the app,
+within one try and one reconnect delay (about 35 s at worst; each try dials the relay afresh). A fix is a
+second relay elsewhere in the list.
+- Seen: the owner's Android phone, 2026-12-01.
+- Code: `core/src/client.rs` (`run`, `BACKOFF_LAST`).
+
+### Behind a VPN on Android, one Wi-Fi for another is not heard at once
+The app hears of a network change behind a VPN only from the transports of the VPN's network
+(`DefaultNetwork`): Wi-Fi gone or back, cellular instead. Moving from one Wi-Fi to another
+keeps them the same, so the core finds the old path dead by its ping (up to about 23 s).
+- Code: `android/app/src/main/java/com/relsett/mau/DefaultNetwork.kt`, `AppModel.watchNetwork`.
+
+### On iOS behind a VPN, a relay-only link still leaves for the physical network once
+A connection that stays on the relay for 30 s behind a VPN moves to the physical interface once
+per network for a direct path. Where that network cannot reach the relay, the link is down for
+up to `MOVE_TIMEOUT` (8 s) before it goes back. Trying the move beside the live connection,
+switching only when it connects, would avoid that.
+- Code: `core/src/client.rs` (`Ways::move_for_direct`).
+
 ### The host keeps a push token Apple says belongs to another app
 The push server answers `400 DeviceTokenNotForTopic` for a token from an app with another
 bundle ID (here most likely an install from before the rename to `com.relsett.mau`). The host

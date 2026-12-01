@@ -3,6 +3,7 @@ package com.relsett.mau
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Handler
 import android.os.Looper
 import com.relsett.mau.core.ConnState
@@ -62,8 +63,6 @@ class AppModel(
     val relays: RelayList = RelayList(null),
     /** What the app remembers that is no secret. */
     val prefs: Prefs = Prefs(null),
-    /** The phone's own network behind a VPN, for every link. */
-    private val physicalIP: () -> String? = { null },
 ) {
     private val _extras = MutableStateFlow<List<ExtraHost>>(emptyList())
     /** The computers paired besides the primary one (`connection`'s). */
@@ -285,7 +284,7 @@ class AppModel(
         val host = Tickets.host(ticket) ?: ""
         // A test's other computers too have identities of their own, apart from the owner's.
         val account = if (testMode) "phone-key.test.$host" else ExtraHost.account(host)
-        return ExtraHost(ticket, name, Connection(platform?.secrets, scope, account, LinkSetup(relays, physicalIP)), storage(host))
+        return ExtraHost(ticket, name, Connection(platform?.secrets, scope, account, LinkSetup(relays)), storage(host))
     }
 
     /** Links a computer besides the primary: its list joins the merged one, the backend sends its sessions' requests to it. */
@@ -1062,11 +1061,10 @@ class AppModel(
             // phone they run in the owner's app, and forgetting a test host must leave the
             // identity the owner's computer knows.
             val relays = RelayList(platform.secrets)
-            val ip = PhysicalIP(context.getSystemService(ConnectivityManager::class.java))
-            val connection = Connection(platform.secrets, scope, if (launch.testMode) "phone-key.test" else "phone-key", LinkSetup(relays, ip::behindVPN))
+            val connection = Connection(platform.secrets, scope, if (launch.testMode) "phone-key.test" else "phone-key", LinkSetup(relays))
             val m = AppModel(
                 connection, SessionList(), LiveBackend(connection), platform, scope, launch.testMode, launch.admissionMs ?: ADMISSION_MS,
-                relays, prefs, ip::behindVPN,
+                relays, prefs,
             )
             m.describe = { it.sayFor(context) }
             m.testPhoto = launch.testPhoto
@@ -1099,17 +1097,19 @@ class AppModel(
         val main = Handler(Looper.getMainLooper())
         val callback = object : ConnectivityManager.NetworkCallback() {
             // The network there already is reported at once: that is not a change. One that
-            // comes after none (the app started offline) is.
-            private var last: Network? = cm.activeNetwork
+            // comes after none (the app started offline) is, and so is another one under a VPN.
+            private val current = cm.activeNetwork.let { DefaultNetwork(it, DefaultNetwork.transports(it?.let(cm::getNetworkCapabilities))) }
 
             override fun onAvailable(network: Network) {
-                if (network != last) main.post { networkChanged() }
-                last = network
+                if (current.now(network, null)) main.post { networkChanged() }
+            }
+
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                if (current.now(network, DefaultNetwork.transports(caps))) main.post { networkChanged() }
             }
 
             override fun onLost(network: Network) {
-                if (network == last) last = null
-                main.post { networkChanged() }
+                if (current.lost(network)) main.post { networkChanged() }
             }
         }
         runCatching { cm.registerDefaultNetworkCallback(callback) }
