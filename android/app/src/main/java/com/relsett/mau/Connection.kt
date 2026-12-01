@@ -1,0 +1,288 @@
+package com.relsett.mau
+
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import com.relsett.mau.core.AgentUsage
+import com.relsett.mau.core.ConnState
+import com.relsett.mau.core.Listener
+import com.relsett.mau.core.Mau
+import com.relsett.mau.core.Relay
+import com.relsett.mau.core.SessionInfo
+import com.relsett.mau.core.ticketWithRelay
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+
+/** Why the pairing screen is up again, in one line. */
+enum class PairingError { NotACode, Refused, NoAnswer }
+
+/**
+ * The link to one paired computer (ios/App/Connection.swift): the core's `Mau` object and its
+ * state. Knows nothing of sessions: `AppModel` hands what arrives to `SessionList`. Used on the
+ * main thread only; the core's callbacks are moved there.
+ */
+class Connection(
+    private val secrets: SecretStore?,
+    private val scope: CoroutineScope,
+    /**
+     * Where this phone's identity towards this computer is kept: "phone-key" for the primary,
+     * one of its own for each other computer (`ExtraHost.account`). Two endpoints with one key
+     * would push each other off the relay.
+     */
+    val baseAccount: String = "phone-key",
+) {
+    private val _ticket = MutableStateFlow<String?>(null)
+    val ticket: StateFlow<String?> = _ticket
+    private val _state = MutableStateFlow<ConnState>(ConnState.Connecting)
+    val state: StateFlow<ConnState> = _state
+    /** The computer has not answered for a while: what the screens show may be old. */
+    private val _lost = MutableStateFlow(false)
+    val lost: StateFlow<Boolean> = _lost
+    /** The computer does not know this phone any more. Nothing is deleted until you pair again or forget it. */
+    private val _unpaired = MutableStateFlow(false)
+    val unpaired: StateFlow<Boolean> = _unpaired
+    val pairingError = MutableStateFlow<PairingError?>(null)
+
+    var mau: Mau? = null
+        private set
+
+    /** What the core reports, on the main thread. */
+    var onSessions: (List<SessionInfo>) -> Unit = {}
+    var onUsage: (List<AgentUsage>) -> Unit = {}
+    /** A new core object is up: watches start over. */
+    var onConnect: () -> Unit = {}
+    /** Every state the core reports, after it is applied. */
+    var onState: (ConnState) -> Unit = {}
+    /** The link is not up: what the open screens show may be behind. */
+    var onDown: () -> Unit = {}
+    /** The ticket changed without a new pairing (the host moved to another relay): keep it. */
+    var onTicket: (String) -> Unit = {}
+
+    private var listener: Bridge? = null
+    private var lostTimer: Job? = null
+    /** Paired, but the phone's key could not be read: tried again on wake. */
+    private var waitingForKey = false
+    private var backgroundAt: Long? = null
+    /** The demo's computer: never really there, never lost. */
+    private var pretending = false
+
+    /** While another computer is paired as the primary, `nextAccount` until it lets the phone in. */
+    var keyAccount: String = baseAccount
+        private set
+
+    /** The demo: a computer that is always there. */
+    fun pretendOnline() {
+        pretending = true
+        _ticket.value = "demo"
+        setState(ConnState.Online(direct = true, rttMs = 12.0))
+    }
+
+    /** The demo's computer stops answering (MAU_DEMO_LOST). */
+    fun pretendLost() = setState(ConnState.Connecting)
+
+    // Pairing
+
+    /** Connects to the computer in `ticket`; false if it is not a ticket. */
+    fun connect(ticket: String): Boolean = connect(ticket, handOver = false).first
+
+    /**
+     * Connects like `connect`, but hands back the core object of the link it replaces still
+     * running, for one last request (`leave`), instead of stopping it. Whoever takes it stops it.
+     */
+    fun connectHandingOver(ticket: String): Pair<Boolean, Mau?> = connect(ticket, handOver = true)
+
+    private fun connect(ticket: String, handOver: Boolean): Pair<Boolean, Mau?> {
+        val key = try {
+            phoneKey(keyAccount)
+        } catch (e: SecretStore.Unavailable) {
+            // Not "no key": a new identity now would make the computer forget this phone.
+            val old = if (handOver) mau else null
+            if (handOver) {
+                mau = null
+                listener?.owner = null
+                listener = null
+            }
+            _ticket.value = ticket
+            waitingForKey = true
+            setState(ConnState.Offline("key"))
+            return true to old
+        }
+        val bridge = Bridge(this)
+        val mau = try {
+            // No push key yet (push comes with FCM), no physical IP behind a VPN, no relays of
+            // your own yet: those come with their screens.
+            Mau(ticket, key, null, null, emptyList(), bridge)
+        } catch (e: Exception) {
+            pairingError.value = PairingError.NotACode
+            return false to null
+        }
+        val old = if (handOver) this.mau else null
+        if (handOver) this.mau = null
+        disconnect()
+        this.mau = mau
+        listener = bridge
+        _ticket.value = ticket
+        waitingForKey = false
+        _unpaired.value = false
+        pairingError.value = null
+        setState(ConnState.Connecting)
+        onConnect()
+        return true to old
+    }
+
+    /** Ends the link (forgetting the computer, or before pairing anew). */
+    fun disconnect() {
+        mau?.let { it.stop(); it.close() }
+        mau = null
+        listener?.owner = null
+        listener = null
+        _ticket.value = null
+        _unpaired.value = false
+    }
+
+    /** Ends the link like `disconnect`, but hands over the core object still running, for one last `leave`. */
+    fun detach(): Mau? {
+        val link = mau
+        mau = null
+        disconnect()
+        return link
+    }
+
+    /**
+     * The next pairing goes under a new identity: a computer that knew this one can no longer let
+     * the phone back in with it, whether or not it heard the phone leave. One being paired goes too.
+     */
+    fun forgetIdentity() {
+        keyAccount = baseAccount
+        for (account in listOf(baseAccount, nextAccount)) {
+            if (secrets?.write("", account) == false) Log.w(TAG, "identity not forgotten")
+        }
+    }
+
+    /** Where the identity for another computer being paired as the primary is kept until it lets the phone in. */
+    val nextAccount: String get() = "$baseAccount.next"
+
+    /** The next `connect` goes under a new identity, kept apart until `adoptNextIdentity`. */
+    fun useNextIdentity() {
+        secrets?.write("", nextAccount)
+        keyAccount = nextAccount
+    }
+
+    /** The computer paired under the next identity let the phone in: that identity is the one from now on. False if it could not be kept. */
+    fun adoptNextIdentity(): Boolean {
+        if (keyAccount != nextAccount) return true
+        val secrets = secrets ?: return false
+        val key = runCatching { secrets.read(nextAccount) }.getOrNull()
+        if (key?.length != 64 || !secrets.write(key, baseAccount)) return false
+        keyAccount = baseAccount
+        secrets.write("", nextAccount)
+        return true
+    }
+
+    /** The computer paired under the next identity did not let the phone in: back to the old one. */
+    fun dropNextIdentity() {
+        if (keyAccount != nextAccount) return
+        keyAccount = baseAccount
+        secrets?.write("", nextAccount)
+    }
+
+    /** This phone's identity towards the computer, made only when the store says there is none. */
+    @Throws(SecretStore.Unavailable::class)
+    private fun phoneKey(account: String): String {
+        val secrets = secrets ?: return SecretStore.newKey()
+        secrets.read(account)?.takeIf { it.length == 64 }?.let { return it }
+        val key = SecretStore.newKey()
+        if (!secrets.write(key, account)) throw SecretStore.Unavailable(IllegalStateException("not written"))
+        return key
+    }
+
+    /** The key under `account`, if there is one (for leaving). */
+    fun storedKey(account: String = keyAccount): String? = runCatching { secrets?.read(account) }.getOrNull()
+
+    // State
+
+    private fun didChange(state: ConnState) {
+        if (state is ConnState.Unpaired) _unpaired.value = true
+        if (state !is ConnState.Online) onDown()
+        setState(state)
+        onState(state)
+    }
+
+    private fun setState(state: ConnState) {
+        _state.value = state
+        if (state is ConnState.Online) {
+            lostTimer?.cancel()
+            lostTimer = null
+            _lost.value = false
+            return
+        }
+        if (lostTimer != null || _lost.value) return
+        lostTimer = scope.launch {
+            // A connection often takes a few seconds (a phone on LTE, behind a VPN): say it is
+            // lost only once that is clearly not the case.
+            delay(LOST_AFTER_MS)
+            lostTimer = null
+            if (_state.value !is ConnState.Online) _lost.value = true
+        }
+    }
+
+    /** The host is on `relay` now (null: ours): the ticket says so from here on. */
+    private fun relayMoved(relay: Relay?) {
+        val old = _ticket.value ?: return
+        val new = ticketWithRelay(old, relay) ?: return
+        if (new == old) return
+        _ticket.value = new
+        onTicket(new)
+    }
+
+    /** The network changed: the core looks for the computer again at once. */
+    fun networkChanged() {
+        mau?.setNetwork(null)
+    }
+
+    /** Back in the foreground. Returns whether the app was away long enough that what is on screen may be old. */
+    fun wake(now: Long = System.currentTimeMillis()): Boolean {
+        if (pretending) return false
+        if (waitingForKey) _ticket.value?.let { connect(it) }
+        val away = backgroundAt?.let { now - it > 3000 } ?: false
+        backgroundAt = null
+        // Until the computer answers, what is on screen is the cache.
+        if (away && _state.value is ConnState.Online) setState(ConnState.Connecting)
+        mau?.wake()
+        return away
+    }
+
+    fun didEnterBackground(now: Long = System.currentTimeMillis()) {
+        backgroundAt = now
+    }
+
+    /** Bridges the core's callbacks (any thread) to the main thread. */
+    private class Bridge(@Volatile var owner: Connection?) : Listener {
+        private val main = Handler(Looper.getMainLooper())
+
+        override fun connection(state: ConnState) {
+            main.post { owner?.didChange(state) }
+        }
+
+        override fun sessions(list: List<SessionInfo>) {
+            main.post { owner?.onSessions?.invoke(list) }
+        }
+
+        override fun usage(usage: List<AgentUsage>) {
+            main.post { owner?.onUsage?.invoke(usage) }
+        }
+
+        override fun relayMoved(relay: Relay?) {
+            main.post { owner?.relayMoved(relay) }
+        }
+    }
+
+    companion object {
+        private const val TAG = "mau"
+        const val LOST_AFTER_MS = 12_000L
+    }
+}

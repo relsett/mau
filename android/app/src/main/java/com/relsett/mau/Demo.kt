@@ -1,0 +1,312 @@
+package com.relsett.mau
+
+import com.relsett.mau.core.AgentModel
+import com.relsett.mau.core.AgentUsage
+import com.relsett.mau.core.ChatItem
+import com.relsett.mau.core.Choice
+import com.relsett.mau.core.Completion
+import com.relsett.mau.core.Dir
+import com.relsett.mau.core.FormAnswer
+import com.relsett.mau.core.Limit
+import com.relsett.mau.core.MauException
+import com.relsett.mau.core.ModelInfo
+import com.relsett.mau.core.PastSession
+import com.relsett.mau.core.Progress
+import com.relsett.mau.core.RemoteFile
+import com.relsett.mau.core.Role
+import com.relsett.mau.core.SessionInfo
+import com.relsett.mau.core.SessionListener
+import com.relsett.mau.core.Space
+import com.relsett.mau.core.Status
+import com.relsett.mau.core.Tool
+import com.relsett.mau.core.ToolState
+import com.relsett.mau.core.Watcher
+import kotlinx.coroutines.delay
+import java.io.File
+import java.util.UUID
+
+/**
+ * The computer, played (ios/App/Demo.swift): "Try the demo" on the pairing screen, and the UI
+ * tests' MAU_DEMO. Everything stays on the phone. The chats are here as data (`Demo.make`'s
+ * seeds) for the session screen to show once it is ported.
+ */
+class DemoBackend(private val list: SessionList, private val ru: Boolean) : Backend {
+    /** The demo's chats, by session id. */
+    val seeds: Map<String, Demo.Seed> = Demo.make(ru).second
+
+    // TODO(android-session): the chats are seeded into the session stores (SessionStore.swift).
+    override fun watch(session: String, chatFrom: ULong, chatKey: String?, listener: SessionListener): Watcher? = null
+
+    // TODO(android-session): a message lands in the chat a moment later, as from the computer.
+    override suspend fun send(text: String, session: String, sentMs: Long) = delay(300)
+
+    /** Photos stay on the phone in the demo. */
+    override suspend fun upload(name: String, path: String, session: String) = ""
+
+    // TODO(android-session): Escape makes the agent idle, a choice starts it working.
+    override suspend fun key(key: String, session: String) = delay(600)
+    override suspend fun answer(key: String, question: String?, session: String) = key(key, session)
+    override suspend fun answerForm(answers: List<FormAnswer>, session: String) = key("1", session)
+    override suspend fun setMode(mode: String, session: String) {}
+
+    /** None: the app falls back to the agent's usual commands. */
+    override suspend fun complete(word: String, session: String): List<Completion> = throw MauException.Unreachable()
+
+    override suspend fun taskOutput(path: String) =
+        (1..40).joinToString("\n") { "Test Case 'test$it' passed (${(it % 7) + 9.5} seconds)." }
+
+    override suspend fun item(idx: ULong, session: String): ChatItem = throw MauException.Unreachable()
+    override suspend fun image(path: String): File? = null
+
+    override suspend fun fileInfo(path: String, session: String): RemoteFile {
+        val text = Demo.files[path] ?: throw MauException.Rejected("$path: not a file the agent named")
+        return RemoteFile(path, text.toByteArray().size.toULong(), Demo.FILES_MS)
+    }
+
+    override suspend fun fetchFile(path: String, session: String, have: Long?, dest: String, progress: Progress): RemoteFile {
+        val info = fileInfo(path, session)
+        delay(400)
+        if (have != info.modifiedMs) File(dest).writeText(Demo.files[path] ?: "")
+        return info
+    }
+
+    override suspend fun rename(session: String, title: String) {}
+    override suspend fun close(session: String) = list.remove(session)
+    override suspend fun folders() = Demo.folders
+
+    override suspend fun agentModels(host: String?) = listOf(
+        AgentModel("claude", "opus", "Opus"), AgentModel("claude", "sonnet", "Sonnet"),
+        AgentModel("codex", "gpt-6-astra", "GPT-6-Astra"), AgentModel("codex", "gpt-6-sol", "GPT-6-Sol"),
+    )
+
+    override suspend fun spaces() = listOf(Space("w1", "Mau", 1u), Space("w2", Demo.t(ru, "Notes", "Заметки"), 2u))
+    override suspend fun dir(path: String) = Dir(path.ifEmpty { "/Users/me" }, listOf("notes", "src"))
+
+    override suspend fun recent(): List<PastSession> {
+        val now = System.currentTimeMillis()
+        return listOf(
+            PastSession("claude", "a1", "/Users/me/src/mau", Demo.t(ru, "Fix flaky login test on CI", "Нестабильный тест логина на CI"), now - 3_600_000),
+            PastSession("codex", "b2", "/Users/me/src/website", Demo.t(ru, "Migrate settings screen", "Перевести экран настроек"), now - 86_400_000),
+        )
+    }
+
+    override suspend fun newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, host: String?) =
+        "demo:" + UUID.randomUUID().toString().take(4)
+
+    override suspend fun modelInfo(name: String): ModelInfo = throw MauException.Unreachable()
+    override suspend fun fetchModelFile(name: String, path: String, offset: ULong, dest: String, progress: Progress): ULong = throw MauException.Unreachable()
+    override suspend fun keepDictation(id: String, at: Long, text: String, engine: String, path: String) = throw MauException.Unreachable()
+
+    companion object {
+        /** Sets the stage: the sessions and the limits. */
+        fun stage(model: AppModel, ru: Boolean, empty: Boolean = false, lost: Boolean = false) {
+            model.connection.pretendOnline()
+            model.list.set(if (empty) emptyList() else Demo.make(ru).first)
+            model.list.fresh = true
+            val resets = System.currentTimeMillis() + 2 * 3_600_000
+            model.list.usage.value = listOf(
+                AgentUsage("claude", listOf(Limit("5h", 34.0, resets), Limit("7d", 61.0, resets + 3 * 86_400_000))),
+                AgentUsage("codex", listOf(Limit("5h", 12.0, resets), Limit("7d", 88.0, resets + 86_400_000))),
+            )
+            // MAU_DEMO_LOST: the computer stops answering.
+            if (lost) model.connection.pretendLost()
+        }
+    }
+}
+
+/** Sample data for the demo. Nothing here is used with a computer. */
+object Demo {
+    data class Seed(
+        val items: List<ChatItem> = emptyList(),
+        val status: Status = Status.IDLE,
+        val choices: List<Choice> = emptyList(),
+        val activity: String? = null,
+        val question: String? = null,
+    )
+
+    val folders = listOf("/Users/me/src/mau", "/Users/me/src/website", "/Users/me/notes")
+
+    /** The sample text in the app's language: Russian when it runs in Russian, else English. */
+    fun t(ru: Boolean, en: String, rus: String) = if (ru) rus else en
+
+    /** The session done with a reply you have not read. */
+    const val UNREAD = "demo:11"
+
+    const val FILES_MS = 1_795_000_000_000L
+
+    /** What the agent of "Release notes" wrote. */
+    val files = mapOf(
+        "/Users/me/notes/release-notes.md" to """
+            # Mau 2.4
+
+            ## New
+            - **Files from the agents.** A report, a page or a PDF an agent made opens on the phone: from its card under the message, or from the session's files.
+            - Each message shows its time.
+
+            ## Fixed
+            - The login test no longer fails on slow CI runners.
+            - Reconnecting after a long sleep takes a second, not a minute.
+
+            | Area | Changes |
+            |---|---|
+            | Chat | 4 |
+            | Sessions | 2 |
+        """.trimIndent(),
+        "/Users/me/notes/release-notes.html" to """
+            <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+            <style>body{font:17px sans-serif;margin:24px;line-height:1.45;color:#1d1d1f;background:#fff}
+            h1{font-size:28px}li{margin:6px 0}@media(prefers-color-scheme:dark){body{color:#f5f5f7;background:#111}}</style></head>
+            <body><h1>Mau 2.4</h1><h2>New</h2><ul><li><b>Files from the agents</b> open on the phone.</li><li>Each message shows its time.</li></ul>
+            <h2>Fixed</h2><ul><li>The login test no longer fails on slow CI runners.</li><li>Reconnecting after a long sleep takes a second.</li></ul></body></html>
+        """.trimIndent(),
+    )
+
+    /** The sessions, and the chats of those that have one to show. */
+    fun make(ru: Boolean, now: Long = System.currentTimeMillis()): Pair<List<SessionInfo>, Map<String, Seed>> {
+        fun t(en: String, rus: String) = t(ru, en, rus)
+        // Herdr spaces in sidebar order: Mau 1, Notes 2, Website 3.
+        val spaces = mapOf(
+            "/Users/me/src/mau" to Triple("w1", "Mau", 1u),
+            "/Users/me/notes" to Triple("w2", t("Notes", "Заметки"), 2u),
+            "/Users/me/src/website" to Triple("w3", t("Website", "Сайт"), 3u),
+        )
+        fun info(id: String, agent: String, title: String, cwd: String, status: Status, ago: Long, seen: Boolean = true): SessionInfo {
+            val space = spaces[cwd]
+            return SessionInfo(
+                id = id, backend = "herdr", agent = agent, title = title, cwd = cwd, status = status,
+                activityMs = now - ago, hasChat = true, lastMessageMs = now - ago, lastReplyMs = now - ago,
+                seenMs = if (seen) now else 0, group = space?.second ?: Format.folder(cwd),
+                space = space?.first, spaceOrder = space?.third ?: 0u,
+            )
+        }
+        val list = listOf(
+            info("demo:1", "claude", t("✳ Fix flaky login test on CI", "✳ Нестабильный тест логина на CI"), "/Users/me/src/mau", Status.BLOCKED, 40_000, seen = false),
+            info("demo:2", "codex", t("Migrate settings screen to the new design system", "Перевести экран настроек на новую дизайн-систему"), "/Users/me/src/website", Status.WORKING, 5_000, seen = false),
+            info(UNREAD, "omp", t("Speed up search on the docs site", "Ускорить поиск по документации"), "/Users/me/src/website", Status.IDLE, 1_500_000, seen = false),
+            info("demo:3", "claude", t("✳ Release notes", "✳ Заметки к выпуску"), "/Users/me/notes", Status.IDLE, 3_600_000),
+            info("demo:4", "claude", t("✳ Relay reconnect backoff", "✳ Быстрое переподключение к реле"), "/Users/me/src/mau", Status.IDLE, 900_000),
+            info("demo:5", "codex", t("Live Activity sizes", "Размеры Live Activity"), "/Users/me/src/mau", Status.IDLE, 7_200_000),
+            info("demo:6", "claude", t("✳ Push buttons for plan approval", "✳ Кнопки одобрения плана в пушах"), "/Users/me/src/mau", Status.IDLE, 26_000_000),
+            info("demo:7", "codex", t("Whisper warm-up on launch", "Прогрев Whisper при запуске"), "/Users/me/src/mau", Status.IDLE, 90_000_000),
+            info("demo:8", "claude", t("✳ Pairing QR one-time secret", "✳ Одноразовый секрет в QR для пары"), "/Users/me/src/mau", Status.IDLE, 430_000_000),
+            info("demo:10", "codex", t("Trip packing list", "Список вещей в поездку"), "/Users/me/notes", Status.IDLE, 900_000_000),
+            info("demo:9", "claude", t("✳ Pricing page copy", "✳ Текст страницы с ценами"), "/Users/me/src/website", Status.IDLE, 10_000_000, seen = false),
+        )
+        fun msg(i: Int, role: Role, text: String) = ChatItem(i.toULong(), role, text, null, now, null, false)
+        /** An edit names its file (`file`, the computer's path). */
+        fun step(i: Int, name: String, text: String, detail: String?, state: ToolState, output: String? = null, file: String? = null, agent: String? = null) =
+            ChatItem(i.toULong(), Role.TOOL, text, detail, now, Tool(name, state, output, agent, listOfNotNull(file)), false)
+        fun wrote(i: Int, path: String) = ChatItem(
+            i.toULong(), Role.TOOL, "Write ${Format.folder(path)}", files[path]?.let { "+" + it.replace("\n", "\n+") }, now,
+            Tool("Write", ToolState.DONE, null, null, listOf(path)), false,
+        )
+
+        val first = Seed(
+            items = listOf(
+                msg(0, Role.USER, t("The login test fails about once in ten runs on CI. Find out why.",
+                    "Тест логина падает на CI примерно в одном запуске из десяти. Выясни почему.")),
+                msg(1, Role.ASSISTANT, t("I'll read the test first, and have a subagent go through the recent CI failures meanwhile.",
+                    "Сначала прочитаю тест, а субагент пока разберёт недавние падения на CI.")),
+                step(2, "Agent", t("Agent: Find recent CI failures", "Agent: Найти недавние падения на CI"), null, ToolState.DONE, agent = "toolu_demo"),
+                step(3, "Read", "Read LoginTests.swift", null, ToolState.DONE,
+                    "func testLogin() async throws {\n    let app = try await launch()\n    try await app.login(user: \"demo\")\n    XCTAssertTrue(app.isLoggedIn)\n}"),
+                step(4, "Bash", "$ rg -n \"sleep\" Tests", "rg -n \"sleep\" Tests", ToolState.DONE,
+                    "Tests/LoginTests.swift:41: try await Task.sleep(for: .milliseconds(200))"),
+                step(5, "Bash", "$ gh run view 4417 --log-failed", "gh run view 4417 --log-failed", ToolState.FAILED, "error: could not find run 4417"),
+                step(6, "Bash", "$ gh run list --workflow ci.yml -L 20", "gh run list --workflow ci.yml -L 20", ToolState.DONE,
+                    "✓ main  CI  4419\nX main  CI  4418\n✓ main  CI  4416"),
+                msg(7, Role.ASSISTANT, t("## Cause\nThe test waits a fixed **200 ms** for the session cookie. On a slow runner the cookie arrives later, so `isLoggedIn` is still false. Two of the last 50 runs failed this way.\n\n## Fix\n- wait for the cookie instead of sleeping\n- add a 5 s timeout",
+                    "## Причина\nТест ждёт cookie сессии ровно **200 мс**. На медленном раннере cookie приходит позже, и `isLoggedIn` ещё false. Так упали два из последних 50 запусков.\n\n## Исправление\n- ждать cookie, а не спать\n- добавить таймаут 5 с")),
+                step(8, "Edit", "Edit LoginTests.swift",
+                    "-     try await Task.sleep(for: .milliseconds(200))\n+     try await app.waitForCookie(timeout: .seconds(5))", ToolState.RUNNING,
+                    file = "/Users/me/src/mau/Tests/LoginTests.swift"),
+            ),
+            status = Status.BLOCKED,
+            question = "Do you want to make this edit to LoginTests.swift?",
+            choices = listOf(
+                Choice("1", "Yes", true),
+                Choice("2", "Yes, and don't ask again for this file", false),
+                Choice("3", "No, and tell Claude what to do differently", false),
+            ),
+        )
+        val second = Seed(
+            items = listOf(
+                msg(0, Role.USER, t("Move the settings screen to the new components.", "Переведи экран настроек на новые компоненты.")),
+                msg(1, Role.ASSISTANT, if (ru) {
+                    "Что куда переезжает:\n\n| Экран | Было | Стало |\n|---|---|---|\n| Настройки | `List` со своими строками | `Form` с `LabeledContent` |\n| Профиль | таблица UIKit | SwiftUI `Form` |\n| О программе | статичный HTML | `Text` с Markdown |\n\nИ тесты:\n\n| Тест | Итог | Время | Запуски | Заметки |\n|:--|:-:|--:|--:|---|\n| SettingsTests | прошёл | 1,2 с | 3 | |\n| ProfileTests | упал | 0,8 с | 3 | снимок отличается на 2 px |\n\nСейчас делаю `SettingsView`."
+                } else {
+                    "Here is what moves where:\n\n| Screen | Old | New |\n|---|---|---|\n| Settings | `List` with custom rows | `Form` with `LabeledContent` |\n| Profile | UIKit table | SwiftUI `Form` |\n| About | static HTML | `Text` with Markdown |\n\nAnd the tests:\n\n| Test | Status | Time | Runs | Notes |\n|:--|:-:|--:|--:|---|\n| SettingsTests | passed | 1.2 s | 3 | |\n| ProfileTests | failed | 0.8 s | 3 | snapshot differs by 2 px |\n\nWorking on `SettingsView` now."
+                }),
+                step(2, "exec", "$ rg -l SettingsView", "rg -l SettingsView", ToolState.DONE, "Sources/Settings/SettingsView.swift\nSources/App/RootView.swift"),
+                step(3, "Edit", "Edit SettingsView.swift", "-     List {\n+     Form {", ToolState.DONE, file = "/Users/me/src/website/Sources/Settings/SettingsView.swift"),
+                step(4, "exec", "$ swift build", "swift build", ToolState.DONE, "Build complete! (14.2s)"),
+                msg(5, Role.ASSISTANT, t("Settings is on `Form` now and builds. Next: the colors and type move to tokens.",
+                    "Настройки уже на `Form` и собираются. Дальше цвета и шрифты переезжают в токены.")),
+                step(6, "exec", "$ rg -n \"Color\\(red:\" Sources/Settings", "rg -n \"Color\\(red:\" Sources/Settings", ToolState.DONE,
+                    "Sources/Settings/SettingsView.swift:88: .foregroundStyle(Color(red: 0.2, green: 0.4, blue: 1))\nSources/Settings/ProfileRow.swift:21: .background(Color(red: 0.95, green: 0.95, blue: 0.97))"),
+                step(7, "Edit", "Edit ProfileRow.swift", "-     .background(Color(red: 0.95, green: 0.95, blue: 0.97))\n+     .background(Tokens.surface)", ToolState.DONE,
+                    file = "/Users/me/src/website/Sources/Settings/ProfileRow.swift"),
+                step(8, "exec", "$ swift test --filter Settings", "swift test --filter Settings", ToolState.RUNNING,
+                    "Test Case 'SettingsTests.testToggles' passed (0.41 seconds)\nTest Case 'SettingsTests.testDarkMode' passed (0.38 seconds)\nTest Case 'ProfileTests.testRow' started"),
+            ),
+            status = Status.WORKING,
+            activity = t("Working 42s", "Работает 42 с"),
+        )
+        val third = Seed(
+            items = listOf(
+                msg(0, Role.USER, t("Write the release notes for 2.4 from the merged PRs: Markdown, and a page I can send.",
+                    "Напиши заметки к выпуску 2.4 по слитым PR: Markdown и страницу, которую можно отправить.")),
+                step(1, "Bash", "$ gh pr list --state merged -L 30", "gh pr list --state merged -L 30", ToolState.DONE,
+                    "#212 Files from the agents\n#209 Each message shows its time\n#205 Wait for the cookie in testLogin"),
+                wrote(2, "/Users/me/notes/release-notes.md"),
+                wrote(3, "/Users/me/notes/release-notes.html"),
+                msg(4, Role.ASSISTANT, t("Done: [release-notes.md](/Users/me/notes/release-notes.md) has the notes, and `/Users/me/notes/release-notes.html` is the page to send.",
+                    "Готово: заметки в [release-notes.md](/Users/me/notes/release-notes.md), а `/Users/me/notes/release-notes.html` — страница для отправки.")),
+                msg(5, Role.ASSISTANT, t("To put the page online, run this here: the upload asks for your SSH key.\n\n```\n! scripts/publish-notes 2.4\n```\n\nTo see what goes out first: `! git log --oneline v2.3..v2.4`. Or tell me where to publish with `! <command>`.",
+                    "Чтобы выложить страницу, запустите это здесь: загрузка спросит ваш SSH-ключ.\n\n```\n! scripts/publish-notes 2.4\n```\n\nЧто уйдёт, можно сначала посмотреть: `! git log --oneline v2.3..v2.4`. Или скажите, куда публиковать, через `! <command>`.")),
+            ),
+        )
+        val sub = Seed(
+            items = listOf(
+                msg(0, Role.USER, t("Find the CI runs of the last week where LoginTests failed, and what the failures say.",
+                    "Найди запуски CI за неделю, где упал LoginTests, и что говорят ошибки.")),
+                step(1, "Bash", "$ gh run list --workflow ci.yml -L 50 --json conclusion,databaseId", null, ToolState.DONE),
+                step(2, "Bash", "$ gh run view 4418 --log-failed", null, ToolState.DONE, "LoginTests.testLogin: XCTAssertTrue failed"),
+                msg(3, Role.ASSISTANT, t("Two of the last 50 runs failed, both in `testLogin` on the same assertion: **isLoggedIn** was false right after the 200 ms sleep.",
+                    "Из последних 50 запусков упали два, оба в `testLogin` на одной проверке: **isLoggedIn** был false сразу после паузы в 200 мс.")),
+            ),
+        )
+        // Oh My Pi, done: measured, changed three files, measured again, ran the tests.
+        val index = "/Users/me/src/website/src/search/index.ts"
+        val tokenize = "/Users/me/src/website/src/search/tokenize.ts"
+        val tests = "/Users/me/src/website/src/search/search.test.ts"
+        val pi = Seed(
+            items = listOf(
+                msg(0, Role.USER, t("Search on the docs site takes two seconds. Make it fast.", "Поиск по документации думает две секунды. Сделай его быстрым.")),
+                msg(1, Role.ASSISTANT, t("I'll measure it first.", "Сначала замерю.")),
+                step(2, "Bash", "$ npm run bench:search", "npm run bench:search", ToolState.DONE, "search  p50 1840 ms  p95 2310 ms"),
+                step(3, "Read", "Read index.ts", null, ToolState.DONE,
+                    "export function search(q: string) {\n  const index = buildIndex(pages)\n  return index.query(tokenize(q))\n}"),
+                msg(4, Role.ASSISTANT, t("The index is built anew for **every query**. I'll build it once at startup and cache the tokens.",
+                    "Индекс строится **на каждый запрос**. Построю его один раз и закеширую токены.")),
+                step(5, "Edit", "Edit index.ts",
+                    "-export function search(q: string) {\n-  const index = buildIndex(pages)\n-  return index.query(tokenize(q))\n-}\n+const index = buildIndex(pages)\n+\n+export function search(q: string) {\n+  return index.query(tokenize(q))\n+}",
+                    ToolState.DONE, file = index),
+                step(6, "Edit", "Edit tokenize.ts",
+                    "+const cache = new Map<string, string[]>()\n+\n export function tokenize(s: string) {\n-  return s.toLowerCase().split(/\\W+/)\n+  let t = cache.get(s)\n+  if (!t) {\n+    t = s.toLowerCase().split(/\\W+/)\n+    cache.set(s, t)\n+  }\n+  return t\n }",
+                    ToolState.DONE, file = tokenize),
+                step(7, "Edit", "Edit search.test.ts",
+                    " import { search, buildIndex } from \"./index\"\n+\n+test(\"builds the index once\", () => {\n+  search(\"relay\")\n+  search(\"pairing\")\n+  expect(buildIndex).toHaveBeenCalledTimes(1)\n+})",
+                    ToolState.DONE, file = tests),
+                step(8, "Bash", "$ npm run bench:search", "npm run bench:search", ToolState.DONE, "search  p50 38 ms  p95 61 ms"),
+                msg(9, Role.ASSISTANT, t("p50 went from **1840 ms to 38 ms**. Now the search tests.", "p50 упал с **1840 мс до 38 мс**. Теперь тесты поиска.")),
+                step(10, "Bash", "$ npm test -- search", "npm test -- search", ToolState.DONE,
+                    "✓ builds the index once (4 ms)\n✓ finds words with accents (2 ms)\n✓ ranks titles first (3 ms)\n✓ caches tokens per text (1 ms)\n\nTests: 14 passed, 14 total"),
+                msg(11, Role.ASSISTANT, t("Done: search answers in **38 ms** instead of 1.8 s, and all 14 search tests pass. The index is built once at startup; tokens are cached per text.",
+                    "Готово: поиск отвечает за **38 мс** вместо 1,8 с, все 14 тестов проходят.")),
+            ),
+        )
+        val seeds = mapOf("demo:1" to first, "demo:2" to second, "demo:3" to third, UNREAD to pi, "demo:1#toolu_demo" to sub)
+        return list to seeds
+    }
+}

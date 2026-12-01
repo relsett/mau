@@ -1,46 +1,70 @@
 package com.relsett.mau
 
-import android.content.Context
+import android.Manifest
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
-import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performTextInput
-import androidx.test.core.app.ActivityScenario
-import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import org.junit.After
-import org.junit.Before
+import androidx.test.rule.GrantPermissionRule
+import com.relsett.mau.Ui.tag
+import com.relsett.mau.Ui.waitFor
+import com.relsett.mau.Ui.waitForText
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
+/**
+ * The pairing screen, under MAU_UNPAIRED: whatever this phone has paired stays as it is, and what
+ * is paired here goes under a test identity and is not kept.
+ */
 @RunWith(AndroidJUnit4::class)
 class PairingTest {
     @get:Rule val compose = createEmptyComposeRule()
-    private val context: Context = ApplicationProvider.getApplicationContext()
+    @get:Rule val camera: GrantPermissionRule = GrantPermissionRule.grant(Manifest.permission.CAMERA)
 
-    private val prefs = context.getSharedPreferences("link", Context.MODE_PRIVATE)
-    private var saved: String? = null
-
-    // On the real phone the app is paired with the owner's Mac: put its code back afterwards.
-    @Before fun noCode() {
-        saved = prefs.getString("ticket", null)
-        prefs.edit().remove("ticket").commit()
-    }
-
-    @After fun codeBack() {
-        prefs.edit().putString("ticket", saved).commit()
-    }
-
-    /** A code that is not one says so and keeps the code field, instead of a dead session list. */
+    /** A code that is not one says so and stays on pairing, instead of a dead session list. */
     @Test fun aBadCodeStaysOnPairing() {
-        ActivityScenario.launch(MainActivity::class.java).use {
-            compose.onNodeWithTag("code").performTextInput("mau1:abc")
-            compose.onNodeWithTag("connect").performClick()
-            compose.onNodeWithText(context.getString(R.string.not_a_code)).assertIsDisplayed()
-            compose.onNodeWithTag("code").assertIsDisplayed()
+        Ui.launch("MAU_UNPAIRED" to "1").use {
+            Ui.copy("mau1:abc")
+            compose.tag("scan-qr").performClick()
+            compose.tag("paste-code").performClick()
+            compose.waitFor("pairing-error", Ui.string(R.string.not_a_code))
+            compose.tag("scan-qr").assertIsDisplayed()
+        }
+    }
+
+    /** As on iOS: the trial's length is on the pairing screen, and the demo is a tap away and back. */
+    @Test fun tryTheDemoFromPairing() {
+        Ui.launch("MAU_UNPAIRED" to "1").use {
+            compose.waitFor("relay-price-note", "14")
+            compose.tag("try-demo").performClick()
+            compose.waitFor("demo-banner")
+            compose.waitForText("Fix flaky login test on CI")
+            compose.tag("leave-demo").performClick()
+            compose.waitFor("scan-qr")
+        }
+    }
+
+    /** A computer that never answers: the sessions wait for it, then pairing comes back saying so. */
+    @Test fun aComputerThatDoesNotAnswer() {
+        Ui.launch("MAU_UNPAIRED" to "1", "MAU_ADMISSION_MS" to "4000").use {
+            Ui.copy(Ui.nowhere(name = "Nowhere"))
+            compose.tag("scan-qr").performClick()
+            compose.tag("paste-code").performClick()
+            compose.waitFor("sessions")
+            compose.waitFor("connecting")
+            compose.waitFor("pairing-error", Ui.string(R.string.no_answer), ms = 15_000)
+            compose.tag("try-demo").assertIsDisplayed()
+        }
+    }
+
+    /** The scanner always has a way out. */
+    @Test fun theScannerCloses() {
+        Ui.launch("MAU_UNPAIRED" to "1").use {
+            compose.tag("scan-qr").performClick()
+            compose.waitFor("paste-code")
+            compose.tag("bar-close").performClick()
+            compose.waitFor("scan-qr")
         }
     }
 }

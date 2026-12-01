@@ -2,11 +2,18 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- The pairing code's QR. Without a camera, the code is pasted. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
 
+    <!-- No backups: the phone's identities and what is kept of the sessions stay on this phone. -->
     <application
+        android:name=".MauApplication"
         android:label="Mau"
         android:allowBackup="false"
-        android:theme="@android:style/Theme.Material.NoActionBar">
+        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/no_backup"
+        android:theme="@style/Theme.Mau">
         <activity
             android:name=".MainActivity"
             android:exported="true"

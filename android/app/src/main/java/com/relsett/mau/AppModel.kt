@@ -1,0 +1,556 @@
+package com.relsett.mau
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.os.Handler
+import android.os.Looper
+import com.relsett.mau.core.ConnState
+import com.relsett.mau.core.Mau
+import com.relsett.mau.core.SessionInfo
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import java.io.File
+
+/**
+ * What the app keeps on the phone: where, and the names a computer gets until it has its own.
+ * None in the demo, which keeps nothing.
+ */
+class Platform(
+    val secrets: SecretStore,
+    val storageRoot: File,
+    val primaryName: String,
+    val extraName: String,
+)
+
+/**
+ * What the screens use (ios/App/AppModel.swift): the link to each computer (`Connection`), their
+ * sessions (`SessionList`) and what you do with them, through a `Backend` (the computers, or the
+ * demo). One per app, on the main thread: one method per thing you do, state as StateFlows.
+ */
+class AppModel(
+    val connection: Connection,
+    val list: SessionList,
+    val backend: Backend,
+    private val platform: Platform?,
+    val scope: CoroutineScope,
+    /** Pairing or forgetting touches only a test identity, and nothing is kept. */
+    private val testMode: Boolean = platform == null,
+    /** How long a newly paired computer has to let the phone in before the old pairing comes back. */
+    private val admissionMs: Long = ADMISSION_MS,
+) {
+    private val _extras = MutableStateFlow<List<ExtraHost>>(emptyList())
+    /** The computers paired besides the primary one (`connection`'s). */
+    val extras: StateFlow<List<ExtraHost>> = _extras
+    /** The pairing screen is up to add a computer, not to replace the primary. */
+    val addingHost = MutableStateFlow(false)
+    private val _connectingHost = MutableStateFlow<String?>(null)
+    /** A computer just scanned, until it lets the phone in: the pairing screen says it is connecting. */
+    val connectingHost: StateFlow<String?> = _connectingHost
+    /** A computer that has just let the phone in: the pairing screen says so until it closes. */
+    val connectedHost = MutableStateFlow<String?>(null)
+    private val _primaryName = MutableStateFlow(platform?.primaryName ?: "")
+    /** The primary's name in the list of computers: the one its code says ("#MacBook-Pro"), or yours. */
+    val primaryName: StateFlow<String> = _primaryName
+    /** The computer turned this phone away and you chose to scan a new code. */
+    val repairing = MutableStateFlow(false)
+    private val _demo = MutableStateFlow<AppModel?>(null)
+    /** The demo while it shows: a model of its own whose backend plays the computer. */
+    val demo: StateFlow<AppModel?> = _demo
+    /** Set on a demo started from the pairing screen: goes back to pairing. */
+    var leaveDemo: (() -> Unit)? = null
+        private set
+
+    val ticket: StateFlow<String?> get() = connection.ticket
+    val pairingError: MutableStateFlow<PairingError?> get() = connection.pairingError
+    val sessions: StateFlow<List<SessionInfo>> get() = list.sessions
+    val isDemo: Boolean get() = backend is DemoBackend
+
+    /** What the primary listed last since launch (null: nothing yet, its cache stands). */
+    private var primaryList: List<SessionInfo>? = null
+    /** The primary's ticket as kept for the next launch (it changes only once a computer has let the phone in). */
+    private var keptPrimary: String? = null
+    private var onClose: () -> Unit = {}
+
+    init {
+        connection.onSessions = { sessions ->
+            primaryList = sessions
+            publish()
+        }
+        connection.onUsage = { list.usage.value = it }
+        connection.onState = { state ->
+            admission(state)
+        }
+        // The host moved to another relay: the next launch looks for it there.
+        connection.onTicket = { t ->
+            // While another computer is not yet in, the kept ticket is the old one's.
+            if (switching == null) keep(t)
+        }
+    }
+
+    // The demo (from the pairing screen: Mau without a computer)
+
+    fun startDemo() {
+        if (_demo.value != null) return
+        val m = demoModel(ru = ru)
+        m.leaveDemo = { endDemo() }
+        _demo.value = m
+    }
+
+    fun endDemo() {
+        _demo.value?.close()
+        _demo.value = null
+    }
+
+    /** The demo's texts in Russian when the app runs in Russian. */
+    var ru = false
+
+    // Pairing
+
+    /**
+     * Pairs with the computer whose code `text` holds. Another computer replaces the one paired
+     * only once it has let this phone in (see `admission`): until then the old ticket and the old
+     * computer's data stay, and a refusal goes back to them.
+     */
+    fun pair(text: String) {
+        val code = Tickets.parse(text)
+        val mac = code?.let { Tickets.host(it.ticket) }
+        if (code == null || mac == null) {
+            pairingError.value = PairingError.NotACode
+            return
+        }
+        val ticket = code.ticket
+        // Another computer's code goes to it; the primary's own code pairs the primary again, even
+        // from "Add computer" (added as another, it would be listed twice and share its data).
+        val isPrimary = mac == list.storage?.mac || mac == connection.ticket.value?.let(Tickets::host)
+        if ((addingHost.value && !isPrimary) || _extras.value.any { it.host == mac }) {
+            addHost(ticket, code.name)
+            return
+        }
+        addingHost.value = false
+        code.name?.let { _primaryName.value = it }
+        val current = list.storage
+        if (current?.mac == mac && switching == null) {
+            // The same computer with a new code: its sessions and data are still right.
+            if (!connection.connect(ticket)) return
+            repairing.value = false
+            keep(ticket)
+            return
+        }
+        val back = switching ?: Switch(
+            ticket = connection.ticket.value,
+            storage = current,
+            oldKey = if (connection.ticket.value == null) null else connection.storedKey(connection.baseAccount),
+        )
+        // Always a new identity, so that a computer paired before cannot let this phone back in
+        // with the old one. With no computer to go back to (the first pairing, after Forget) the
+        // old one goes now; with one, the new one is kept apart until the new computer lets the
+        // phone in (`admission`). The code of the computer being switched to, scanned again, keeps
+        // the identity it may have let in already (its secret is spent then).
+        val rescan = switching != null && current?.mac == mac
+        if (!rescan && back.ticket == null) connection.forgetIdentity() else if (!rescan) connection.useNextIdentity()
+        list.use(storage(mac))
+        primaryList = null
+        // The computer to go back to stays linked, for `leave` once the new one lets the phone in.
+        val handOver = switching == null && back.ticket != null
+        val (connected, old) = if (handOver) connection.connectHandingOver(ticket) else connection.connect(ticket) to null
+        if (!connected) {
+            if (switching != null) {
+                // The identity of the computer switched to until now went: back to the old one.
+                if (current != null && current.mac != back.storage?.mac) current.wipe()
+                rollBack(timeout = false)
+                pairingError.value = PairingError.NotACode
+                return
+            }
+            connection.dropNextIdentity()
+            list.use(current)
+            primaryList = null
+            return
+        }
+        // A third code while switching: the computer switched to until now is given up.
+        if (switching != null && current != null && current.mac != back.storage?.mac && current.mac != mac) current.wipe()
+        switching = if (handOver) back.copy(link = old) else back
+        repairing.value = false
+        switchTimeout?.cancel()
+        switchTimeout = scope.launch {
+            delay(admissionMs)
+            rollBack(timeout = true)
+        }
+    }
+
+    /**
+     * Where to go back to while another computer has not yet let this phone in: its ticket, its
+     * data, the identity it knows the phone by, and the link to it, still up for one last `leave`.
+     */
+    private data class Switch(val ticket: String?, val storage: MacStorage?, val oldKey: String?, val link: Mau? = null)
+
+    private var switching: Switch? = null
+    private var switchTimeout: Job? = null
+
+    /** The new computer's answer: in (the old computer's data goes, the ticket is kept) or not (back). */
+    private fun admission(state: ConnState) {
+        val back = switching ?: return
+        when (state) {
+            is ConnState.Online -> {
+                switchTimeout?.cancel()
+                switching = null
+                // The new identity could not be kept: back to the old computer, which still knows the old one.
+                if (!connection.adoptNextIdentity()) {
+                    switching = back
+                    rollBack(timeout = false)
+                    return
+                }
+                if (back.storage?.mac != list.storage?.mac) back.storage?.wipe()
+                connection.ticket.value?.let(::keep)
+                // The old computer is asked to forget the phone (best effort, as by Forget).
+                back.link?.let { link -> scope.launch { leave(link) } }
+            }
+            is ConnState.Unpaired -> rollBack(timeout = false)
+            else -> {}
+        }
+    }
+
+    private fun rollBack(timeout: Boolean) {
+        val back = switching ?: return
+        switchTimeout?.cancel()
+        switching = null
+        val refused = list.storage
+        list.use(back.storage)
+        primaryList = null
+        if (refused?.mac != back.storage?.mac) refused?.wipe()
+        back.link?.let { it.stop(); it.close() }
+        connection.dropNextIdentity()
+        if (back.ticket != null) connection.connect(back.ticket) else connection.disconnect()
+        // No answer is not a refusal: the computer may be asleep, without mau-host running, or out of reach.
+        pairingError.value = if (timeout) PairingError.NoAnswer else PairingError.Refused
+        // Back on the old computer, the pairing screen stays up (with Cancel) to say why.
+        repairing.value = back.ticket != null
+    }
+
+    // Other computers
+
+    /**
+     * The merged list: the primary's sessions as they are, then each other computer's with its
+     * ids qualified (`HostID`). A computer not heard from since launch counts with what it listed last.
+     */
+    private fun publish() {
+        val primary = primaryList ?: list.sessions.value.filter { HostID.host(it.id) == null }
+        list.didList(primary + _extras.value.flatMap { it.listed })
+    }
+
+    private fun newExtra(ticket: String, name: String): ExtraHost {
+        val host = Tickets.host(ticket) ?: ""
+        return ExtraHost(ticket, name, Connection(platform?.secrets, scope, ExtraHost.account(host)), storage(host))
+    }
+
+    /** Links a computer besides the primary: its list joins the merged one, the backend sends its sessions' requests to it. */
+    private fun attach(h: ExtraHost) {
+        if (_extras.value.any { it.host == h.host }) return
+        val c = h.connection
+        val host = h.host
+        c.onSessions = { sessions ->
+            h.didList(sessions)
+            publish()
+        }
+        c.onState = { hostState(host, it) }
+        c.onTicket = { t ->
+            h.moved(t)
+            saveHosts()
+        }
+        _extras.value = _extras.value + h
+        (backend as? LiveBackend)?.extras?.set(host, c)
+        c.connect(h.ticket)
+        if (h.sessions.isNotEmpty()) publish()
+    }
+
+    /** The computer scanned last, waiting for it to let the phone in (new: dropped if it does not). */
+    private data class Pending(val host: String, val new: Boolean)
+    private var pending: Pending? = null
+    private var pendingTimeout: Job? = null
+
+    private fun hostState(host: String, state: ConnState) {
+        when {
+            state is ConnState.Online && pending?.host == host -> settle(host, null)
+            // Its code was turned away (used, or too old): the pairing screen says so.
+            state is ConnState.Unpaired && pending?.host == host -> settle(host, PairingError.Refused)
+        }
+    }
+
+    /** How adding a computer ended: in, and the screen says so; or not, and the pairing screen says why (a new one is not kept then). */
+    private fun settle(host: String, error: PairingError?) {
+        val p = pending ?: return
+        if (p.host != host) return
+        pending = null
+        pendingTimeout?.cancel()
+        val h = _extras.value.firstOrNull { it.host == host }
+        _connectingHost.value = null
+        if (error != null) {
+            if (p.new && h != null) {
+                drop(h)
+                h.forget()
+            }
+            pairingError.value = error
+            addingHost.value = true
+        } else {
+            pairingError.value = null
+            connectedHost.value = h?.name?.value
+        }
+    }
+
+    /** Adds the computer whose code `ticket` is, besides the primary. One already added pairs again instead. */
+    private fun addHost(ticket: String, name: String?) {
+        val host = Tickets.host(ticket) ?: return
+        pairingError.value = null
+        _extras.value.firstOrNull { it.host == host }?.let { h ->
+            name?.let(h::rename)
+            waitFor(host, h.name.value, new = false)
+            h.connect(ticket)
+            saveHosts()
+            return
+        }
+        val h = newExtra(ticket, name ?: platform?.extraName ?: "")
+        waitFor(host, h.name.value, new = true)
+        attach(h)
+        saveHosts()
+    }
+
+    /** The pairing screen stays up, saying it is connecting, until the computer answers. */
+    private fun waitFor(host: String, name: String, new: Boolean) {
+        pending?.let { if (it.host != host) settle(it.host, null) }
+        pending = Pending(host, new)
+        _connectingHost.value = name
+        addingHost.value = true
+        pendingTimeout?.cancel()
+        pendingTimeout = scope.launch {
+            delay(admissionMs)
+            settle(host, PairingError.NoAnswer)
+        }
+    }
+
+    /** Stops waiting for a computer scanned (the pairing screen's Cancel): a new one is not kept. */
+    fun cancelAdding() {
+        pending?.let { p ->
+            pending = null
+            pendingTimeout?.cancel()
+            if (p.new) _extras.value.firstOrNull { it.host == p.host }?.let { h ->
+                drop(h)
+                h.forget()
+            }
+        }
+        _connectingHost.value = null
+        connectedHost.value = null
+        pairingError.value = null
+        addingHost.value = false
+    }
+
+    /** Renames the primary in the list of computers. */
+    fun renamePrimary(name: String) {
+        val n = name.trim()
+        if (n.isEmpty()) return
+        _primaryName.value = n
+        saveHosts()
+    }
+
+    fun renameHost(h: ExtraHost, name: String) {
+        val n = name.trim()
+        if (n.isEmpty()) return
+        h.rename(n)
+        saveHosts()
+        publish()
+    }
+
+    /**
+     * Forgets a computer besides the primary, and everything kept about its sessions. It is asked
+     * to forget this phone first, so it pushes nothing the phone could no longer open.
+     */
+    fun forgetHost(h: ExtraHost) {
+        val link = h.connection.detach()
+        drop(h)
+        scope.launch {
+            link?.let { leave(it) }
+            h.forget()
+        }
+    }
+
+    /** Takes a computer out of the list and the routes (its key and cache go with `forget`). */
+    private fun drop(h: ExtraHost) {
+        _extras.value = _extras.value.filterNot { it.host == h.host }
+        (backend as? LiveBackend)?.let {
+            it.extras.remove(h.host)
+            if (it.newSessionHost == h.host) it.newSessionHost = null
+        }
+        h.connection.onSessions = {}
+        h.connection.onState = {}
+        saveHosts()
+        publish()
+    }
+
+    /** The computer a session is on (null: the primary). */
+    fun host(id: String): ExtraHost? = HostID.host(id)?.let { host -> _extras.value.firstOrNull { it.host == host } }
+
+    /** The link a session goes through. */
+    fun link(id: String): Connection = host(id)?.connection ?: connection
+
+    /** The link the list speaks for: the primary's, or the first other computer's when there is no primary. */
+    val listLink: Connection get() = if (connection.ticket.value == null) _extras.value.firstOrNull()?.connection ?: connection else connection
+
+    /**
+     * Forgets the primary and everything kept about its sessions. It is asked to forget this phone;
+     * out of reach, it is forgotten all the same, and the phone's identity goes so that it cannot
+     * let the phone back in.
+     */
+    fun forget() {
+        switchTimeout?.cancel()
+        val back = switching
+        if (back != null && back.storage?.mac != list.storage?.mac) back.storage?.wipe()
+        switching = null
+        // Both computers while switching: the one to go back to, and the one switched to.
+        val links = listOfNotNull(connection.detach(), back?.link)
+        scope.launch { links.map { async { leave(it) } }.awaitAll() }
+        connection.forgetIdentity()
+        list.storage?.wipe()
+        list.use(null)
+        primaryList = null
+        publish()
+        repairing.value = false
+        keptPrimary = null
+        saveHosts()
+    }
+
+    /** One last request on a link let go, then it stops. `leave` waits a few seconds at most. */
+    private suspend fun leave(link: Mau) {
+        runCatching { link.leave() }
+        link.stop()
+        link.close()
+    }
+
+    // Kept across launches
+
+    private fun storage(mac: String): MacStorage? = platform?.let { MacStorage(mac, it.storageRoot) }
+
+    /** Keeps the primary's ticket for the next launch. */
+    private fun keep(ticket: String) {
+        keptPrimary = ticket
+        saveHosts()
+    }
+
+    private fun saveHosts() {
+        val secrets = platform?.secrets ?: return
+        if (testMode) return
+        val file = HostsFile(keptPrimary, _primaryName.value, _extras.value.map { HostsFile.Extra(it.ticket, it.name.value) })
+        secrets.write(file.encode(), HostsFile.ACCOUNT)
+    }
+
+    /** Connects to the primary in `ticket` with its data as kept. */
+    private fun start(ticket: String) {
+        list.use(Tickets.host(ticket)?.let(::storage))
+        primaryList = null
+        connection.connect(ticket)
+    }
+
+    // App life
+
+    fun wake() {
+        _extras.value.forEach { it.connection.wake() }
+        connection.wake()
+    }
+
+    fun didEnterBackground() {
+        connection.didEnterBackground()
+        _extras.value.forEach { it.connection.didEnterBackground() }
+    }
+
+    /** The network changed: every link looks for its computer again at once. */
+    fun networkChanged() {
+        connection.networkChanged()
+        _extras.value.forEach { it.connection.networkChanged() }
+    }
+
+    /** Lets everything go (a test's launch replaces the model). */
+    fun close() {
+        onClose()
+        _demo.value?.close()
+        connection.disconnect()
+        _extras.value.forEach { it.connection.disconnect() }
+        scope.cancel()
+    }
+
+    companion object {
+        const val ADMISSION_MS = 30_000L
+
+        /** The demo: nothing in it reaches the network, nothing is kept. */
+        fun demoModel(ru: Boolean, empty: Boolean = false, lost: Boolean = false): AppModel {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+            val list = SessionList()
+            val m = AppModel(Connection(null, scope), list, DemoBackend(list, ru), null, scope)
+            m.ru = ru
+            DemoBackend.stage(m, ru, empty, lost)
+            return m
+        }
+
+        /** The app as launched: the demo (tests), or the computers paired. */
+        fun launch(context: Context, launch: Launch): AppModel {
+            val ru = context.resources.configuration.locales[0].language == "ru"
+            if (launch.demo) return demoModel(ru, launch.demoEmpty, launch.demoLost)
+            val noBackup = context.noBackupFilesDir
+            val platform = Platform(
+                SecretStore.keystore(noBackup),
+                MacStorage.root(noBackup),
+                context.getString(R.string.host_default),
+                context.getString(R.string.server_default),
+            )
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+            // Tests pair with hosts of their own under an identity of their own: on the owner's
+            // phone they run in the owner's app, and forgetting a test host must leave the
+            // identity the owner's computer knows.
+            val connection = Connection(platform.secrets, scope, if (launch.testMode) "phone-key.test" else "phone-key")
+            val m = AppModel(connection, SessionList(), LiveBackend(connection), platform, scope, launch.testMode, launch.admissionMs ?: ADMISSION_MS)
+            m.ru = ru
+            if (launch.testMode) {
+                launch.ticket?.let { t ->
+                    val code = Tickets.parse(t)!!
+                    code.name?.let { m._primaryName.value = it }
+                    m.start(code.ticket)
+                }
+                launch.ticket2?.let { t -> m.attach(m.newExtra(Tickets.parse(t)!!.ticket, launch.ticket2Name ?: platform.extraName)) }
+            } else {
+                val kept = HostsFile.decode(runCatching { platform.secrets.read(HostsFile.ACCOUNT) }.getOrNull())
+                kept.primaryName?.let { m._primaryName.value = it }
+                m.keptPrimary = kept.primary
+                kept.primary?.let(m::start)
+                for (e in kept.extras) m.attach(m.newExtra(e.ticket, e.name))
+            }
+            m.watchNetwork(context)
+            return m
+        }
+    }
+
+    /** Hears of network changes, so the core looks for the computers again at once. */
+    private fun watchNetwork(context: Context) {
+        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return
+        val main = Handler(Looper.getMainLooper())
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            // The first is the network there already: nothing changed.
+            private var first = true
+
+            override fun onAvailable(network: Network) {
+                if (first) first = false else main.post { networkChanged() }
+            }
+
+            override fun onLost(network: Network) {
+                main.post { networkChanged() }
+            }
+        }
+        runCatching { cm.registerDefaultNetworkCallback(callback) }
+        onClose = { runCatching { cm.unregisterNetworkCallback(callback) } }
+    }
+}
