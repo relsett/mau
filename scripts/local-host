@@ -2,7 +2,7 @@
 # Builds this checkout's mau-host and puts it in place of the one the launchd job app.mau.host
 # runs (the host this Mac's paired phone talks to), then restarts it. Agents in tmux keep
 # running; the phone reconnects. Run it from a feature's worktree before testing a host change
-# on the phone, and from main after the merge.
+# on the phone, and from develop after the merge.
 # MAU_SIGN_IDENTITY ("Developer ID Application: …") from the environment or
 # ~/.config/mau/release.env: the same signature keeps the Mac's permissions for the host.
 cd "$(dirname "$0")/.."
