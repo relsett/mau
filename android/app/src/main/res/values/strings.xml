@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="code">Code</string>
+    <string name="connect">Connect</string>
+    <string name="not_a_code">Not a Mau code</string>
+    <string name="refused">Your computer refused this phone. Paste a new code.</string>
+    <string name="connecting">Connecting…</string>
+    <string name="no_connection">No connection</string>
+    <string name="try_again">Try again</string>
+    <string name="working">working</string>
+    <string name="waiting">waiting for an answer</string>
+</resources>
