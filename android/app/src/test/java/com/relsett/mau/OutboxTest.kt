@@ -261,17 +261,63 @@ class SentMessagesTest {
         assertTrue(s.outbox.isEmpty())
     }
 
-    @Test fun messageTheTranscriptSkippedGoesWhenANewerOneComes() {
+    /** The transcript moved on without this one: it says it did not reach the chat (Retry, Edit, Delete), instead of sitting as "Sent" under everything newer. */
+    @Test fun messageTheTranscriptSkippedSaysSoWhenANewerOneComes() {
         val s = SessionStore("s", null)
         s.apply(listOf(chat(msg(0, Role.ASSISTANT, "hello"), resume = 1, key = "k")))
         val sent = now - 20_000
         val o = Outgoing.new("lost in a dialog", now = sent)
         s.updateOutbox(listOf(o))
         s.delivered(o.id)
+        // Something else of yours, a moment after it: may still come (typed on the computer).
         s.apply(listOf(chat(msg(1, Role.USER, "typed on the Mac", sent + 1000), resume = 2)))
-        assertEquals(1, s.outbox.size)
+        assertEquals(listOf(false), s.outbox.map { it.failed })
         s.apply(listOf(chat(msg(2, Role.USER, "a later one", now), resume = 3)))
+        assertEquals(listOf(true), s.outbox.map { it.failed })
+        assertEquals(SessionStore.notInChat, s.outbox.single().error)
+        // A copy that comes after all still takes its place.
+        s.apply(listOf(chat(msg(3, Role.USER, "lost in a dialog", now), resume = 4)))
         assertTrue(s.outbox.isEmpty())
+    }
+
+    /**
+     * After Stop, Claude Code put the stopped prompt back and the next message went joined to it (an
+     * older host): the chat never has this one alone. Once a later message of yours is in the chat,
+     * this one says it did not reach it and can be deleted.
+     */
+    @Test fun aMessageJoinedToAnotherIsNotLeftAsSent() {
+        val s = SessionStore("s", null)
+        s.apply(listOf(chat(msg(0, Role.ASSISTANT, "hello"), resume = 1, key = "k")))
+        val sent = now - 60_000
+        val joined = Outgoing.new("and now this", now = sent)
+        s.updateOutbox(listOf(joined))
+        s.delivered(joined.id)
+        s.apply(listOf(chat(msg(1, Role.USER, "Write a poem about catsand now this", sent + 1000), resume = 2)))
+        assertEquals("a moment after it: it may still come", listOf(false), s.outbox.map { it.failed })
+        val later = Outgoing.new("a later one", now = now - 30_000)
+        s.updateOutbox(s.outbox + later)
+        s.delivered(later.id)
+        s.apply(listOf(chat(msg(2, Role.USER, "a later one", sent + 31_000), resume = 3)))
+        assertEquals(listOf("and now this"), s.outbox.map { it.text })
+        assertEquals(listOf(true), s.outbox.map { it.failed })
+        // Retry sends it as new: on its way, and only a copy from now on is this one.
+        assertTrue(s.retrying(joined.id))
+        val again = s.outbox.single()
+        assertEquals(null, again.deliveredAt)
+        assertFalse(again.failed)
+        assertTrue(again.sentAt!! > sent)
+    }
+
+    /** Confirmed a quarter of an hour ago and never in the chat: it says so, also when the session is opened again. */
+    @Test fun aMessageNeverSeenForAQuarterOfAnHourSaysSo() {
+        val st = storage()
+        val s = SessionStore("tmux:%1", st)
+        val old = Outgoing.new("long ago", now = now - 1_001_000, deliveredAt = now - 1_000_000)
+        val recent = Outgoing.new("just now", deliveredAt = now)
+        s.updateOutbox(listOf(old, recent))
+        assertEquals(listOf(true, false), SessionStore("tmux:%1", st).outbox.map { it.failed })
+        s.apply(listOf(chat(msg(0, Role.ASSISTANT, "news"), resume = 1, key = "k")))
+        assertEquals(listOf(true, false), s.outbox.map { it.failed })
     }
 
     @Test fun queuedMessagesTakeTheirOwnPlaces() {
@@ -284,6 +330,7 @@ class SentMessagesTest {
         s.delivered(b.id)
         s.apply(listOf(chat(msg(1, Role.USER, "first", now), resume = 2)))
         assertEquals(listOf("second"), s.outbox.map { it.text })
+        assertEquals("sent after the first: it comes next", listOf(false), s.outbox.map { it.failed })
         s.apply(listOf(chat(msg(2, Role.USER, "second", now), resume = 3)))
         assertTrue(s.outbox.isEmpty())
         assertEquals(setOf(1uL, 2uL), s.tookOver)

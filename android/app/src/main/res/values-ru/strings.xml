@@ -142,6 +142,7 @@
     <string name="queued">В очереди</string>
     <string name="send_now">Отправить сейчас</string>
     <string name="retry">Повторить</string>
+    <string name="not_in_chat">Не дошло до чата.</string>
     <string name="edit">Изменить</string>
     <string name="delete">Удалить</string>
     <string name="your_answer">Свой ответ</string>

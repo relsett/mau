@@ -107,11 +107,11 @@ final class SessionStore {
             // Whatever was in flight when the app died did not get a confirmation. One still on
             // its way in this run (this store was let go and made again meanwhile) is not failed:
             // its delivery reports to this store when it ends.
-            outbox = saved.map { o in
+            outbox = Self.unseenLong(saved.map { o in
                 var o = o
                 if o.deliveredAt == nil && !Self.inFlight.contains(o.id) { o.failed = true }
                 return o
-            }
+            })
         }
     }
 
@@ -223,27 +223,26 @@ final class SessionStore {
         // must not save it once per message.
         if outbox.contains(where: { $0.deliveredAt != nil }) {
             var box = outbox
-            var other: Int64?
             for item in new where item.role == .user {
                 let said = Self.normalized(item.text)
-                var taken = false
-                box.removeAll { o in
-                    guard o.deliveredAt != nil, !taken else { return false }
-                    let match = item.atMs >= Self.since(o) && Self.same(Self.normalized(o.text), said)
-                    if match, let images = o.images, !images.isEmpty { attachments[item.idx] = images }
-                    if match { tookOver.insert(item.idx); taken = true }
-                    return match
+                // Also one already said not to be in the chat: its copy came late after all.
+                guard let i = box.firstIndex(where: { o in
+                    o.deliveredAt != nil && item.atMs >= Self.since(o) && Self.same(Self.normalized(o.text), said)
+                }) else {
+                    // Not one of these: written well after a message was sent, it says the agent
+                    // passed that one by (it takes messages in order).
+                    box = box.map { o in item.atMs > Self.since(o) + 8_000 ? Self.unseen(o) : o }
+                    continue
                 }
-                if !taken { other = item.atMs }
+                let taken = box.remove(at: i)
+                if let images = taken.images, !images.isEmpty { attachments[item.idx] = images }
+                tookOver.insert(item.idx)
+                // A message of yours sent after these came first: the agent passed these by.
+                box = box.map { o in
+                    (o.sentAt ?? .distantPast) < (taken.sentAt ?? .distantPast) && item.atMs > Self.since(o) + 8_000 ? Self.unseen(o) : o
+                }
             }
-            // A message written well after this one was sent, and not this one: the agent takes
-            // messages in order, so it will never show this one (a dialog took the keys, or it
-            // was rewritten). Kept, it would sit under everything newer.
-            if let other {
-                box.removeAll { o in o.deliveredAt != nil && other > Self.since(o) + 8_000 }
-            }
-            // Delivered long ago and never seen in the transcript (no chat, or rewritten).
-            box.removeAll { ($0.deliveredAt?.timeIntervalSinceNow ?? 0) < -900 }
+            box = Self.unseenLong(box)
             if box != outbox { outbox = box }
         }
         var needsSort = false
@@ -311,6 +310,22 @@ final class SessionStore {
         }
     }
 
+    /// A message the Mac has that the chat passed by (a dialog took the keys, it went joined to
+    /// a prompt Claude put back after Stop, or it was rewritten), or that it has not shown for a
+    /// quarter of an hour, will not show any more: it says so and offers Retry, Edit and Delete,
+    /// rather than sitting as "Sent" under everything newer. A copy that still comes takes its place.
+    private static func unseen(_ o: Outgoing) -> Outgoing {
+        guard o.deliveredAt != nil, !o.failed else { return o }
+        var o = o
+        o.failed = true
+        o.error = String(localized: "It didn't reach the chat.")
+        return o
+    }
+
+    private static func unseenLong(_ box: [Outgoing], now: Date = Date()) -> [Outgoing] {
+        box.map { o in (o.deliveredAt.map { now.timeIntervalSince($0) } ?? 0) > 900 ? unseen(o) : o }
+    }
+
     /// It did not go: kept with a Retry and the reason.
     func failed(_ id: UUID, _ error: Error) {
         guard let i = outbox.firstIndex(where: { $0.id == id }) else { return }
@@ -324,6 +339,9 @@ final class SessionStore {
         guard let i = outbox.firstIndex(where: { $0.id == id }) else { return false }
         outbox[i].failed = false
         outbox[i].error = nil
+        // On its way again: only a copy from now on is this one (one the chat passed by had one).
+        outbox[i].deliveredAt = nil
+        outbox[i].sentAt = now
         outbox[i].sentMs = Int64(now.timeIntervalSince1970 * 1000)
         return true
     }

@@ -3086,6 +3086,16 @@
         }
       }
     },
+    "It didn't reach the chat.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не дошло до чата."
+          }
+        }
+      }
+    },
     "It may be asleep. Everything here is as it was when it last answered.": {
       "localizations": {
         "ru": {
