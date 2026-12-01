@@ -377,8 +377,10 @@ def scene_website():
     report("working")
     S.started = time.time() - 14
     work(3)
-    old = 'const tiers = [\n  { name: "Basic", monthly: 9 },\n  { name: "Pro", monthly: 29 },\n];'
-    new = 'const tiers = [\n  { name: "Starter", monthly: 9, yearly: 86 },\n  { name: "Pro", monthly: 29, yearly: 278 },\n  { name: "Team", monthly: 79, yearly: 758 },\n];'
+    # Only the lines that change, as Claude Code edits: the phone's card then fits the question,
+    # the diff and all three choices.
+    old = '  { name: "Basic", monthly: 9 },\n  { name: "Pro", monthly: 29 },'
+    new = '  { name: "Starter", monthly: 9, yearly: 86 },\n  { name: "Pro", monthly: 29, yearly: 278 },\n  { name: "Team", monthly: 79, yearly: 758 },'
     diff = ["  14   const tiers = [", "- 15     { name: \"Basic\", monthly: 9 },", "- 16     { name: \"Pro\", monthly: 29 },",
             "+ 15     { name: \"Starter\", monthly: 9, yearly: 86 },", "+ 16     { name: \"Pro\", monthly: 29, yearly: 278 },",
             "+ 17     { name: \"Team\", monthly: 79, yearly: 758 },", "  18   ];"]

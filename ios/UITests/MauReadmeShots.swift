@@ -46,6 +46,16 @@ final class MauReadmeShots: XCTestCase {
             .matching(NSPredicate(format: "identifier == 'composer' AND elementType IN %@", types)).firstMatch
     }
 
+    /// Drags `dy` points above `on`'s middle, a little at a time, until `target` sits fully above
+    /// `above`: the card or the form scrolled so nothing in the shot is cut off or covered.
+    private func reveal(_ target: XCUIElement, above: XCUIElement, dragging on: XCUIElement, dy: CGFloat = 0) {
+        for _ in 0..<30 where target.exists && above.exists && on.exists && target.frame.maxY > above.frame.minY - 16 {
+            let from = on.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).withOffset(CGVector(dx: 0, dy: dy))
+            from.press(forDuration: 0.1, thenDragTo: from.withOffset(CGVector(dx: 0, dy: -20)))
+            sleep(1)
+        }
+    }
+
     private func back() {
         app.navigationBars.buttons.firstMatch.tap()
         sleep(2)
@@ -104,8 +114,12 @@ final class MauReadmeShots: XCTestCase {
         let yes = app.buttons["choice-1"]
         XCTAssertTrue(yes.waitForExistence(timeout: 30), "no choices")
         sleep(3)
+        // The last choice above the composer, not under it.
+        reveal(app.buttons["choice-3"], above: composer, dragging: yes, dy: -140)
         shot("02-question")
         mark("question")
+        // The laptop's screen is taken while the agent still waits there, then the answer.
+        waitFor("question-laptop", 15)
         yes.tap()
         XCTAssertTrue(text("All 12 pricing tests pass").waitForExistence(timeout: 90), "the agent did not finish")
         sleep(3)
@@ -157,6 +171,8 @@ final class MauReadmeShots: XCTestCase {
         XCTAssertTrue(mobile.exists, "mobile is not in the spaces")
         mobile.tap()
         sleep(2)
+        // The first message above the Start button, not under it.
+        reveal(element("prompt"), above: app.buttons["start"], dragging: space)
         shot("08-new-sheet")
         mark("sheet")
         app.buttons["start"].tap()
@@ -172,5 +188,60 @@ final class MauReadmeShots: XCTestCase {
         sleep(2)
         shot("10-list-after")
         mark("done")
+    }
+
+    /// The store's last slide: the lock screen with the demo's Live Activity and a question's
+    /// notification, which the script sends (xcrun simctl push) as the app's notification
+    /// extension shows it. Only with TEST_RUNNER_SHOT_LOCK=1, after testStory.
+    func testZLockScreen() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["SHOT_LOCK"] == "1", let d = env["SHOT_DIR"], let s = env["SYNC_DIR"] else {
+            throw XCTSkip("TEST_RUNNER_SHOT_LOCK=1, with scripts/readme-shots")
+        }
+        dir = d
+        sync = s
+        addUIInterruptionMonitor(withDescription: "System alert") { alert in
+            for label in ["Allow", "OK", "Разрешить"] where alert.buttons[label].exists {
+                alert.buttons[label].tap()
+                return true
+            }
+            return false
+        }
+        app = XCUIApplication()
+        app.launchEnvironment["MAU_DEMO"] = "1"
+        app.launchEnvironment["MAU_DEMO_LIVE"] = "1"
+        app.launchEnvironment["MAU_SHOW_GUIDE"] = "0"
+        let lang = env["SHOT_LANG"] == "ru" ? "ru" : "en"
+        app.launchArguments += ["-AppleLanguages", "(\(lang))", "-AppleLocale", lang == "ru" ? "ru_RU" : "en_US"]
+        app.launch()
+        // The demo asks for notifications here (the paired app is in test mode and does not).
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let allow = springboard.buttons.matching(NSPredicate(format: "label IN {'Allow', 'Always Allow', 'Разрешить', 'Разрешать всегда', 'Всегда разрешать'}")).firstMatch
+        if allow.waitForExistence(timeout: 8) { allow.tap() }
+        XCTAssertTrue(element("session-row").waitForExistence(timeout: 30), "no demo sessions")
+        sleep(3)
+        XCUIDevice.shared.press(.home)
+        sleep(2)
+        let lock = NSSelectorFromString("pressLockButton")
+        if XCUIDevice.shared.responds(to: lock) {
+            XCUIDevice.shared.perform(lock)
+        } else {
+            // The notifications pulled down over the home screen look the same.
+            let sb = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+            sb.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.002))
+                .press(forDuration: 0.1, thenDragTo: sb.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.75)))
+        }
+        sleep(3)
+        // iOS asks on the lock screen whether Mau may show Live Activities (and later whether
+        // it still may).
+        for _ in 0..<3 where allow.waitForExistence(timeout: 5) {
+            allow.tap()
+            sleep(2)
+        }
+        mark("locked")
+        waitFor("pushed", 60)
+        sleep(6)
+        shot("11-lock")
+        mark("end")
     }
 }

@@ -246,7 +246,7 @@ Lock Screen / Dynamic Island / watch Smart Stack: who works, who waits, limits; 
 - Code: `host/src/push.rs` (`Row`), `ios/Live/MauLive.swift`, `ios/LiveShared/{LiveViews,MauAttributes,LiveLink,Palette}.swift`, `ios/App/LiveTokens.swift`
 - Protocol: `RegisterLive { start }`
 - Flag: `MAU_DEMO_LIVE=1`, `MAU_DEMO_LIVE_VIEW`
-- Tests: push.rs `live_*`, `a_token_from_the_other_environment_still_gets_through`; `LiveLinkTests`; `NotificationRoutingTests.testLiveActivityShowsNoPlainText`; UI `MauPhoneTour.testL_liveActivity`, `testL2_liveWhileAway`
+- Tests: push.rs `live_*`, `a_token_from_the_other_environment_still_gets_through`; `LiveLinkTests`; `NotificationRoutingTests.testLiveActivityShowsNoPlainText`; UI `MauPhoneTour.testL_liveActivity`, `testL2_liveWhileAway`; the store's lock screen slide `MauReadmeShots.testZLockScreen` (the demo's rows sealed with `PushKey.demoSeal`)
 
 ## Watch
 
