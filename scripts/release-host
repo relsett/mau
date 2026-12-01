@@ -66,6 +66,9 @@ if [[ -n $UPLOAD ]]; then
   esac
 fi
 
+# whisper.cpp is built afresh for every target: its build does not notice host/ggml.cmake
+# (the CPU instructions it uses) or .cargo/config.toml changing.
+cargo clean -q -p whisper-rs-sys --release
 MAU_REQUIRE_RELAY_TOKEN=1 cargo build --release -p mau-host
 rm -rf dist && mkdir dist
 cp target/release/mau-host dist/
@@ -79,8 +82,6 @@ tar -C dist -czf dist/mau-host.tar.gz mau-host
 # Linux: glibc 2.31 and newer (Ubuntu 20.04, Debian 11 and on).
 command -v cargo-zigbuild >/dev/null || { echo "Install cargo-zigbuild (brew install zig; cargo install cargo-zigbuild)" >&2; exit 1; }
 for arch in x86_64 aarch64; do
-  # whisper.cpp is built afresh: its build does not notice host/whisper-linux.cmake (the
-  # vector instructions it uses) changing.
   cargo clean -q -p whisper-rs-sys --release --target "$arch-unknown-linux-gnu"
   cargo zigbuild -q --release -p mau-host --target "$arch-unknown-linux-gnu.2.31"
   mkdir -p "dist/linux-$arch"

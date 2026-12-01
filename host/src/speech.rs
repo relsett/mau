@@ -87,8 +87,11 @@ impl Speech {
             loop {
                 let since = me.used.lock().unwrap().elapsed();
                 tokio::time::sleep(me.idle.saturating_sub(since).max(Duration::from_secs(1))).await;
-                // Busy with a take: it counts as use.
-                let Ok(mut slot) = me.loaded.try_lock() else { continue };
+                // Busy with a take: it counts as use, and is not looked at again before `idle`.
+                let Ok(mut slot) = me.loaded.try_lock() else {
+                    tokio::time::sleep(me.idle).await;
+                    continue;
+                };
                 if me.used.lock().unwrap().elapsed() < me.idle {
                     continue;
                 }
@@ -148,6 +151,12 @@ pub fn samples(wav: &[u8]) -> Result<Vec<f32>> {
     bail!("a WAV without audio")
 }
 
+/// A language code as Whisper's look: two or three small letters (whisper.cpp is not asked about
+/// anything else, which could make it panic).
+fn plausible(code: &str) -> bool {
+    (2..=3).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_lowercase())
+}
+
 /// How many threads whisper.cpp gets: the cores there are, up to 8 (more do not help it).
 fn threads() -> usize {
     std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8)
@@ -196,11 +205,11 @@ fn clean(text: &str) -> String {
     if HALLUCINATIONS.contains(&key.as_str()) { String::new() } else { trimmed.to_string() }
 }
 
-/// Why this computer cannot run the model, if it cannot. The Linux builds use the vector
-/// instructions of the last decade (see host/whisper-linux.cmake); without them they would
-/// crash, so they are looked for first.
+/// Why this computer cannot run the model, if it cannot. whisper.cpp is built for the vector
+/// instructions of the last decade (host/ggml.cmake); without them it would crash, so they are
+/// looked for first. Every Apple-silicon Mac has them.
 pub fn unsupported() -> Option<&'static str> {
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     {
         let all = std::arch::is_x86_feature_detected!("avx")
             && std::arch::is_x86_feature_detected!("avx2")
@@ -281,7 +290,7 @@ mod whisper {
             let take = padded(take);
             let mut state = self.ctx.create_state()?;
             let window = audio_ctx(take.len());
-            let known: Vec<(&str, i32)> = languages.iter().filter_map(|l| Some((l.as_str(), whisper_rs::get_lang_id(l)?))).collect();
+            let known: Vec<(&str, i32)> = languages.iter().filter(|l| plausible(l)).filter_map(|l| Some((l.as_str(), whisper_rs::get_lang_id(l)?))).collect();
             let language = match known.as_slice() {
                 [] => None,
                 [(one, _)] => Some(*one),
@@ -293,7 +302,8 @@ mod whisper {
                     state.pcm_to_mel(&take, threads)?;
                     let (_, odds) = state.lang_detect(0, threads)?;
                     let odds_of = |id: i32| odds.get(id as usize).copied().unwrap_or(0.0);
-                    several.iter().max_by(|a, b| odds_of(a.1).total_cmp(&odds_of(b.1))).map(|(l, _)| *l)
+                    // On a tie the more preferred one (`max_by` keeps the last of equals).
+                    several.iter().rev().max_by(|a, b| odds_of(a.1).total_cmp(&odds_of(b.1))).map(|(l, _)| *l)
                 }
             };
             let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
@@ -385,6 +395,14 @@ mod tests {
         assert_eq!(audio_ctx(600 * 16_000), 1500);
         assert_eq!(padded(&[0.5; 10]).len(), 32_000);
         assert_eq!(padded(&[0.5; 40_000]).len(), 40_000);
+    }
+
+    #[test]
+    fn only_codes_reach_whisper() {
+        assert!(plausible("en") && plausible("haw"));
+        for bad in ["", "e", "EN", "e\0n", "english", "zh-Hans"] {
+            assert!(!plausible(bad), "{bad:?}");
+        }
     }
 
     #[test]

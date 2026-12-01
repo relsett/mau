@@ -993,15 +993,18 @@ async fn receive(path: &Path, size: u64, recv: &mut RecvStream) -> Result<()> {
 /// How often a phone waiting for its text hears from us (`Reply::Preparing`,
 /// `Reply::Transcribing`): well within its patience (`TRANSCRIBE_STALL` in the core).
 const SPEECH_NEWS: Duration = Duration::from_secs(3);
+/// The longest a take may stop arriving before it is given up.
+const TAKE_STALL: Duration = Duration::from_secs(30);
 
 /// A take turned into text (`Request::Transcribe`): read into memory, the model fetched if
-/// need be and then run, with news for the phone every few seconds. A phone that goes away
-/// stops it. Nothing of the take or its text is written down or logged.
+/// need be and then run, with news for the phone every few seconds from the start. A phone
+/// that goes away stops it. Nothing of the take or its text is written down or logged.
 async fn transcribe(server: &Server, size: u64, languages: Vec<String>, mut send: SendStream, mut recv: RecvStream) -> Result<()> {
+    use std::sync::atomic::Ordering;
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let work = async {
         // The whole take first: a phone cut off while it sends would think the host too old.
-        let wav = receive_take(size, &mut recv).await?;
+        let wav = with_news(&mut send, &stop, receive_take(size, &mut recv)).await?;
         if let Some(why) = crate::speech::unsupported() {
             anyhow::bail!("{why}");
         }
@@ -1009,44 +1012,60 @@ async fn transcribe(server: &Server, size: u64, languages: Vec<String>, mut send
         drop(wav);
         let model = speech_model(server, &mut send).await?;
         proto::write(&mut send, &Reply::Transcribing).await?;
-        let job = server.speech.transcribe(model, take, languages, stop.clone());
-        tokio::pin!(job);
-        loop {
-            tokio::select! {
-                heard = &mut job => break heard,
-                _ = tokio::time::sleep(SPEECH_NEWS) => {
-                    if proto::write(&mut send, &Reply::Transcribing).await.is_err() {
-                        // Gone: no one to read it for.
-                        stop.store(true, std::sync::atomic::Ordering::Relaxed);
-                    }
-                }
-            }
-        }
+        with_news(&mut send, &stop, server.speech.transcribe(model, take, languages, stop.clone())).await
     };
     let r = work.await;
     // A take the phone gave up on is not answered (and not an error worth a line).
-    if stop.load(std::sync::atomic::Ordering::Relaxed) {
+    if stop.load(Ordering::Relaxed) {
         return Ok(());
     }
     reply(send, reply_with(r, |heard| Reply::Heard { heard })).await
 }
 
-/// The take's bytes, all of them (a few MB: 10 minutes are 19 MB).
+/// Runs `work`, telling the phone `Transcribing` every few seconds. A phone that no longer
+/// listens sets `stop`, and `work` is dropped (a take that runs sees `stop` and ends).
+async fn with_news<T>(send: &mut SendStream, stop: &std::sync::atomic::AtomicBool, work: impl std::future::Future<Output = Result<T>>) -> Result<T> {
+    tokio::pin!(work);
+    loop {
+        tokio::select! {
+            r = &mut work => return r,
+            _ = tokio::time::sleep(SPEECH_NEWS) => {
+                if proto::write(send, &Reply::Transcribing).await.is_err() {
+                    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                    anyhow::bail!("the phone went away");
+                }
+            }
+        }
+    }
+}
+
+/// The take's bytes, all of them (a few MB: 10 minutes are 19 MB). One that stops arriving
+/// for `TAKE_STALL` is given up.
 async fn receive_take(size: u64, recv: &mut (impl tokio::io::AsyncRead + Unpin)) -> Result<Vec<u8>> {
     use tokio::io::AsyncReadExt;
     anyhow::ensure!(size <= proto::MAX_TRANSCRIBE, "longer than 10 minutes");
     let mut wav = Vec::with_capacity(size as usize);
     // One byte more than announced, to tell a phone that sends too much.
-    recv.take(size + 1).read_to_end(&mut wav).await?;
+    let mut body = recv.take(size + 1);
+    loop {
+        let Ok(read) = tokio::time::timeout(TAKE_STALL, body.read_buf(&mut wav)).await else {
+            anyhow::bail!("take cut short ({} of {size} bytes)", wav.len());
+        };
+        if read? == 0 {
+            break;
+        }
+    }
     anyhow::ensure!(wav.len() as u64 <= size, "more bytes than announced");
     anyhow::ensure!(wav.len() as u64 == size, "take cut short ({} of {size} bytes)", wav.len());
     Ok(wav)
 }
 
 /// Where the speech model is once the Mac has it, checked; meanwhile the phone hears how far
-/// the download (or the check) is.
+/// the download (or the check) is. A download that failed is said even when another request
+/// for the model heard of it first (and started it again).
 async fn speech_model(server: &Server, send: &mut SendStream) -> Result<PathBuf> {
     let name = crate::speech::MODEL;
+    let mut first = None;
     loop {
         let info = server.models.info(name)?;
         if info.ready {
@@ -1054,6 +1073,10 @@ async fn speech_model(server: &Server, send: &mut SendStream) -> Result<PathBuf>
         }
         if let Some(e) = info.error {
             anyhow::bail!("speech model: {e}");
+        }
+        let (attempt, failed) = server.models.attempt(name);
+        if *first.get_or_insert(attempt) != attempt {
+            anyhow::bail!("speech model: {}", failed.as_deref().unwrap_or("the download failed"));
         }
         proto::write(send, &Reply::Preparing { done: info.done, total: info.total }).await?;
         tokio::time::sleep(SPEECH_NEWS).await;
