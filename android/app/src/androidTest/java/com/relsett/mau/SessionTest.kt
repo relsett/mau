@@ -223,6 +223,11 @@ class SessionTest {
             compose.waitFor("changed-file-open", "release-notes.md")
             compose.waitForText("+# Mau 2.4")
             assertTrue(count("changed-file-open") == 2)
+            // Done where iOS has it: on the right.
+            val done = compose.tag("bar-close").fetchSemanticsNode().boundsInRoot
+            assertTrue("Done is not on the right", done.left > Ui.context.resources.displayMetrics.widthPixels / 2)
+            compose.tag("bar-close").performClick()
+            gone("changes-list")
         }
     }
 }

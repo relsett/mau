@@ -223,7 +223,7 @@ fun SelectTextDialog(text: String, dismiss: () -> Unit) {
     Dialog(dismiss, DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize(), color = LocalPalette.current.page) {
             Column {
-                TopBar(stringResource(R.string.select_text), back = dismiss, close = stringResource(R.string.done))
+                TopBar(stringResource(R.string.select_text), back = dismiss, done = stringResource(R.string.done))
                 SelectionContainer(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp).testTag("select-text")) {
                     Text(text, style = ChatFont.text, color = LocalPalette.current.text)
                 }

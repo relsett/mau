@@ -30,12 +30,16 @@ import com.relsett.mau.R
 
 /**
  * A pushed screen's bar: its title in the middle, the way back on the left (an arrow, or the
- * words of `close` for a screen that closes rather than goes back).
+ * words of `close` for a screen that closes rather than goes back), or `done` on the right for
+ * a sheet that is only looked at.
  */
 @Composable
-fun TopBar(title: String, back: () -> Unit, close: String? = null) {
+fun TopBar(title: String, back: () -> Unit, close: String? = null, done: String? = null) {
     Box(Modifier.fillMaxWidth().statusBarsPadding().heightIn(min = 56.dp).padding(horizontal = 4.dp)) {
-        if (close != null) {
+        if (done != null) {
+            // Where iOS puts a sheet's Done (its confirmation action): on the right, in bold.
+            TextButton(back, Modifier.align(Alignment.CenterEnd).testTag("bar-close")) { Text(done, fontWeight = FontWeight.SemiBold) }
+        } else if (close != null) {
             TextButton(back, Modifier.align(Alignment.CenterStart).testTag("bar-close")) { Text(close) }
         } else {
             IconButton(back, Modifier.align(Alignment.CenterStart).testTag("back")) {
