@@ -53,6 +53,8 @@ const TRIES_PER_RELAY: u32 = 2;
 /// With a VPN up, how long a connection over all interfaces may stay on the relay before we
 /// try the physical interface once for a direct path (see `run`).
 const RELAY_ONLY_SWITCH: Duration = Duration::from_secs(30);
+/// How long that move may take to connect before we go back to the way that worked.
+const MOVE_TIMEOUT: Duration = Duration::from_secs(8);
 pub use crate::proto::MAX_UPLOAD;
 /// The largest file of an agent's taken from the host: what the host hands out at most (its
 /// `files::MAX`), so a host that says more is not believed.
@@ -229,8 +231,9 @@ struct Inner {
     live: watch::Sender<Option<Live>>,
     /// The phone's physical IPv4 while a VPN is up (see `run`); nil without a VPN.
     physical_ip: watch::Sender<Option<Ipv4Addr>>,
-    /// One endpoint across reconnects, rebuilt only when the way it binds or its relay changes.
-    endpoint: Mutex<Option<(Option<Ipv4Addr>, Relay, Endpoint)>>,
+    /// The endpoint of the connection, or of the connect under way: a new one for each connect
+    /// (see `run`).
+    endpoint: Mutex<Option<Endpoint>>,
     wake: Notify,
     stopped: watch::Sender<bool>,
     /// The Mac turned us away: every request fails with `Unpaired` from now on.
@@ -322,7 +325,7 @@ impl Mau {
     /// over with the reconnect delays.
     pub fn set_network(&self, physical_ip: Option<String>) {
         self.inner.physical_ip.send_replace(parse_ip(physical_ip));
-        if let Some((_, _, ep)) = self.inner.endpoint.lock().unwrap().clone() {
+        if let Some(ep) = self.inner.endpoint.lock().unwrap().clone() {
             RT.spawn(async move { ep.network_change().await });
         }
         self.inner.wake.notify_one();
@@ -840,21 +843,13 @@ impl Inner {
         }
     }
 
-    /// The endpoint bound to `ip` (all interfaces if nil) on `relay`: the one we have if it
-    /// binds the same way, otherwise a new one in its place.
-    async fn endpoint_for(&self, ip: Option<Ipv4Addr>, relay: &Relay) -> anyhow::Result<Endpoint> {
-        let old = {
-            let mut slot = self.endpoint.lock().unwrap();
-            match slot.as_ref() {
-                Some((bound, r, ep)) if *bound == ip && r == relay => return Ok(ep.clone()),
-                _ => slot.take(),
-            }
-        };
-        if let Some((_, _, ep)) = old {
-            ep.close().await;
-        }
+    /// A new endpoint bound to `ip` (all interfaces if nil) on `relay`, in place of the one before.
+    async fn new_endpoint(&self, ip: Option<Ipv4Addr>, relay: &Relay) -> anyhow::Result<Endpoint> {
+        self.close_endpoint();
         let ep = bind(self.key.clone(), vec![], ip, relay).await?;
-        *self.endpoint.lock().unwrap() = Some((ip, relay.clone(), ep.clone()));
+        if let Some(old) = self.endpoint.lock().unwrap().replace(ep.clone()) {
+            tokio::spawn(async move { old.close().await });
+        }
         Ok(ep)
     }
 
@@ -886,9 +881,75 @@ impl Inner {
     }
 
     fn close_endpoint(&self) {
-        if let Some((_, _, ep)) = self.endpoint.lock().unwrap().take() {
+        if let Some(ep) = self.endpoint.lock().unwrap().take() {
             tokio::spawn(async move { ep.close().await });
         }
+    }
+}
+
+/// Which way the next connect binds: all interfaces, or the physical interface's address with
+/// a VPN up (see `run`).
+#[derive(Debug, Default)]
+struct Ways {
+    /// The network the rest is about: its physical address while a VPN is up, nil without one.
+    network: Option<Ipv4Addr>,
+    /// Bound to the physical interface's address rather than all interfaces.
+    pinned: bool,
+    /// Failed connects in a row this way.
+    failures: u32,
+    /// This network already had its move to the physical interface for a direct path.
+    moved_for_direct: bool,
+    /// The connect under way is that move: the way before it worked.
+    moving: bool,
+}
+
+impl Ways {
+    /// The address the next connect binds to (nil: all interfaces) while the network's physical
+    /// address is `physical`. Another network starts over with all interfaces.
+    fn bind(&mut self, physical: Option<Ipv4Addr>) -> Option<Ipv4Addr> {
+        if physical != self.network {
+            *self = Ways { network: physical, ..Ways::default() };
+        }
+        if self.pinned { physical } else { None }
+    }
+
+    /// How long the connect under way may take.
+    fn timeout(&self) -> Duration {
+        if self.moving { MOVE_TIMEOUT } else { CONNECT_TIMEOUT }
+    }
+
+    /// A connect failed. True if the next one should go at once: the move for a direct path
+    /// failed, and the way before it worked a moment ago.
+    fn failed(&mut self) -> bool {
+        if self.moving {
+            self.moving = false;
+            self.pinned = false;
+            self.failures = 0;
+            return true;
+        }
+        self.failures += 1;
+        if self.failures >= TRIES_PER_BIND && self.network.is_some() {
+            self.pinned = !self.pinned;
+            self.failures = 0;
+        }
+        false
+    }
+
+    fn connected(&mut self) {
+        self.failures = 0;
+        self.moving = false;
+    }
+
+    /// A connection that is `direct` or not has been up for `up`: whether to leave it for the
+    /// physical interface, once per network, in the hope of a direct path.
+    fn move_for_direct(&mut self, direct: bool, up: Duration) -> bool {
+        if direct || self.pinned || self.moved_for_direct || self.network.is_none() || up < RELAY_ONLY_SWITCH {
+            return false;
+        }
+        self.pinned = true;
+        self.moved_for_direct = true;
+        self.moving = true;
+        true
     }
 }
 
@@ -900,7 +961,13 @@ impl Inner {
 /// which bypasses the tunnel; after as many failures that way it goes back, and so on. The
 /// tunnel often carries the relay's TCP but defeats hole punching, so a connection that stays
 /// relay-only for `RELAY_ONLY_SWITCH` with a VPN up also moves to the physical interface, once
-/// per network. A connection keeps the way that worked; a network change starts over.
+/// per network; if that move does not connect within `MOVE_TIMEOUT`, it goes back at once. A
+/// connection keeps the way that worked; a network change starts over (`Ways`).
+///
+/// A failed connect, or a connection that ended, drops its endpoint, so the next connect dials
+/// the relay afresh: an endpoint's own link to the relay backs off for up to 16 s after
+/// failures and hears neither a wake nor a network change. A network change also ends a
+/// connect under way, which was on the old path.
 ///
 /// The host is looked for on the ticket's relay. After `TRIES_PER_RELAY` failed connects in a
 /// row it is looked for on the app's next relay, and so on round the list: another phone may
@@ -910,31 +977,22 @@ async fn run(inner: Arc<Inner>) {
     let mut net = inner.physical_ip.subscribe();
     let mut generation = 0u64;
     let mut backoff = BACKOFF_FIRST;
-    let mut pinned = false;
-    let mut failures = 0u32;
+    let mut ways = Ways::default();
     // Turns through the relay list, and failed connects on the current relay.
     let mut relay_turn = 0usize;
     let mut relay_failures = 0u32;
-    let mut network = None;
-    // Whether this network already had its move to the physical interface for a direct path.
-    let mut moved_for_direct = false;
     'outer: loop {
         if *stopped.borrow_and_update() {
             break;
         }
         inner.listener.connection(ConnState::Connecting);
+        // A wake from before is spent: this connect is the check it asked for.
+        let _ = tokio::time::timeout(Duration::ZERO, inner.wake.notified()).await;
         let physical = *net.borrow_and_update();
-        // Another network: start over with all interfaces.
-        if physical != network {
-            network = physical;
-            pinned = false;
-            failures = 0;
-            moved_for_direct = false;
-        }
-        let bind_ip = if pinned { physical } else { None };
+        let bind_ip = ways.bind(physical);
         let relay = inner.relay_at(relay_turn);
         let attempt = async {
-            let endpoint = inner.endpoint_for(bind_ip, &relay).await?;
+            let endpoint = inner.new_endpoint(bind_ip, &relay).await?;
             let url = crate::relay_address(&relay.url)?;
             let conn = endpoint.connect(EndpointAddr::new(inner.host).with_relay_url(url), proto::ALPN).await?;
             // Introduce ourselves first. A Mac from before pairing does not know the
@@ -944,8 +1002,17 @@ async fn run(inner: Arc<Inner>) {
             anyhow::Ok((endpoint, conn, unpaired))
         };
         let outcome = tokio::select! {
-            r = tokio::time::timeout(CONNECT_TIMEOUT, attempt) => r,
+            r = tokio::time::timeout(ways.timeout(), attempt) => r,
             _ = stopped.changed() => break,
+            // The connect was on the old path: start over on the new one with a new endpoint.
+            r = net.changed() => {
+                if r.is_err() {
+                    break;
+                }
+                inner.close_endpoint();
+                backoff = BACKOFF_FIRST;
+                continue;
+            }
         };
         let (endpoint, conn) = match outcome {
             Ok(Ok((_, conn, true))) => {
@@ -957,16 +1024,15 @@ async fn run(inner: Arc<Inner>) {
             }
             Ok(Ok((endpoint, conn, false))) => (endpoint, conn),
             failed => {
+                inner.close_endpoint();
+                if ways.failed() {
+                    continue;
+                }
                 let reason = match failed {
                     Ok(Err(e)) => format!("{e:#}"),
                     _ => "timeout".into(),
                 };
                 inner.listener.connection(ConnState::Offline { reason });
-                failures += 1;
-                if failures >= TRIES_PER_BIND && physical.is_some() {
-                    pinned = !pinned;
-                    failures = 0;
-                }
                 relay_failures += 1;
                 let per_relay = if physical.is_some() { TRIES_PER_RELAY + TRIES_PER_BIND } else { TRIES_PER_RELAY };
                 if relay_failures >= per_relay && inner.relay_count() > 1 {
@@ -981,7 +1047,7 @@ async fn run(inner: Arc<Inner>) {
                 continue;
             }
         };
-        failures = 0;
+        ways.connected();
         relay_failures = 0;
         // Found elsewhere than where it was last: look there first from now on.
         inner.found_on(relay.clone());
@@ -1013,7 +1079,7 @@ async fn run(inner: Arc<Inner>) {
                     _ = stopped.changed() => break 'outer,
                     r = net.changed() => {
                         // Bound to the old network's address: that socket is no good now.
-                        if r.is_err() || pinned {
+                        if r.is_err() || ways.pinned {
                             break;
                         }
                         timeout = WAKE_PING_TIMEOUT;
@@ -1029,9 +1095,7 @@ async fn run(inner: Arc<Inner>) {
                     let direct = conn.paths().iter().find(|p| p.is_selected()).is_some_and(|p| !p.is_relay());
                     let rtt_ms = started.elapsed().as_secs_f64() * 1000.0;
                     inner.listener.connection(ConnState::Online { direct, rtt_ms });
-                    if !direct && !pinned && !moved_for_direct && physical.is_some() && connected.elapsed() >= RELAY_ONLY_SWITCH {
-                        pinned = true;
-                        moved_for_direct = true;
+                    if ways.move_for_direct(direct, connected.elapsed()) {
                         break;
                     }
                 }
@@ -1040,6 +1104,9 @@ async fn run(inner: Arc<Inner>) {
         }
         inner.live.send_replace(None);
         conn.close(0u32.into(), b"reconnect");
+        // The next connect dials afresh: this endpoint's relay link may have gone with the path
+        // (and is closed in the background, not within the next connect's time).
+        inner.close_endpoint();
     }
     inner.live.send_replace(None);
     inner.close_endpoint();
@@ -1405,6 +1472,84 @@ mod tests {
         mau.set_relays(vec![]);
         assert_eq!(*mau.inner.relays.lock().unwrap(), [ours]);
         mau.inner.stopped.send_replace(true);
+    }
+
+    const WIFI: Option<Ipv4Addr> = Some(Ipv4Addr::new(192, 168, 1, 20));
+
+    #[test]
+    fn without_a_vpn_every_connect_binds_all_interfaces() {
+        let mut ways = Ways::default();
+        for _ in 0..10 {
+            assert_eq!(ways.bind(None), None);
+            assert!(!ways.failed());
+        }
+        assert!(!ways.move_for_direct(false, RELAY_ONLY_SWITCH * 10));
+    }
+
+    #[test]
+    fn behind_a_vpn_failures_take_turns_between_the_two_ways() {
+        let mut ways = Ways::default();
+        let mut binds = vec![];
+        for _ in 0..6 {
+            binds.push(ways.bind(WIFI));
+            assert!(!ways.failed(), "no failure goes again at once");
+        }
+        assert_eq!(binds, [None, None, WIFI, WIFI, None, None]);
+        // The way that worked is kept: one failure after it does not leave it.
+        assert_eq!(ways.bind(WIFI), WIFI);
+        ways.connected();
+        assert!(!ways.failed());
+        assert_eq!(ways.bind(WIFI), WIFI);
+    }
+
+    #[test]
+    fn a_failed_move_for_a_direct_path_goes_back_at_once() {
+        let mut ways = Ways::default();
+        assert_eq!(ways.bind(WIFI), None);
+        ways.connected();
+        assert!(!ways.move_for_direct(true, RELAY_ONLY_SWITCH), "already direct");
+        assert!(!ways.move_for_direct(false, RELAY_ONLY_SWITCH / 2), "not long enough on the relay");
+        assert!(ways.move_for_direct(false, RELAY_ONLY_SWITCH));
+        assert_eq!(ways.bind(WIFI), WIFI);
+        assert_eq!(ways.timeout(), MOVE_TIMEOUT);
+        assert!(ways.failed(), "the way before worked: again at once");
+        assert_eq!(ways.bind(WIFI), None);
+        assert_eq!(ways.timeout(), CONNECT_TIMEOUT);
+        // Once per network: a relay-only connection stays where it is.
+        ways.connected();
+        assert!(!ways.move_for_direct(false, RELAY_ONLY_SWITCH * 2));
+        // Failures after it count as usual.
+        assert!(!ways.failed());
+        assert!(!ways.failed());
+        assert_eq!(ways.bind(WIFI), WIFI);
+    }
+
+    #[test]
+    fn a_move_that_connects_stays() {
+        let mut ways = Ways::default();
+        ways.bind(WIFI);
+        ways.connected();
+        assert!(ways.move_for_direct(false, RELAY_ONLY_SWITCH));
+        assert_eq!(ways.bind(WIFI), WIFI);
+        ways.connected();
+        assert_eq!(ways.timeout(), CONNECT_TIMEOUT);
+        assert!(!ways.failed(), "a failure later is an ordinary one");
+        assert_eq!(ways.bind(WIFI), WIFI);
+    }
+
+    #[test]
+    fn another_network_starts_over() {
+        let mut ways = Ways::default();
+        ways.bind(WIFI);
+        ways.connected();
+        assert!(ways.move_for_direct(false, RELAY_ONLY_SWITCH));
+        let cellular = Some(Ipv4Addr::new(10, 20, 30, 40));
+        assert_eq!(ways.bind(cellular), None);
+        assert_eq!(ways.timeout(), CONNECT_TIMEOUT);
+        ways.connected();
+        assert!(ways.move_for_direct(false, RELAY_ONLY_SWITCH), "a new network gets its own move");
+        assert_eq!(ways.bind(None), None, "the VPN went off");
+        assert!(!ways.move_for_direct(false, RELAY_ONLY_SWITCH));
     }
 
     fn send() -> Request {
