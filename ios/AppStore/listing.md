@@ -149,7 +149,11 @@ paired to it, so the laptop and the phone show the same sessions. Output:
 4. `04-voice`: Dictate replies, transcribed on your iPhone / Диктуйте ответы — речь распознаётся на iPhone
 5. `05-new-agent`: Start a new agent in any Herdr workspace / Запускайте агентов в любом пространстве Herdr
 6. `06-back-at-the-laptop`: Every session resumes on your computer / Любая сессия продолжается на компьютере с того же места
-7. `07-workspaces`: All your agents at a glance, by workspace / Все агенты на одном экране, по пространствам
+7. `07-notification`: Know when an agent needs you / Узнайте, когда агент вас ждёт. The lock screen
+   of a real iPhone with Mau's notification and Live Activity: `SHOTS_SLIDE7=<png, "{lang}" for
+   each language> scripts/readme-shots/run` (or `ONLY=appstore` with compose.py alone) puts it in
+   the frame. Without it the slide is `07-workspaces`, the list by workspace (All your agents at a
+   glance, by workspace / Все агенты на одном экране, по пространствам).
 
 No prices in the store screenshots (2.3.7). The purchase's review screenshot is
 `build/appstore/iap-review.png`, the Relays screen from `MauStoreShots` (`ios/UITests/MauStoreShots.swift`).

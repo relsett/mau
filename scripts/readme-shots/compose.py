@@ -196,8 +196,41 @@ def laptop(ansi, x, y, fs, crop=None, cols=112, rows=34, z=1):
             '<div class="base"></div></div>') % (where, y, fs, fs, z, terminal_html(ansi, cols, rows, crop))
 
 
-def phone(img, x, y, w, z=2):
-    return '<div class="phone" style="left:%dpx;top:%dpx;--pw:%dpx;z-index:%d"><img src="file://%s"><div class="island"></div></div>' % (x, y, w, z, img)
+def phone(img, x, y, w, z=2, cover=None):
+    """cover=(y0, y1, color): rows of the screenshot (its pixels) painted over in its own color."""
+    extra = ""
+    if cover:
+        y0, y1, color = cover
+        pad = w * 0.028
+        scale = (w - 2 * pad) / Image.open(img).width
+        extra = ('<div style="position:absolute;left:%.1fpx;width:%.1fpx;top:%.1fpx;height:%.1fpx;background:rgb%s"></div>'
+                 % (pad, w - 2 * pad, pad + y0 * scale, (y1 - y0) * scale, str(color)))
+    return '<div class="phone" style="left:%dpx;top:%dpx;--pw:%dpx;z-index:%d"><img src="file://%s">%s<div class="island"></div></div>' % (x, y, w, z, img, extra)
+
+
+def fine_print(img):
+    """The pairing screen's small print under "Try the demo": it names the relay's price, and
+    the store's screenshots carry no prices (App Review 2.3.7). Its rows and the color around it."""
+    im = Image.open(img).convert("RGB")
+    W, H = im.size
+    bg = im.getpixel((20, int(H * 0.87)))
+    bands, band = [], None
+    for y in range(int(H * 0.6), int(H * 0.97)):
+        ink = any(sum(abs(a - b) for a, b in zip(im.getpixel((x, y)), bg)) > 60 for x in range(0, W, 4))
+        if ink and band is None:
+            band = [y, y]
+        elif ink:
+            band[1] = y
+        elif band and y - band[1] > 25:
+            bands.append(band)
+            band = None
+    if band:
+        bands.append(band)
+    # Scan QR code, Try the demo, the small print: the last one, a little wider.
+    if len(bands) < 3:
+        return None
+    y0, y1 = bands[-1]
+    return (y0 - 16, y1 + 16, bg)
 
 
 def render(name, width, height, body, out_dir):
@@ -325,47 +358,75 @@ CAPTIONS = {
            "Любая сессия продолжается\nна компьютере с того же места",
            "Все агенты на одном экране,\nпо пространствам"],
 }
-STEPS = {"en": ["1 Install", "2 Scan", "3 Done"], "ru": ["1 Установите", "2 Отсканируйте", "3 Готово"]}
+# Slide 7: the lock screen with a notification and the Live Activity (the run's 11-lock, or a
+# ready screenshot in SHOTS_SLIDE7, "{lang}" in it for each language).
+NOTIFY = {"en": "Know when an agent\nneeds you", "ru": "Узнайте, когда агент\nвас ждёт"}
+STEPS = {"en": ["1 Install", "2 Scan"], "ru": ["1 Установите", "2 Отсканируйте"]}
 
 
-def appstore(lang):
+def inset(ansi, x, y, fs, crop, head, cols=112, rows=34, z=3):
+    """A piece of the laptop's screen, big enough to read, as a window with a title."""
+    where = "left:50%;transform:translateX(-50%)" if x is None else "left:%dpx" % x
+    return ('<div class="inset" style="%s;top:%dpx;z-index:%d;--fs:%.1fpx"><div class="inset-head" style="font-size:%dpx">%s</div>%s</div>'
+            % (where, y, z, fs, round(fs * 1.2), html.escape(head), terminal_html(ansi, cols, rows, crop)))
+
+
+def slide7(lang):
+    """The lock screen for slide 7: SHOTS_SLIDE7 when it is there for `lang`, else the run's."""
+    for path in (os.environ.get("SHOTS_SLIDE7", "").replace("{lang}", lang), os.path.join(RAW, lang, "phone", "11-lock.png")):
+        if path and os.path.exists(path):
+            return path
+    return None
+
+
+def appstore(lang, lock=True):
+    """lock: slide 7 is the lock screen (every language has one), else the list by workspace."""
     r = os.path.join(RAW, lang)
     L = lambda n: os.path.join(r, n + ".ansi")
     P = lambda n: os.path.join(r, "phone", n + ".png")
     c = CAPTIONS[lang]
     out_dir = os.path.join(STORE, lang)
+    # Nothing left from a run before (a slide 7 of the other kind).
+    shutil.rmtree(out_dir, ignore_errors=True)
     W, H = 1320, 2868
     outs = []
 
     size = {"en": 84, "ru": 72}[lang]
 
     def top(text):
-        return cap(html.escape(text).replace("\n", "<br>"), 50, 160, size, 1220, align="center")
+        return cap(html.escape(text).replace("\n", "<br>"), 50, 150, size, 1220, align="center")
 
-    # 01 hero: Herdr big, the phone over its lower corner
-    body = top(c[0]) + laptop(L("l1-start"), 40, 430, 16.6) + phone(P("01-list"), 610, 1060, 680)
+    # 01 hero: Herdr on the laptop, the phone big over its corner
+    body = top(c[0]) + laptop(L("l1-start"), 40, 410, 11.6) + phone(P("01-list"), 400, 800, 880)
     outs.append(render("01-hero", W, H, body, out_dir))
-    # 02 setup: install, scan, done
+    # 02 setup: the install line and its code, then the phone that scans it
     s = STEPS[lang]
-    body = top(c[1]) + pill(s[0], 278, 420, 34) + laptop(L("l0-install"), 278, 480, 10.0, cols=120, rows=46)
-    body += pill(s[1], 50, 1150, 34) + phone(P("00-pair"), 50, 1210, 590)
-    body += pill(s[2], 680, 1150, 34) + phone(P("01-list"), 680, 1210, 590)
+    body = top(c[1]) + pill(s[0], 300, 400, 34) + laptop(L("l0-install"), None, 460, 9.6, crop=(0, 0, 112, 37), cols=120, rows=46)
+    body += pill(s[1], 270, 1010, 34) + phone(P("00-pair"), 255, 1070, 810, cover=fine_print(P("00-pair")))
     outs.append(render("02-setup", W, H, body, out_dir))
-    # 03 the question, answered on the phone; the laptop small, where the agent waits
-    body = top(c[2]) + laptop(L("l2-question"), None, 400, 7.4) + phone(P("02-question"), 210, 800, 900)
+    # 03 the question: the agent waits in Herdr, answered on the phone
+    q0 = last_rows_from(L("l2-question"), "Edit file", 18)
+    body = top(c[2]) + inset(L("l2-question"), None, 380, 21, (26, q0, 112, 34), "Herdr · website") + phone(P("02-question"), 215, 905, 890)
     outs.append(render("03-answer", W, H, body, out_dir))
     # 04 by voice
-    body = top(c[3]) + phone(P("04-voice-recording"), 185, 560, 950)
+    body = top(c[3]) + phone(P("04-voice-recording"), 120, 440, 1080)
     outs.append(render("04-voice", W, H, body, out_dir))
     # 05 a new agent in a Herdr workspace
-    body = top(c[4]) + phone(P("08-new-sheet"), 185, 560, 950)
+    body = top(c[4]) + phone(P("08-new-sheet"), 120, 440, 1080)
     outs.append(render("05-new-agent", W, H, body, out_dir))
-    # 06 back at the laptop: the new agent there and on the phone
-    body = top(c[5]) + laptop(L("l4-new"), None, 400, 7.4) + phone(P("09-new-chat"), 210, 800, 900)
+    # 06 back at the laptop: the agent the phone started, there in Herdr
+    n0 = max(last_rows_from(L("l4-new"), "> ", 5), 0)
+    n1 = min(last_rows_from(L("l4-new"), "esc to interrupt", 19) + 1, 34)
+    body = top(c[5]) + inset(L("l4-new"), None, 380, 21, (26, n0, 112, max(n1, n0 + 8)), "Herdr · mobile") + phone(P("09-new-chat"), 215, 905, 890)
     outs.append(render("06-back-at-the-laptop", W, H, body, out_dir))
-    # 07 the list by workspace
-    body = top(c[6]) + phone(P("10-list-after"), 185, 560, 950)
-    outs.append(render("07-workspaces", W, H, body, out_dir))
+    # 07 the agent needs you: the lock screen (SHOTS_SLIDE7, or the run's), else the list by workspace
+    real = slide7(lang)
+    if lock and real:
+        body = cap(html.escape(NOTIFY[lang]).replace("\n", "<br>"), 50, 150, size, 1220, align="center") + phone(real, 120, 440, 1080)
+        outs.append(render("07-notification", W, H, body, out_dir))
+    else:
+        body = top(c[6]) + phone(P("10-list-after"), 120, 440, 1080)
+        outs.append(render("07-workspaces", W, H, body, out_dir))
     # A contact sheet to look at them all at once.
     ims = [Image.open(o).convert("RGB").resize((330, 717), Image.LANCZOS) for o in outs]
     sheet = Image.new("RGB", (330 * len(ims) + 20 * (len(ims) + 1), 717 + 40), (200, 202, 208))
@@ -379,7 +440,12 @@ if __name__ == "__main__":
     if "readme" in what:
         readme()
     if "appstore" in what:
-        for lang in ("en", "ru"):
-            if os.path.exists(os.path.join(RAW, lang, "phone", "10-list-after.png")):
-                appstore(lang)
+        langs = [l for l in ("en", "ru") if os.path.exists(os.path.join(RAW, l, "phone", "10-list-after.png"))]
+        # The same slide 7 in every language: the lock screen only when each has one.
+        lock = all(slide7(l) for l in langs)
+        if not lock:
+            print("slide 7: no lock screen for %s, the list by workspace in every language"
+                  % ", ".join(l for l in langs if not slide7(l)), file=sys.stderr)
+        for lang in langs:
+            appstore(lang, lock)
     shutil.rmtree(WORK, ignore_errors=True)
