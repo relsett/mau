@@ -283,8 +283,11 @@ class SessionsListTest {
             compose.onNode(swiped, useUnmergedTree = true).performClick()
             compose.gone("swipe-close")
             compose.onAllNodes(hasTestTag("session"), useUnmergedTree = true).assertCountEquals(0)
-            compose.onNode(swiped, useUnmergedTree = true).performTouchInput { swipeLeft() }
+            // One card open at a time: another swiped puts the first back.
+            compose.onNode(row("Release notes"), useUnmergedTree = true).performTouchInput { swipeLeft() }
             compose.waitFor("swipe-close")
+            compose.onNode(swiped, useUnmergedTree = true).performTouchInput { swipeLeft() }
+            compose.waitUntil(5_000) { compose.onAllNodes(hasTestTag("swipe-close"), useUnmergedTree = true).fetchSemanticsNodes().size == 1 }
             compose.tag("swipe-close").performClick()
             compose.waitFor("confirm-close", "Close session")
             compose.tag("confirm-close").performClick()

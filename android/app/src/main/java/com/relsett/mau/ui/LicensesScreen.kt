@@ -92,17 +92,19 @@ object Notices {
     /**
      * Joins the lines a paragraph was wrapped into, so it wraps to the phone's width instead of
      * breaking mid-sentence. A line runs on into the next only when it was cut at the file's
-     * width (a long line with spaces); short lines, lists, links, copyright lines and rules stay
-     * as they are.
+     * width (a long line with spaces); short lines, lists, links, copyright lines, rules and
+     * the crates' tables stay as they are, a table's columns kept apart by " · " (the phone's
+     * font does not line them up).
      */
     fun reflow(text: String): String {
         val out = StringBuilder()
         var last = ""
         for (raw in text.split('\n')) {
-            val line = raw.trimEnd()
-            val words = line.trimStart()
-            val joins = last.length >= WRAPPED && ' ' in last.trim() && !last.trimStart().startsWith("Copyright") &&
-                words.isNotEmpty() && !isRule(words) && !isRule(last.trim()) && !startsItem(words)
+            val line = unbox(raw.trimEnd())
+            val words = line.trimStart().let { if (isRow(line)) it.replace(columns, " · ") else it }
+            val prev = last.trim()
+            val joins = last.length >= WRAPPED && ' ' in prev && !prev.startsWith("Copyright") && !isRow(last) && !isCrate(prev) &&
+                words.isNotEmpty() && !isRule(words) && !isRule(prev) && !startsItem(words) && !isRow(line) && !isCrate(words)
             if (joins) out.append(' ').append(words) else {
                 if (out.isNotEmpty()) out.append('\n')
                 out.append(words)
@@ -112,10 +114,31 @@ object Notices {
         return out.toString()
     }
 
+    /** A line of a boxed passage (the MPL's "*  text  *"): its words, as the lines around it; its edge, a blank line. */
+    private val boxed = Regex("""^\*(?: (.*?))? *\*$""")
+    private fun unbox(line: String): String = when {
+        line.length >= 20 && line.all { it == '*' } -> ""
+        else -> boxed.matchEntire(line)?.let { ("  " + it.groupValues[1]).trimEnd() } ?: line
+    }
+
     /** A line this long was cut at the file's width (they are wrapped at 76 to 95). */
     private const val WRAPPED = 56
 
     private fun isRule(line: String) = line.length >= 20 && (line[0] == '=' || line[0] == '-') && line.all { it == line[0] }
+
+    /**
+     * A table's row: words in columns, three spaces or more between two of them (prose has two at
+     * most, after a full stop), or two runs of two in an indented line (a long crate name's row).
+     * Its columns are any run of two or more.
+     */
+    private val gap = Regex("""(?<=\S) {3,}(?=\S)""")
+    private val columns = Regex("""(?<=\S) {2,}(?=\S)""")
+    private fun isRow(line: String) =
+        gap.containsMatchIn(line) || (line.startsWith("  ") && columns.findAll(line).count() >= 2)
+
+    /** A crate named with its version: "block2 0.6.2: MIT (…)". */
+    private val crate = Regex("""^[\w.-]+ v?\d+\.\d+""")
+    private fun isCrate(line: String) = crate.containsMatchIn(line)
 
     /** "- x", "• x", "1. x", "(a) x". */
     private val item = Regex("""^([-*•]|\(?[0-9a-zA-Z]{1,3}[.)])\s""")
