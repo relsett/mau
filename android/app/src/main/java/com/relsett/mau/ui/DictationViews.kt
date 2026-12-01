@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -57,10 +58,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.relsett.mau.AppModel
 import com.relsett.mau.Dictation
-import com.relsett.mau.LocalWhisper
 import com.relsett.mau.R
 import com.relsett.mau.Voice
-import com.relsett.mau.VoiceEngine
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -165,13 +164,14 @@ fun DictationRow(model: AppModel, session: String, openVoiceSettings: () -> Unit
             Dictation.Phase.Recording -> RecordingBar(dictation, Modifier.weight(1f))
             Dictation.Phase.Transcribing -> Capsule(Modifier.weight(1f).testTag("transcribing")) {
                 CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                val engine by voice.settings.engine.collectAsState()
-                val whisper by voice.whisper.state.collectAsState()
-                // The model loads first (a second or two): said so.
-                val loading = engine == VoiceEngine.LOCAL && whisper != LocalWhisper.State.Ready && voice.whisper.loading
+                val state by dictation.state.collectAsState()
+                // The computer's first take waits for its speech model (a download, once): said so.
+                val ready = state.preparing[session]
                 Text(
-                    stringResource(if (loading) R.string.voice_loading_model else R.string.voice_transcribing),
-                    color = p.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    if (ready == null) stringResource(R.string.voice_transcribing) else stringResource(R.string.voice_getting_ready, (ready * 100).toInt()),
+                    Modifier.testTag(if (ready == null) "transcribing-text" else "getting-ready"),
+                    style = if (ready == null) LocalTextStyle.current else MaterialTheme.typography.bodySmall,
+                    color = p.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
             }
             is Dictation.Phase.Failed -> Capsule(Modifier.weight(1f).testTag("dictation-failed")) {
