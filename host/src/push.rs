@@ -1007,6 +1007,7 @@ mod tests {
                 space: None,
                 space_order: 0,
                 instance: None,
+                holder_group: None,
             },
             backend: crate::sessions::Backend::Tmux,
             pane: id.into(),

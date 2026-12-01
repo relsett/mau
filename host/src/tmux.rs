@@ -21,6 +21,9 @@ pub struct Pane {
     pub activity: i64,
     /// The active pane of the active window of a session a terminal shows.
     pub visible: bool,
+    /// The tmux session's name, and its place among the sessions (1 = the first made).
+    pub session: String,
+    pub session_order: u32,
 }
 
 impl Tmux {
@@ -48,21 +51,9 @@ impl Tmux {
 
     /// All panes, or none when no tmux server runs.
     pub async fn panes(&self) -> Vec<Pane> {
-        const F: &str = "#{pane_id}\t#{pane_pid}\t#{pane_current_path}\t#{window_activity}\t#{pane_active}#{window_active}#{session_attached}\t#{pane_title}";
+        const F: &str = "#{pane_id}\t#{pane_pid}\t#{pane_current_path}\t#{window_activity}\t#{pane_active}#{window_active}#{session_attached}\t#{session_name}\t#{session_id}\t#{pane_title}";
         let Ok(out) = self.run(&["list-panes", "-a", "-F", F]).await else { return vec![] };
-        out.lines()
-            .filter_map(|l| {
-                let f: Vec<&str> = l.splitn(6, '\t').collect();
-                Some(Pane {
-                    id: f.first()?.to_string(),
-                    pid: f.get(1)?.parse().ok()?,
-                    cwd: f.get(2)?.to_string(),
-                    activity: f.get(3)?.parse().unwrap_or(0),
-                    visible: f.get(4).is_some_and(|v| v.starts_with("11") && v.len() > 2 && &v[2..] != "0"),
-                    title: f.get(5).unwrap_or(&"").to_string(),
-                })
-            })
-            .collect()
+        parse_panes(&out)
     }
 
     /// The last `history` lines of scrollback plus the screen, with colours, wrapped lines
@@ -124,5 +115,40 @@ impl Tmux {
 
     pub async fn kill_server(&self) {
         let _ = self.run(&["kill-server"]).await;
+    }
+}
+
+/// `list-panes` lines in `Tmux::panes`'s format.
+fn parse_panes(out: &str) -> Vec<Pane> {
+    out.lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.splitn(8, '\t').collect();
+            Some(Pane {
+                id: f.first()?.to_string(),
+                pid: f.get(1)?.parse().ok()?,
+                cwd: f.get(2)?.to_string(),
+                activity: f.get(3)?.parse().unwrap_or(0),
+                visible: f.get(4).is_some_and(|v| v.starts_with("11") && v.len() > 2 && &v[2..] != "0"),
+                session: f.get(5)?.to_string(),
+                // "$3": tmux numbers its sessions as it makes them.
+                session_order: f.get(6)?.trim_start_matches('$').parse::<u32>().map_or(0, |n| n + 1),
+                title: f.get(7).unwrap_or(&"").to_string(),
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn panes_carry_their_tmux_session() {
+        let out = "%1\t100\t/a\t1700000000\t111\tmain\t$0\tclaude\twith a tab\n%7\t200\t/b\t0\t100\twork\t$4\t\n";
+        let panes = parse_panes(out);
+        assert_eq!(panes.len(), 2);
+        assert_eq!((panes[0].session.as_str(), panes[0].session_order, panes[0].title.as_str()), ("main", 1, "claude\twith a tab"));
+        assert!(panes[0].visible && !panes[1].visible);
+        assert_eq!((panes[1].session.as_str(), panes[1].session_order, panes[1].title.as_str()), ("work", 5, ""));
     }
 }

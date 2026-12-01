@@ -18,6 +18,8 @@ struct SettingsView: View {
     let closeThen: (@escaping () -> Void) -> Void
     @State private var share: ShareFile?
     @State private var showGuide = false
+    /// Holders whose sessions the list leaves out (`Holders`).
+    @AppStorage("hiddenHolders") private var hiddenRaw = ""
 
     var body: some View {
         NavigationStack {
@@ -43,6 +45,17 @@ struct SettingsView: View {
                         Label("Relays", systemImage: "antenna.radiowaves.left.and.right")
                     }
                     .accessibilityIdentifier("menu-relays")
+                }
+                // Only when the sessions are in more than one: hiding the only one hides all.
+                let holders = Holders.present(model.sessions)
+                if holders.count > 1 {
+                    Section("Sessions") {
+                        ForEach(holders, id: \.self) { h in
+                            Toggle(Holders.name(h), isOn: shows(h))
+                                .disabled(isLastShown(h, of: holders))
+                                .accessibilityIdentifier("holder-\(h)")
+                        }
+                    }
                 }
                 Section {
                     NavigationLink {
@@ -105,6 +118,20 @@ struct SettingsView: View {
     }
 
     private func close() { closeThen {} }
+
+    private func shows(_ holder: String) -> Binding<Bool> {
+        Binding(get: { !Holders.hidden(hiddenRaw).contains(holder) }, set: { on in
+            var hidden = Holders.hidden(hiddenRaw)
+            if on { hidden.remove(holder) } else { hidden.insert(holder) }
+            hiddenRaw = Holders.raw(hidden)
+        })
+    }
+
+    /// The one holder still shown can't be hidden: the list would be empty.
+    private func isLastShown(_ holder: String, of holders: [String]) -> Bool {
+        let hidden = Holders.hidden(hiddenRaw)
+        return !hidden.contains(holder) && holders.filter { !hidden.contains($0) }.count == 1
+    }
 
     /// A row that does something: its words like the rows that open a page, the icon tinted.
     private func row(_ title: LocalizedStringKey, _ icon: String) -> some View {
