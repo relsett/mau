@@ -175,7 +175,16 @@ fun NewSessionScreen(model: AppModel, preset: NewSessionPreset, close: () -> Uni
             }
         }
     }
-    LaunchedEffect(reload) { if (reload > 0) loadFolders() }
+    // Retry: the folders again, and what came back empty with them (the same failed link).
+    LaunchedEffect(reload) {
+        if (reload == 0) return@LaunchedEffect
+        coroutineScope {
+            launch { loadFolders() }
+            if (models.isEmpty()) launch { models = model.agentModels() }
+            if (spaces.isEmpty()) launch { spaces = model.spaces() }
+            if (past.isEmpty()) launch { past = model.recent() }
+        }
+    }
 
     fun resume(p: PastSession) {
         if (resuming != null || starting) return
@@ -277,6 +286,7 @@ fun NewSessionScreen(model: AppModel, preset: NewSessionPreset, close: () -> Uni
                         },
                         shape = SegmentedButtonDefaults.itemShape(i, agents.size),
                         modifier = Modifier.testTag("agent-$id"),
+                        colors = raisedSegment(),
                         icon = {},
                     ) { Text(name, maxLines = 1) }
                 }

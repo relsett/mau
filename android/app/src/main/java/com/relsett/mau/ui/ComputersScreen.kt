@@ -1,7 +1,6 @@
 package com.relsett.mau.ui
 
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -72,7 +71,7 @@ fun ComputerScreen(model: AppModel, host: String?, back: () -> Unit) {
             onDismissRequest = { renaming = false },
             title = { Text(stringResource(R.string.computer_name)) },
             text = {
-                OutlinedTextField(name, { name = it }, Modifier.testTag("host-name-field"), label = { Text(stringResource(R.string.name)) }, singleLine = true)
+                NameField(name, { name = it }, Modifier.testTag("host-name-field"), stringResource(R.string.name))
             },
             confirmButton = {
                 TextButton({
