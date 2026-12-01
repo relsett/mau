@@ -335,6 +335,9 @@ final class WatchLink: NSObject {
     private func expired(_ key: UUID) {
         guard let held = background.removeValue(forKey: key) else { return }
         send(WatchMessage(op: .failed, id: held.id, text: String(localized: "Open Mau on iPhone and try again.")))
+        // The watch was told it failed: a text that comes later (a computer that was getting its
+        // speech model ready) is not sent behind its back.
+        cancelled[held.id] = Date()
         UIApplication.shared.endBackgroundTask(held.task)
     }
 
@@ -351,7 +354,7 @@ final class WatchLink: NSObject {
         await withBackgroundTime("watch reply", id: id) {
             AppModel.current?.connection.mau?.wake()
             do {
-                let text = try await Self.transcribe(audio)
+                let text = try await Self.transcribe(audio, for: session)
                 guard !text.isEmpty else { return send(WatchMessage(op: .failed, id: id, text: String(localized: "Nothing heard."))) }
                 guard let model = AppModel.current else { throw VoiceError.message(String(localized: "Connect a computer first.")) }
                 // Dropped on the watch while it was being transcribed: not sent.
@@ -366,9 +369,10 @@ final class WatchLink: NSObject {
         }
     }
 
-    /// The watch's AAC as text. In the background the phone may not run Whisper (memory, the
-    /// Neural Engine): OpenRouter then, when there is a key.
-    private static func transcribe(_ audio: Data) async throws -> String {
+    /// The watch's AAC as text, for `session`. In the background the phone may not run Whisper
+    /// (memory, the Neural Engine): OpenRouter then, when there is a key. The computer reads it
+    /// as well in the background.
+    private static func transcribe(_ audio: Data, for session: String) async throws -> String {
         #if DEBUG
         // Simulators: what the watch "said" (MAU_DEMO_HEARD), with no speech engine.
         if let heard = ProcessInfo.processInfo.environment["MAU_DEMO_HEARD"] { return heard }
@@ -382,19 +386,22 @@ final class WatchLink: NSObject {
         let settings = VoiceSettings.shared
         let background = UIApplication.shared.applicationState != .active
         let key = settings.apiKey.trimmingCharacters(in: .whitespaces)
-        let cloud = settings.engine == .openRouter || (background && !key.isEmpty) || !LocalWhisper.shared.isDownloaded
-        let engine: VoiceEngine = cloud ? .openRouter : .local
+        let engine = Self.engine(settings.engine, background: background, key: !key.isEmpty, downloaded: LocalWhisper.shared.isDownloaded)
         do {
             // Loading the 630 MB model in the background would get the app stopped by iOS (its
             // memory, the Neural Engine) before it is done: say so at once instead.
-            if !cloud, background, LocalWhisper.shared.state != .ready {
+            if engine == .local, background, LocalWhisper.shared.state != .ready {
                 throw VoiceError.message(String(localized: "Open Mau on iPhone to transcribe."))
             }
             let text: String
-            if cloud {
+            switch engine {
+            case .computer:
+                guard let model = AppModel.current else { throw MauError.Unpaired }
+                text = try await model.transcribe(wav, for: session) { _ in }
+            case .openRouter:
                 guard !key.isEmpty else { throw VoiceError.message(String(localized: "Add an OpenRouter key on iPhone.")) }
                 text = try await OpenRouter.transcribe(fileURL: wav, key: key, model: settings.model)
-            } else {
+            case .local:
                 text = try await LocalWhisper.shared.transcribe(fileURL: wav)
             }
             Dictation.report(engine: engine, take: wav, from: .watch, text: text)
@@ -405,8 +412,16 @@ final class WatchLink: NSObject {
         }
     }
 
-    /// 16 kHz mono 16-bit WAV, what both engines take.
-    private static func toWav(_ from: URL, _ to: URL) throws {
+    /// The engine a watch's take goes to: the computer whenever it is chosen (the phone only
+    /// passes the take on, also in the background); otherwise Whisper on the phone, or OpenRouter
+    /// when it is chosen, when the phone has no model, or in the background with a key.
+    static func engine(_ chosen: VoiceEngine, background: Bool, key: Bool, downloaded: Bool) -> VoiceEngine {
+        if chosen == .computer { return .computer }
+        return chosen == .openRouter || (background && key) || !downloaded ? .openRouter : .local
+    }
+
+    /// 16 kHz mono 16-bit WAV, what every engine takes.
+    static func toWav(_ from: URL, _ to: URL) throws {
         let input = try AVAudioFile(forReading: from)
         let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)!
         let settings: [String: Any] = [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16_000, AVNumberOfChannelsKey: 1,

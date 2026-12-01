@@ -171,6 +171,7 @@ final class TelemetryActiveDayTests: XCTestCase {
         let failed = Telemetry.Event.dictationFailed(engine: .openRouter, seconds: nil, from: .watch, reason: .error(.network))
         XCTAssertEqual(failed.name, "dictation_failed")
         XCTAssertEqual(failed.props, ["engine": .string("openRouter"), "from": .string("watch"), "reason": .string("network")])
+        XCTAssertEqual(Telemetry.Event.dictationCompleted(engine: .computer, seconds: .under5, from: .app).props["engine"], .string("computer"))
         let sent = Telemetry.Event.messageSent(input: .voice, from: .watch, images: .many, agent: .other)
         XCTAssertEqual(sent.props, ["input": .string("voice"), "from": .string("watch"), "images": .string("2+"), "agent": .string("other")])
         XCTAssertEqual(Telemetry.Event.questionAnswered(.choice, from: .notification).props, ["kind": .string("choice"), "from": .string("notification")])

@@ -689,7 +689,7 @@ final class MauPhoneTour: XCTestCase {
         element("menu-voice").tap()
         let picker = element("voice-engine")
         XCTAssertTrue(wait(picker, 5), "no engine picker")
-        let local = picker.buttons.element(boundBy: 0), cloud = picker.buttons.element(boundBy: 1)
+        let local = picker.buttons.element(boundBy: 0), cloud = picker.buttons.element(boundBy: 2)
         if local.isSelected {
             cloud.tap()
             let cancel = element("voice-cloud-cancel")
@@ -1217,6 +1217,72 @@ final class MauPhoneTour: XCTestCase {
         sleep(2); shot("n1-sent")
         _ = waitMatch("^(teal|cyan|turquoise|aqua|blue|blue-green)\\.?$", 120, "n1-colour")
         back()
+    }
+
+    /// Dictation on the computer: a take goes to the sandbox session's own computer, which reads
+    /// it with its Whisper (getting its speech model ready first, the first time), and the text
+    /// goes to Claude. Needs a Debug build (CONFIG=Debug): the take is the phone's voice saying
+    /// the message (MAU_FAKE_DICTATION), not the room. The voice engine is left as it was.
+    func testN8_dictateOnComputer() {
+        app.terminate()
+        app.launchEnvironment["MAU_FAKE_DICTATION"] = "Reply with exactly: heard on the computer|0"
+        app.launch()
+        _ = rows.firstMatch.waitForExistence(timeout: 30)
+        /// Picks the engine at `index` in Voice; says which one was picked before.
+        func engine(_ index: Int) -> Int? {
+            let menu = element("menu")
+            guard wait(menu, 15) else { note("no menu"); return nil }
+            menu.tap()
+            let voice = element("menu-voice")
+            guard wait(voice, 5) else { note("no Voice in Settings"); closeSheet(); return nil }
+            voice.tap()
+            let picker = element("voice-engine")
+            guard wait(picker, 5) else { note("no engine picker"); closeSheet(); return nil }
+            let was = (0..<3).first { picker.buttons.element(boundBy: $0).isSelected }
+            picker.buttons.element(boundBy: index).tap()
+            sleep(1); shot("n8-voice-\(index)")
+            XCTAssertTrue(picker.buttons.element(boundBy: index).isSelected, "engine \(index) not chosen")
+            // Done closes Settings too.
+            element("voice-done").tap()
+            sleep(1)
+            return was
+        }
+        // Not on the computer, the fake text would come back without it: nothing to test then.
+        guard let was = engine(1) else { return XCTFail("the engine could not be set") }
+        // Put back from the list, before the sandbox is tidied away (its search hides the menu).
+        var restored = false
+        func restore() {
+            guard !restored else { return }
+            restored = true
+            if was != 1, engine(was) == nil { XCTFail("the voice engine was not put back") }
+        }
+        defer { restore() }
+        guard startSandbox(agent: "Claude", title: "sandbox", first: "Reply with exactly: ready to listen") else { return }
+        _ = waitFor("ready to listen", 150, "n8-first")
+        clearComposer(); dismissKeyboard()
+        let mic = element("mic")
+        guard wait(mic, 5) else { note("no mic button"); back(); return }
+        mic.tap()
+        guard wait(element("recording"), 5) else { note("not recording"); shot("n8-not-recording"); back(); return }
+        sleep(2)
+        element("dictation-done").tap()
+        if wait(element("computer-preparing"), 3) { shot("n8-computer-preparing") }
+        let reading = element("transcribe-cancel")
+        if reading.exists { shot("n8-transcribing") }
+        // The first take may wait for the computer to download its 874 MB model.
+        for _ in 0..<600 where reading.exists { sleep(1) }
+        if button("Retry", "Повторить") != nil {
+            note("the computer did not read the take"); shot("n8-failed")
+            XCTFail("dictation on the computer failed")
+        } else {
+            // Kept in the field when dictations wait for edits: sent here.
+            if element("send").exists { element("send").tap() }
+            shot("n8-heard")
+            XCTAssertTrue(waitMatch("^heard on the computer\\.?$", 120, "n8-reply"), "the computer's text did not reach Claude")
+        }
+        back()
+        restore()
+        tidy(name: ProcessInfo.processInfo.environment["SANDBOX_SUB"] ?? "mau-sandbox")
     }
 
     /// "Continue": a past conversation comes back with what was said in it.
