@@ -215,33 +215,46 @@ class SessionList(
         stores.gone(gone.toSet())
     }
 
-    /** Sessions of one Herdr space, or of one folder outside Herdr, under its name. */
-    data class Group(val key: String, val name: String, val space: String?, val order: UInt, val sessions: List<SessionInfo>)
+    /**
+     * Sessions of one of a holder's own groups (a Herdr space, a tmux session) or, from an older
+     * host, of one folder, under its name. `byFolder`: a folder's group, whose cards need not
+     * name the folder.
+     */
+    data class Group(val key: String, val name: String, val space: String?, val order: UInt, val byFolder: Boolean, val sessions: List<SessionInfo>)
 
     companion object {
         /** How long a session that stopped working still counts as working. */
         const val SETTLE_MS = 5_000L
 
         /**
-         * Sessions by their Herdr space, in Herdr's sidebar order (the primary's spaces first);
-         * tmux sessions by folder after them, in the order of their latest news.
+         * A holder's sessions by its own groups (`holderGroup`: Herdr's spaces, tmux's sessions)
+         * in its own order, the primary's first; from an older host, by Herdr space, else by
+         * folder, in the order of their latest news.
          */
         fun groups(list: List<SessionInfo>): List<Group> {
             val out = LinkedHashMap<String, Group>()
-            // The list comes newest first, so first seen is the order outside Herdr.
+            // The list comes newest first, so first seen is the order where the holder has none.
             for (s in list) {
-                // Spaces and folders are each computer's own: "w1" on two of them are two groups.
+                // Groups are each computer's own: "w1" or ~ on two of them are two groups.
                 val host = HostID.host(s.id)?.let { "$it/" } ?: ""
                 val cwd = if (s.cwd.length > 1 && s.cwd.endsWith("/")) s.cwd.dropLast(1) else s.cwd
-                val key = host + (s.space?.let { "space:$it" } ?: "folder:$cwd")
+                // A Herdr space by its id: two spaces may share a name, and folded ones stay folded.
+                val own = s.space?.let { "space:$it" } ?: s.holderGroup?.let { "${s.backend}:$it" }
+                val key = host + (own ?: "folder:$cwd")
                 val g = out[key]
                 out[key] = g?.copy(sessions = g.sessions + s)
-                    ?: Group(key, s.group.ifEmpty { Format.folder(s.cwd) }, s.space, if (s.space == null) 0u else s.spaceOrder, listOf(s))
+                    ?: Group(
+                        key, s.holderGroup ?: s.group.ifEmpty { Format.folder(s.cwd) }, s.space,
+                        if (own == null) 0u else s.spaceOrder, byFolder = own == null, listOf(s),
+                    )
             }
             val all = out.values.toList()
+            // The primary's groups in the holder's order, then each other computer's; then the
+            // folders. A holder's group without a place in its sidebar (a Herdr that gives no
+            // number) stays with its holder's, not among the folders.
             val onPrimary = { g: Group -> if (HostID.host(g.sessions[0].id) == null) 0 else 1 }
-            val spaces = all.filter { it.space != null }.sortedWith(compareBy(onPrimary, Group::order))
-            return spaces + all.filter { it.space == null }
+            val ordered = all.filterNot { it.byFolder }.sortedWith(compareBy(onPrimary, Group::order))
+            return ordered + all.filter { it.byFolder }
         }
 
         /** Every word of `query` is in the title, the folder path or the agent's name (case and accents aside). */
@@ -273,14 +286,14 @@ class SessionList(
         fun recentOrder(list: List<SessionInfo>, status: (SessionInfo) -> Status): List<SessionInfo> =
             list.sortedWith(compareBy<SessionInfo> { if (status(it) == Status.BLOCKED) 0 else 1 }.thenByDescending { it.sortMs })
 
-        /** The Workspaces tab, top to bottom. */
+        /** A holder's tab, top to bottom. */
         data class Sections(
             /** A question for you. */
             val waiting: List<SessionInfo>,
             /** Quiet, with a reply you have not read. */
             val unread: List<SessionInfo>,
             val working: List<SessionInfo>,
-            /** The rest, in their spaces and folders. */
+            /** The rest, in the holder's groups. */
             val groups: List<Group>,
             /** Untouched for days: folded at the bottom (none while searching). */
             val inactive: List<SessionInfo>,
@@ -288,8 +301,8 @@ class SessionList(
 
         /**
          * On top until you have dealt with them: a question, a reply you have not read, a turn
-         * still running. Read and quiet, a session goes back to its space; untouched for days, into
-         * "Inactive" at the bottom. A search looks everywhere.
+         * still running. Read and quiet, a session goes back to its group; untouched for days, into
+         * "Inactive" at the bottom. A search looks in every group of the tab, Inactive too.
          */
         fun sections(shown: List<SessionInfo>, searching: Boolean, status: (SessionInfo) -> Status, unread: (SessionInfo) -> Boolean, now: Long): Sections {
             val quiet = shown.filter { status(it) != Status.BLOCKED && status(it) != Status.WORKING }
