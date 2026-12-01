@@ -20,7 +20,8 @@ class DefaultNetworkTest {
         assertTrue("one after none", net.now("wifi", null))
         assertFalse("its capabilities, right after", net.now("wifi", wifi))
         assertTrue(net.now("cellular", null))
-        assertTrue(net.lost("wifi"))
+        assertFalse("not the one the app is on", net.lost("wifi"))
+        assertTrue(net.lost("cellular"))
     }
 
     @Test fun behindAVPNTheNetworkUnderItIsAChange() {
@@ -37,7 +38,6 @@ class DefaultNetworkTest {
         assertTrue(net.lost("wifi"))
         assertTrue(net.now("wifi", null))
         assertFalse(net.now("wifi", wifi))
-        assertTrue("another one going may be news", net.lost("cellular"))
-        assertFalse(net.now("wifi", wifi))
+        assertFalse(net.lost("cellular"))
     }
 }
