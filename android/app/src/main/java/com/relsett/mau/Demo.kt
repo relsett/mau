@@ -70,8 +70,23 @@ class DemoBackend(private val list: SessionList, private val ru: Boolean) : Back
         return info
     }
 
-    override suspend fun rename(session: String, title: String) {}
-    override suspend fun close(session: String) = list.remove(session)
+    /** The new name shows at once; an empty one gives back the agent's own. */
+    override suspend fun rename(session: String, title: String) {
+        val (host, id) = HostID.split(session)
+        val own = (if (host == null) Demo.make(ru).first else Demo.server(ru)).firstOrNull { it.id == id }?.title ?: return
+        val h = hosts().firstOrNull { it.host == host }
+        if (h != null) h.didList(h.sessions.map { if (it.id == id) it.copy(title = title.ifEmpty { own }) else it })
+        list.set(list.sessions.value.map { if (it.id == session) it.copy(title = title.ifEmpty { own }) else it })
+    }
+    override suspend fun close(session: String) {
+        val (host, id) = HostID.split(session)
+        // The second computer lists it no more either.
+        hosts().firstOrNull { it.host == host }?.let { h -> h.didList(h.sessions.filterNot { it.id == id }) }
+        list.remove(session)
+    }
+
+    /** The demo's other computers (MAU_DEMO_HOSTS). */
+    var hosts: () -> List<ExtraHost> = { emptyList() }
     override suspend fun folders() = Demo.folders
 
     override suspend fun agentModels(host: String?) = listOf(
@@ -101,7 +116,10 @@ class DemoBackend(private val list: SessionList, private val ru: Boolean) : Back
         /** Sets the stage: the sessions and the limits. */
         fun stage(model: AppModel, ru: Boolean, empty: Boolean = false, lost: Boolean = false) {
             model.connection.pretendOnline()
-            model.list.set(if (empty) emptyList() else Demo.make(ru).first)
+            val sessions = if (empty) emptyList() else Demo.make(ru).first
+            // Oh My Pi is done with a reply not yet read: the list knew the session from before.
+            model.list.set(sessions.map { if (it.id == Demo.UNREAD) it.copy(lastReplyMs = it.lastReplyMs - 60_000) else it })
+            model.list.set(sessions)
             model.list.fresh = true
             val resets = System.currentTimeMillis() + 2 * 3_600_000
             model.list.usage.value = listOf(
@@ -110,6 +128,12 @@ class DemoBackend(private val list: SessionList, private val ru: Boolean) : Back
             )
             // MAU_DEMO_LOST: the computer stops answering.
             if (lost) model.connection.pretendLost()
+        }
+
+        /** MAU_DEMO_HOSTS: a second computer with sessions of its own. */
+        fun stageHost(model: AppModel, ru: Boolean) {
+            model.addDemoHost("MacBook", Demo.t(ru, "Server", "Сервер"), Demo.server(ru))
+            (model.backend as? DemoBackend)?.hosts = { model.extras.value }
         }
     }
 }
@@ -160,6 +184,19 @@ object Demo {
             <h2>Fixed</h2><ul><li>The login test no longer fails on slow CI runners.</li><li>Reconnecting after a long sleep takes a second.</li></ul></body></html>
         """.trimIndent(),
     )
+
+    /** The second computer's sessions (MAU_DEMO_HOSTS), in tmux folders. */
+    fun server(ru: Boolean, now: Long = System.currentTimeMillis()): List<SessionInfo> {
+        fun info(id: String, title: String, cwd: String, status: Status, ago: Long) = SessionInfo(
+            id = id, backend = "tmux", agent = "codex", title = title, cwd = cwd, status = status,
+            activityMs = now - ago, hasChat = true, lastMessageMs = now - ago, lastReplyMs = now - ago,
+            seenMs = now, group = "", space = null, spaceOrder = 0u,
+        )
+        return listOf(
+            info("tmux:%1", t(ru, "Nightly backup check", "Проверка ночного бэкапа"), "/home/me/ops", Status.WORKING, 20_000),
+            info("tmux:%2", t(ru, "Rotate the TLS certificates", "Обновить TLS-сертификаты"), "/home/me/ops", Status.IDLE, 2_400_000),
+        )
+    }
 
     /** The sessions, and the chats of those that have one to show. */
     fun make(ru: Boolean, now: Long = System.currentTimeMillis()): Pair<List<SessionInfo>, Map<String, Seed>> {

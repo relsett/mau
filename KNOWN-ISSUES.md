@@ -76,6 +76,16 @@ saying the latest release cannot be downloaded. Release only after the repositor
 
 ## Tests and tooling
 
+### Android `PairingTest.aComputerThatDoesNotAnswer` sometimes never pairs on the emulator
+The test copies a code (`Ui.copy`), then taps Paste code. Android 13+ shows its clipboard
+preview in the bottom left right after a copy, and on a 1080-wide screen its buttons lie over
+Paste code: when the tap comes while the preview is up, the preview takes it and the scanner
+stays (screenshot at the failure: the scanner under the preview). Seen on the API 36
+emulator (emulator-5560) with `android-list`'s build, from 1 in 6 runs to 3 in 4; main's build
+passed 8 in a row the same hour, though neither the scanner nor pairing differ between them. `device_config` cannot turn the preview off
+there. A fix is to wait for the preview to go, or paste without the system clipboard.
+- Code: `android/app/src/androidTest/java/com/relsett/mau/PairingTest.kt`, `Ui.kt` (`copy`).
+
 ### The tour leaves sandbox sessions open in Herdr
 `tidy()` does not find the sandbox row in the list ("sandbox row not in the list") and
 `testZ_cleanup` passes anyway: one full tour left 12 panes under `~/mau-sandbox/run11`.

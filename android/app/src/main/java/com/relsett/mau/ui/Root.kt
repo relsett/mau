@@ -1,6 +1,11 @@
 package com.relsett.mau.ui
 
+import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.testTag
+import com.relsett.mau.Format
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
@@ -27,8 +32,13 @@ object Routes {
     const val ADD = "add"
     const val PAIR = "pair"
     const val SCAN = "scan"
+    /** A session's screen, its id encoded: `session/<id>`. */
+    const val SESSION = "session/{id}"
+    /** New session (its screen comes with the new-session pull request). */
+    const val NEW = "new"
 
     fun computer(host: String?) = "computer/${host ?: PRIMARY}"
+    fun session(id: String) = "session/" + Uri.encode(id)
 }
 
 /**
@@ -70,7 +80,17 @@ private fun Workspace(model: AppModel) {
     val nav = rememberNavController()
     NavHost(nav, startDestination = Routes.SESSIONS) {
         composable(Routes.SESSIONS) {
-            SessionsScreen(model, openSettings = { nav.navigate(Routes.SETTINGS) })
+            SessionsScreen(
+                model,
+                openSettings = { nav.navigate(Routes.SETTINGS) },
+                onOpen = { id -> nav.navigate(Routes.session(id)) },
+                // TODO(android-new-session): nav.navigate(Routes.NEW) with the host, folder and space.
+                onNewSession = { _, _, _ -> },
+            )
+        }
+        composable(Routes.SESSION) { entry ->
+            val id = entry.arguments?.getString("id") ?: return@composable
+            SessionPlaceholder(model, id, back = { nav.popUntil(Routes.SESSION) })
         }
         composable(Routes.SETTINGS) {
             SettingsScreen(model, back = { nav.popUntil(Routes.SETTINGS) }, openComputers = { nav.navigate(Routes.COMPUTERS) })
@@ -122,4 +142,28 @@ private fun Scanner(model: AppModel, nav: NavHostController) {
 private fun NavHostController.popUntil(route: String): Boolean {
     if (currentBackStackEntry?.destination?.route != route) return false
     return popBackStack()
+}
+
+/**
+ * While a session's screen shows, its replies count as read: as it opens, as news comes, and as it
+ * closes (syncWatches in ios/App/AppModel.swift). For the session screen to call.
+ */
+@Composable
+fun SeenWhileOpen(model: AppModel, id: String) {
+    DisposableEffect(id) {
+        model.list.visible = id
+        model.markSeen(id)
+        onDispose {
+            if (model.list.visible == id) model.list.visible = null
+            model.markSeen(id)
+        }
+    }
+}
+
+// TODO(android-session): the session screen (chat, composer, answers) takes this route's place.
+@Composable
+private fun SessionPlaceholder(model: AppModel, id: String, back: () -> Unit) {
+    SeenWhileOpen(model, id)
+    val title = model.list.info(id)?.title?.let(Format::title) ?: ""
+    Column(Modifier.fillMaxSize().testTag("session")) { TopBar(title, back) }
 }
