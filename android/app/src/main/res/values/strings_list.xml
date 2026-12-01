@@ -30,10 +30,6 @@
     <string name="list_rename_failed">Couldn\'t rename the session</string>
     <string name="list_close_failed">Couldn\'t close the session</string>
     <string name="list_ok">OK</string>
-    <string name="list_unreachable">Can\'t reach the computer.</string>
-    <string name="list_unpaired">Connect a computer first.</string>
-    <string name="list_timed_out">The computer didn\'t answer.</string>
-    <string name="list_outdated">Update Mau on your computer: run the install command again.</string>
     <!-- The account limits line: "Codex has used 88% of the weekly limit · resets Mon 21:02" -->
     <string name="list_limit_used">%1$s has used %2$s of %3$s</string>
     <string name="list_limit_weekly">the weekly limit</string>

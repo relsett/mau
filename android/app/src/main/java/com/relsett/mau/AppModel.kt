@@ -7,7 +7,16 @@ import android.os.Handler
 import android.os.Looper
 import com.relsett.mau.core.ConnState
 import com.relsett.mau.core.Mau
+import com.relsett.mau.core.AgentModel
+import com.relsett.mau.core.Dir
+import com.relsett.mau.core.MauException
+import com.relsett.mau.core.PastSession
+import com.relsett.mau.core.Relay
 import com.relsett.mau.core.SessionInfo
+import com.relsett.mau.core.Space
+import com.relsett.mau.core.Status
+import com.relsett.mau.core.debugLog
+import com.relsett.mau.core.setDebugLogging
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -19,6 +28,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
@@ -47,6 +57,12 @@ class AppModel(
     private val testMode: Boolean = platform == null,
     /** How long a newly paired computer has to let the phone in before the old pairing comes back. */
     private val admissionMs: Long = ADMISSION_MS,
+    /** The relays the links look for their computers on (Settings → Relays). */
+    val relays: RelayList = RelayList(null),
+    /** What the app remembers that is no secret. */
+    val prefs: Prefs = Prefs(null),
+    /** The phone's own network behind a VPN, for every link. */
+    private val physicalIP: () -> String? = { null },
 ) {
     private val _extras = MutableStateFlow<List<ExtraHost>>(emptyList())
     /** The computers paired besides the primary one (`connection`'s). */
@@ -97,13 +113,19 @@ class AppModel(
             // While another computer is not yet in, the kept ticket is the old one's.
             if (switching == null) keep(t)
         }
+        // A relay added or removed: every link looks for its computer there too.
+        relays.onChange = { r ->
+            connection.setRelays(r)
+            _extras.value.forEach { it.connection.setRelays(r) }
+        }
     }
 
     // The demo (from the pairing screen: Mau without a computer)
 
     fun startDemo() {
         if (_demo.value != null) return
-        val m = demoModel(ru = ru)
+        // The demo from the pairing screen remembers New Session's choices as the app does.
+        val m = demoModel(ru = ru, prefs = prefs)
         m.leaveDemo = { endDemo() }
         _demo.value = m
     }
@@ -257,7 +279,7 @@ class AppModel(
         val host = Tickets.host(ticket) ?: ""
         // A test's other computers too have identities of their own, apart from the owner's.
         val account = if (testMode) "phone-key.test.$host" else ExtraHost.account(host)
-        return ExtraHost(ticket, name, Connection(platform?.secrets, scope, account), storage(host))
+        return ExtraHost(ticket, name, Connection(platform?.secrets, scope, account, LinkSetup(relays, physicalIP)), storage(host))
     }
 
     /** Links a computer besides the primary: its list joins the merged one, the backend sends its sessions' requests to it. */
@@ -483,6 +505,135 @@ class AppModel(
         publish()
     }
 
+    // Relays (Settings → Relays)
+
+    /** Every computer paired, for the relay screen: the primary first. None in the demo: its computer is not there to move. */
+    val hostRefs: List<HostRef>
+        get() {
+            if (isDemo) return emptyList()
+            val primary = connection.ticket.value?.let { HostRef("", _primaryName.value, relays.relayOf(it)?.url) }
+            return listOfNotNull(primary) + _extras.value.map { HostRef(it.host, it.name.value, relays.relayOf(it.ticket)?.url) }
+        }
+
+    /** Moves computer `id` ("": the primary) to `relay` (null: ours); this phone follows it there. */
+    suspend fun moveHost(id: String, relay: Relay?) {
+        val link = if (id.isEmpty()) connection else _extras.value.firstOrNull { it.host == id }?.connection
+        val mau = link?.mau ?: throw MauException.Unreachable()
+        offMain { mau.moveHost(relay) }
+    }
+
+    /**
+     * The core's requests are awaited off the main thread: under a Compose UI test the
+     * continuation would otherwise run on the core's callback thread, which then cannot detach.
+     */
+    private suspend fun <T> offMain(block: suspend () -> T): T = withContext(Dispatchers.IO) { block() }
+
+    /** What the computer answered, or nothing when it could not; a cancelled request stays cancelled. */
+    private suspend fun <T> orNone(block: suspend () -> List<T>): List<T> = try {
+        block()
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        emptyList()
+    }
+
+    // The guide (GuideScreen)
+
+    private val _showingGuide = MutableStateFlow(false)
+    /** The guide in place of the pairing screen: on the first launch only. */
+    val showingGuide: StateFlow<Boolean> = _showingGuide
+    /** The guide's last page asked to scan: the pairing screen opens the scanner at once. */
+    var scanOnPairing = false
+
+    /** Whether this launch opens on the guide: once, and never on a phone that had a computer before the guide came, which counts as having seen it. */
+    fun guideAtLaunch(paired: Boolean): Boolean {
+        if (prefs.guideSeen) return false
+        if (paired) {
+            prefs.guideSeen = true
+            return false
+        }
+        return true
+    }
+
+    /** The guide is done with, however it closed: it does not come back by itself. */
+    fun closeGuide(scan: Boolean = false) {
+        prefs.guideSeen = true
+        // Only the pairing screen takes it: kept over the sessions, it would open the scanner the next time a computer is added.
+        scanOnPairing = scan && connection.ticket.value == null && _extras.value.isEmpty()
+        _showingGuide.value = false
+    }
+
+    // New session (NewSessionScreen)
+
+    /** The computer New Session works on: null for the primary, or another's 16 hex digits. */
+    var newSessionHost: String?
+        get() = (backend as? LiveBackend)?.newSessionHost
+        set(value) {
+            (backend as? LiveBackend)?.newSessionHost = value
+        }
+
+    suspend fun folders(): List<String> = offMain { backend.folders() }
+    /** The models New Session's computer offers. */
+    suspend fun agentModels(): List<AgentModel> = orNone { val host = newSessionHost; offMain { backend.agentModels(host) } }
+    /** Herdr's spaces, for opening a new session in one; empty without Herdr. */
+    suspend fun spaces(): List<Space> = orNone { offMain { backend.spaces() } }
+    /** The folders in `path` on the computer ("" = home). */
+    suspend fun dir(path: String): Dir = offMain { backend.dir(path) }
+    /** Conversations that can be picked up again. */
+    suspend fun recent(): List<PastSession> = orNone { offMain { backend.recent() } }
+
+    /**
+     * Starts an agent; returns its session's id. `space`: the Herdr space to open it in (null:
+     * where `cwd` already runs). `host`: the computer (null: the primary). It shows in the list
+     * at once, until the computer lists it.
+     */
+    suspend fun newSession(agent: String, cwd: String, prompt: String?, resume: String? = null, space: String? = null, model: String? = null, host: String? = null): String {
+        val id = offMain { backend.newSession(agent, cwd, prompt, resume, space, model, host) }
+        if (list.info(id) == null) {
+            val now = System.currentTimeMillis()
+            val onHost = host(id)
+            val neighbour = sessions.value.firstOrNull { it.space != null && it.space == space && HostID.host(it.id) == onHost?.host }
+            val folder = onHost?.let { "${it.name.value} · ${Format.folder(cwd)}" } ?: Format.folder(cwd)
+            list.set(
+                listOf(
+                    SessionInfo(
+                        id = id, backend = "", agent = agent, title = Format.folder(cwd), cwd = cwd, status = Status.WORKING,
+                        activityMs = now, hasChat = false, lastMessageMs = now, lastReplyMs = 0, seenMs = 0,
+                        group = neighbour?.group ?: folder, space = space, spaceOrder = neighbour?.spaceOrder ?: 0u,
+                    ),
+                ) + sessions.value,
+            )
+        }
+        return id
+    }
+
+    /** A screen to open over the sessions at launch (MAU_OPEN_ROUTE, debug builds); taken once. */
+    var openAtLaunch: String? = null
+
+    // Files the agents made (FileScreen, SessionFilesScreen)
+
+    /** A session's chat as it is on screen, for its files; the session screen fills it in. The demo's are its seeds. */
+    var chatOf: (String) -> List<com.relsett.mau.core.ChatItem> = { id -> (backend as? DemoBackend)?.seeds?.get(id)?.items ?: emptyList() }
+
+    // The log (Settings → Help)
+
+    private val _verboseLog = MutableStateFlow(prefs.verboseLog)
+    /** Verbose connection logging into the core's log. */
+    val verboseLog: StateFlow<Boolean> = _verboseLog
+
+    fun setVerboseLog(on: Boolean) {
+        prefs.verboseLog = on
+        _verboseLog.value = on
+        setDebugLogging(on)
+    }
+
+    /** The core's log as a file to share. */
+    suspend fun logFile(dir: File): File = withContext(Dispatchers.IO) {
+        File(dir, "log").also { it.mkdirs() }.let { d ->
+            File(d, "mau-log.txt").also { it.writeText(debugLog()) }
+        }
+    }
+
     // Kept across launches
 
     private fun storage(mac: String): MacStorage? = platform?.let { MacStorage(mac, it.storageRoot) }
@@ -536,6 +687,8 @@ class AppModel(
 
     fun wake() {
         if (hostsUnread) loadHosts()
+        // The Keystore may have failed at launch.
+        relays.ready()
         _extras.value.forEach { it.connection.wake() }
         connection.wake()
     }
@@ -567,10 +720,13 @@ class AppModel(
         const val DEMO_HOST_TICKET = "mau1:5e7e5e7e5e7e5e7e" + "000000000000000000000000000000000000000000000000"
 
         /** The demo: nothing in it reaches the network, nothing is kept. */
-        fun demoModel(ru: Boolean, empty: Boolean = false, lost: Boolean = false, hosts: Boolean = false): AppModel {
+        fun demoModel(
+            ru: Boolean, empty: Boolean = false, lost: Boolean = false, hosts: Boolean = false,
+            prefs: Prefs = Prefs(null), slowRecent: Boolean = false,
+        ): AppModel {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
             val list = SessionList()
-            val m = AppModel(Connection(null, scope), list, DemoBackend(list, ru), null, scope)
+            val m = AppModel(Connection(null, scope), list, DemoBackend(list, ru, slowRecent), null, scope, prefs = prefs)
             m.ru = ru
             DemoBackend.stage(m, ru, empty, lost)
             if (hosts) DemoBackend.stageHost(m, ru)
@@ -580,7 +736,14 @@ class AppModel(
         /** The app as launched: the demo (tests), or the computers paired. */
         fun launch(context: Context, launch: Launch): AppModel {
             val ru = context.resources.configuration.locales[0].language == "ru"
-            if (launch.demo) return demoModel(ru, launch.demoEmpty, launch.demoLost, launch.demoHosts)
+            val kept = Prefs(context.getSharedPreferences("mau", Context.MODE_PRIVATE))
+            setDebugLogging(kept.verboseLog)
+            // A test's launch (in the owner's app, on the owner's phone) remembers nothing of its own.
+            val prefs = if (launch.isTest) Prefs(null) else kept
+            Trace.start(context, launch.trace)
+            if (launch.demo) {
+                return demoModel(ru, launch.demoEmpty, launch.demoLost, launch.demoHosts, prefs, launch.demoSlowRecent).also { it.openAtLaunch = launch.openRoute }
+            }
             val noBackup = context.noBackupFilesDir
             val platform = Platform(
                 SecretStore.keystore(noBackup),
@@ -593,8 +756,13 @@ class AppModel(
             // Tests pair with hosts of their own under an identity of their own: on the owner's
             // phone they run in the owner's app, and forgetting a test host must leave the
             // identity the owner's computer knows.
-            val connection = Connection(platform.secrets, scope, if (launch.testMode) "phone-key.test" else "phone-key")
-            val m = AppModel(connection, SessionList(), LiveBackend(connection), platform, scope, launch.testMode, launch.admissionMs ?: ADMISSION_MS)
+            val relays = RelayList(platform.secrets)
+            val ip = PhysicalIP(context.getSystemService(ConnectivityManager::class.java))
+            val connection = Connection(platform.secrets, scope, if (launch.testMode) "phone-key.test" else "phone-key", LinkSetup(relays, ip::behindVPN))
+            val m = AppModel(
+                connection, SessionList(), LiveBackend(connection), platform, scope, launch.testMode, launch.admissionMs ?: ADMISSION_MS,
+                relays, prefs, ip::behindVPN,
+            )
             m.ru = ru
             if (launch.testMode) {
                 launch.ticket?.let { t ->
@@ -606,6 +774,9 @@ class AppModel(
             } else {
                 m.loadHosts()
             }
+            // A test's launch shows it only when asked (MAU_SHOW_GUIDE=1).
+            m.openAtLaunch = launch.openRoute
+            m._showingGuide.value = launch.showGuide ?: (!launch.testMode && m.guideAtLaunch(paired = m.ticket.value != null || m.extras.value.isNotEmpty() || m.hostsUnread))
             m.watchNetwork(context)
             return m
         }
