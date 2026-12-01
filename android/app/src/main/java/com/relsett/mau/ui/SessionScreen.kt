@@ -92,14 +92,14 @@ fun SessionScreen(
             openFile = openFile,
             modifier = Modifier.weight(1f),
         )
-        BottomBar(model, store, status, openSubagent, openFile)
+        BottomBar(model, store, status, agent, openSubagent, openFile)
     }
     if (settings) SessionSettings(model, title, store, agent) { settings = false }
 }
 
 /** What changed, the plan, what runs, (the question and the composer come with android-composer). */
 @Composable
-private fun BottomBar(model: AppModel, store: SessionStore, status: Status, openSubagent: (String) -> Unit, openFile: (String) -> Unit) {
+private fun BottomBar(model: AppModel, store: SessionStore, status: Status, agent: String, openSubagent: (String) -> Unit, openFile: (String) -> Unit) {
     // While the agent works, its plan is part of the working line: one card, not two. A session that ended mid-turn keeps the card.
     val planInWorkingLine = status == Status.WORKING && !store.gone
     val plan = store.meta?.plan
@@ -111,7 +111,12 @@ private fun BottomBar(model: AppModel, store: SessionStore, status: Status, open
         Card(status != Status.WORKING && store.changes.isNotEmpty()) { ChangesCard(model, store, store.changes, openFile) }
         Card(!planInWorkingLine && Plan.shows(plan)) { plan?.let { PlanCard(it) } }
         Card(showsStatus) { StatusCard(model, store, status, if (Plan.shows(plan)) plan else null, openSubagent) }
-        // TODO(android-composer): the question card, the agent's form, and the composer.
+        val form = store.form
+        Card(status == Status.BLOCKED && form != null && form.questions.isNotEmpty()) { form?.let { FormCard(model, store, it) } }
+        // A long question scrolls past half the screen.
+        val cap = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp / 2).dp
+        Card(status == Status.BLOCKED && (form == null || form.questions.isEmpty()) && store.choices.isNotEmpty()) { QuestionCard(model, store, cap) }
+        Composer(model, store, agent, enabled = !store.gone)
     }
 }
 

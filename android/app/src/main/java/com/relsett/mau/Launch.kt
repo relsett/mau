@@ -45,6 +45,8 @@ data class Launch(
     val demoFlags: Set<String> = emptySet(),
     /** MAU_DEMO_OPEN=<id>[/<id>…]: the session screens open at once ("demo:1/demo:1#toolu_demo"). */
     val open: List<String> = emptyList(),
+    /** MAU_TEST_PHOTO=1: the composer has a picture attached (the photo picker is another app's). */
+    val testPhoto: Boolean = false,
 ) {
     /** A test's launch: a model of its own, never the one kept. */
     val isTest: Boolean get() = this != Launch()
@@ -78,6 +80,7 @@ data class Launch(
                 whisperModel = intent.getStringExtra("MAU_WHISPER_MODEL"),
                 demoFlags = DEMO_FLAGS.filter { on("MAU_DEMO_$it") }.toSet(),
                 open = intent.getStringExtra("MAU_DEMO_OPEN")?.split('/')?.filter { it.isNotEmpty() } ?: emptyList(),
+                testPhoto = on("MAU_TEST_PHOTO"),
             )
         }
     }

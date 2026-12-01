@@ -163,6 +163,9 @@ fun UserBubble(text: com.relsett.mau.UserText) {
     val p = LocalPalette.current
     var all by rememberSaveable { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().padding(start = 44.dp), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (text.photos.isNotEmpty()) Thumbs(text.photos)
+        // Photos the transcript names that are not on this phone: how many.
+        if (text.missing > 0) Text("${stringResource(R.string.photo)} · ${text.missing}", style = ChatFont.note, color = p.secondary)
         if (text.text.isNotEmpty()) {
             val clipped = if (all) null else remember(text.text) { LongText.clip(text.text, USER_LIMIT) }
             MessageMenu(text.text) {

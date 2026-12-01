@@ -37,7 +37,10 @@ class SessionList(
     var extraStorages: () -> List<MacStorage> = { emptyList() }
 
     /** One store per session (SessionStore.kt): they start over with the computer's data. */
-    val stores = SessionStores().also { it.extraStorages = { extraStorages() } }
+    val stores = SessionStores().also {
+        it.extraStorages = { extraStorages() }
+        it.instanceOf = { id -> info(id)?.instance }
+    }
 
     /** Switches to another computer's data (null: none): the list and what you have read start over. */
     fun use(storage: MacStorage?) {
@@ -84,6 +87,8 @@ class SessionList(
         for (s in list) if (s.status == Status.WORKING || s.status == Status.BLOCKED) busyAt[s.id] = now
         _sessions.value = list.sortedByDescending { it.sortMs }
         _loaded.value = true
+        // A session listed under an id is the one its unsent messages belong to (`SessionStore.belongs`).
+        for (info in list) info.instance?.let { stores.peek(info.id)?.belongs(it) }
         // Sessions seen for the first time start read; the open one stays read.
         val seen = _lastSeen.value.toMutableMap()
         var changed = false

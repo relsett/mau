@@ -128,6 +128,22 @@
     <string name="offline">Offline</string>
     <string name="cant_reach">Can\'t reach the computer</string>
     <string name="sent">Sent</string>
+    <!-- The composer and answering (ui/Composer.kt, ui/QuestionCard.kt) -->
+    <string name="message">Message</string>
+    <string name="send">Send</string>
+    <string name="attach">Attach</string>
+    <string name="file">File</string>
+    <string name="remove">Remove</string>
+    <string name="not_attached">Not attached</string>
+    <string name="too_large">%1$s is over %2$d MB.</string>
+    <string name="queued">Queued</string>
+    <string name="send_now">Send now</string>
+    <string name="retry">Retry</string>
+    <string name="edit">Edit</string>
+    <string name="delete">Delete</string>
+    <string name="your_answer">Your answer</string>
+    <string name="answer">Answer</string>
+    <string name="next">Next</string>
     <string name="ok">OK</string>
     <!-- Everywhere -->
     <string name="cancel">Cancel</string>
