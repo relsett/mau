@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 
 /// End-to-end tests against a real Mac host. The host must have a tmux session whose pane
@@ -965,10 +966,15 @@ final class MauUITests: XCTestCase {
         XCTAssertTrue(tabButton.waitForExistence(timeout: long))
         tabButton.tap()
         let rows = app.descendants(matching: .any).matching(identifier: "session-row")
-        XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: long))
-        let fakeID = rows.firstMatch.value as? String ?? ""
+        func card(_ id: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'session-row' AND value == %@", id)).firstMatch
+        }
+        let fake = row(titled: "Fake session")
+        XCTAssertTrue(fake.waitForExistence(timeout: long))
+        let fakeID = fake.value as? String ?? ""
         XCTAssertFalse(fakeID.isEmpty, "rows carry no id")
-        // A second session (B), started here.
+        // A second session (B), started here: the card that was not there before.
+        let before = Set(rows.allElementsBoundByIndex.compactMap { $0.value as? String })
         app.buttons["new-session"].tap()
         XCTAssertTrue(element("folder-row").waitForExistence(timeout: long), "no folders")
         let tag = token("second")
@@ -978,43 +984,69 @@ final class MauUITests: XCTestCase {
         app.buttons["start"].tap()
         XCTAssertTrue(text(containing: "ECHO: \(tag)").waitForExistence(timeout: long), "B did not answer")
         app.navigationBars.buttons.element(boundBy: 0).tap()
-        func row(_ id: String) -> XCUIElement {
-            app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'session-row' AND value == %@", id)).firstMatch
+        var bID = ""
+        let deadline = Date().addingTimeInterval(long)
+        while bID.isEmpty && Date() < deadline {
+            bID = rows.allElementsBoundByIndex.compactMap { $0.value as? String }.first { !before.contains($0) } ?? ""
+            if bID.isEmpty { sleep(1) }
         }
-        XCTAssertTrue(rows.element(boundBy: 1).waitForExistence(timeout: long), "B is not in the list")
-        let bID = (0..<rows.count).compactMap { rows.element(boundBy: $0).value as? String }.first { $0 != fakeID } ?? ""
+        XCTAssertFalse(bID.isEmpty, "B is not in the list")
         // A works for a while; meanwhile B gets the newest message, so A is below B …
-        row(fakeID).tap()
+        card(fakeID).tap()
         send("work 20")
         XCTAssertTrue(element("working").waitForExistence(timeout: long))
         app.navigationBars.buttons.element(boundBy: 0).tap()
-        row(bID).tap()
+        card(bID).tap()
         let ping = token("ping")
         send(ping)
         XCTAssertTrue(text(containing: "ECHO: \(ping)").waitForExistence(timeout: long))
         app.navigationBars.buttons.element(boundBy: 0).tap()
-        XCTAssertTrue(row(fakeID).waitForExistence(timeout: 10))
+        XCTAssertTrue(card(fakeID).waitForExistence(timeout: 10))
         // … until it finishes and its reply puts it on top.
         let finished = NSPredicate(format: "label CONTAINS 'Finished' OR label CONTAINS 'Закончено'")
-        expectation(for: finished, evaluatedWith: row(fakeID))
+        expectation(for: finished, evaluatedWith: card(fakeID))
         waitForExpectations(timeout: long)
         sleep(2)
-        XCTAssertEqual(rows.firstMatch.value as? String, fakeID, "A did not move to the top")
-        XCTAssertTrue(moves(row(fakeID)), "the dozing cat stands still after moving up")
-        row(fakeID).tap()
+        let onTop = rows.firstMatch.value as? String == fakeID
+        let moved = moves(card(fakeID))
+        // A read again, B closed, before the verdict: the next tests find the fake session alone.
+        card(fakeID).tap()
         XCTAssertTrue(composer.waitForExistence(timeout: 10))
         app.navigationBars.buttons.element(boundBy: 0).tap()
+        let b = card(bID)
+        XCTAssertTrue(b.waitForExistence(timeout: 10))
+        b.swipeLeft()
+        let close = app.buttons["Close"].exists ? app.buttons["Close"] : app.buttons["Закрыть"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        close.tap()
+        let confirm = app.buttons["Close session"].exists ? app.buttons["Close session"] : app.buttons["Закрыть сессию"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5), "no confirmation")
+        confirm.tap()
+        XCTAssertTrue(b.waitForNonExistence(timeout: long), "B still listed")
+        XCTAssertTrue(onTop, "A did not move to the top")
+        XCTAssertTrue(moved, "the dozing cat stands still after moving up")
     }
 
-    /// The element's picture changes within `seconds` (a cat that moves).
+    /// The cat's corner of a card changes within `seconds`: the trailing 72 points, where the
+    /// cat sits, apart from the age and the words.
     private func moves(_ e: XCUIElement, seconds: Double = 5) -> Bool {
-        let first = e.screenshot().pngRepresentation
+        func corner() -> Data? { Self.trailing(e.screenshot().image, 72) }
+        let first = corner()
         let deadline = Date().addingTimeInterval(seconds)
         while Date() < deadline {
             usleep(250_000)
-            if e.screenshot().pngRepresentation != first { return true }
+            if corner() != first { return true }
         }
         return false
+    }
+
+    /// The trailing `points` of a picture, bottom part (the cat under the age), as PNG.
+    static func trailing(_ image: UIImage, _ points: CGFloat) -> Data? {
+        guard let cg = image.cgImage else { return nil }
+        let scale = CGFloat(cg.width) / image.size.width
+        let w = Int(points * scale), h = cg.height / 2
+        return cg.cropping(to: CGRect(x: cg.width - w, y: cg.height - h, width: w, height: h))
+            .map { UIImage(cgImage: $0).pngData() } ?? nil
     }
     // MARK: Several computers (SECOND=1 scripts/test-ios)
 
