@@ -139,6 +139,7 @@
     <string name="queued">Queued</string>
     <string name="send_now">Send now</string>
     <string name="retry">Retry</string>
+    <string name="not_in_chat">It didn\'t reach the chat.</string>
     <string name="edit">Edit</string>
     <string name="delete">Delete</string>
     <string name="your_answer">Your answer</string>
