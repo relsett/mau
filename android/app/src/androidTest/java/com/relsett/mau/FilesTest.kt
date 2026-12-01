@@ -42,6 +42,9 @@ class FilesTest {
         // The latest first: the page, then the notes.
         compose.onAllNodesWithTag("session-file", useUnmergedTree = true)[1].performClick()
         compose.waitForText("Mau 2.4")
+        // Markdown as the chat shows it: the heading without its marks.
+        compose.waitFor("file-markdown")
+        compose.onAllNodes(androidx.compose.ui.test.hasText("# Mau 2.4", substring = true), useUnmergedTree = true).assertCountEquals(0)
         compose.waitFor("file-share")
         Shots.take("files-markdown")
         compose.tag("back").performClick()

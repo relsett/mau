@@ -55,11 +55,7 @@ fun VoiceSettingsScreen(back: () -> Unit) {
                     },
                     shape = SegmentedButtonDefaults.itemShape(i, choices.size),
                     modifier = Modifier.testTag("voice-engine-${e.raw}"),
-                    // As iOS's segmented control: the chosen one raised, no tick.
-                    colors = SegmentedButtonDefaults.colors(
-                        activeContainerColor = p.surface, activeContentColor = p.text, activeBorderColor = p.sunken,
-                        inactiveContainerColor = p.sunken, inactiveContentColor = p.text, inactiveBorderColor = p.sunken,
-                    ),
+                    colors = raisedSegment(),
                     icon = {},
                 ) { Text(stringResource(words)) }
             }
