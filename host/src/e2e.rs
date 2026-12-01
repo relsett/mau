@@ -8,7 +8,7 @@ use std::{
 };
 
 use mau_core::{
-    ConnState, Listener, Mau, SessionListener,
+    CancelToken, ConnState, Listener, Mau, SessionListener,
     proto::{ChatItem, Choice, Meta, Role, SessionInfo, StepState, Status, ToolState},
 };
 
@@ -653,13 +653,28 @@ async fn transcribe_over_link() {
     until("online", 30, || *app.online.lock().unwrap()).await;
 
     // Given up on while the host checks the model and reads it: nothing breaks.
-    let gave_up = tokio::time::timeout(Duration::from_millis(300), mau.transcribe(clip.clone(), vec!["en-US".into()], Arc::new(Waiting::default()))).await;
+    let gave_up = tokio::time::timeout(Duration::from_millis(300), mau.transcribe(clip.clone(), vec!["en-US".into()], Arc::new(Waiting::default()), CancelToken::new())).await;
     assert!(gave_up.is_err(), "it was quicker than that: {gave_up:?}");
+    // Cancelled as the iPhone does it (its calls are never dropped), once the host reads it:
+    // the call ends at once and drops its stream; the host stops the take at its next news.
+    let (cancel, waiting) = (CancelToken::new(), Arc::new(Waiting::default()));
+    let cancelled = tokio::spawn({
+        let (mau, clip, cancel, waiting) = (mau.clone(), clip.clone(), cancel.clone(), waiting.clone());
+        async move { mau.transcribe(clip, vec!["en-US".into()], waiting, cancel).await }
+    });
+    until("the host reads it", 30, || waiting.0.lock().unwrap().iter().any(|w| w == "transcribing")).await;
+    let started = Instant::now();
+    cancel.cancel();
+    match tokio::time::timeout(Duration::from_secs(1), cancelled).await.expect("the call did not end").unwrap() {
+        Err(mau_core::MauError::Failed { message }) if message == "cancelled" => eprintln!("cancelled in {:?}", started.elapsed()),
+        Ok(_) => eprintln!("read before the cancel: use a longer clip to see it cancelled"),
+        r => panic!("{r:?}"),
+    }
 
     for _ in 0..2 {
         let waiting = Arc::new(Waiting::default());
         let started = Instant::now();
-        let heard = mau.transcribe(clip.clone(), vec!["ru-RU".into(), "en-US".into()], waiting.clone()).await.unwrap();
+        let heard = mau.transcribe(clip.clone(), vec!["ru-RU".into(), "en-US".into()], waiting.clone(), CancelToken::new()).await.unwrap();
         eprintln!("{:.1}s, {:?}: {}", started.elapsed().as_secs_f64(), heard.language, heard.text);
         eprintln!("  heard meanwhile: {:?}", waiting.0.lock().unwrap());
         assert!(!heard.text.is_empty());
@@ -668,7 +683,7 @@ async fn transcribe_over_link() {
     // Not a WAV: the host says so.
     let junk = dir.join("junk.wav");
     std::fs::write(&junk, b"not audio").unwrap();
-    let e = mau.transcribe(junk.to_string_lossy().into(), vec![], Arc::new(Waiting::default())).await.unwrap_err();
+    let e = mau.transcribe(junk.to_string_lossy().into(), vec![], Arc::new(Waiting::default()), CancelToken::new()).await.unwrap_err();
     assert!(matches!(&e, mau_core::MauError::Rejected { message } if message.contains("not a WAV")), "{e:?}");
     mau.stop();
     host.shutdown().await.unwrap();

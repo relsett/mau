@@ -1232,7 +1232,14 @@ final class AppModel {
         Task { @MainActor in for await ready in said { preparing(ready) } }
         defer { saying.finish() }
         let news = TakeNews { saying.yield($0) }
-        return try await backend.transcribe(take.path, for: session, languages: Locale.preferredLanguages, listener: news).text
+        // Swift's calls into the core are not cancelled with their Task: the token stops the
+        // take on the computer, which then reads the next one.
+        let cancel = CancelToken()
+        return try await withTaskCancellationHandler {
+            try await backend.transcribe(take.path, for: session, languages: Locale.preferredLanguages, listener: news, cancel: cancel).text
+        } onCancel: {
+            cancel.cancel()
+        }
     }
 
     func keepDictation(id: String, at: Int64, text: String, engine: String, path: String) async throws {
