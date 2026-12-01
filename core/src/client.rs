@@ -258,6 +258,31 @@ impl Watcher {
     }
 }
 
+/// Lets the app give up on a call that takes long (`Mau::transcribe`): `cancel` ends it at
+/// once and drops its stream, so the computer stops too. Swift's async calls never cancel the
+/// core's future when their Task is cancelled; this does it for them. Cancelled before the call
+/// starts, the call ends at once.
+#[derive(uniffi::Object)]
+pub struct CancelToken {
+    cancelled: watch::Sender<bool>,
+}
+
+#[uniffi::export]
+impl CancelToken {
+    #[uniffi::constructor]
+    pub fn new() -> Arc<Self> {
+        Arc::new(CancelToken { cancelled: watch::channel(false).0 })
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.send_replace(true);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        *self.cancelled.borrow()
+    }
+}
+
 impl Drop for Watcher {
     fn drop(&mut self) {
         self.task.abort();
@@ -460,14 +485,15 @@ impl Mau {
     /// preferred ones, most preferred first, as BCP 47 tags ("ru-RU") or Whisper codes ("ru");
     /// the take is read in the likeliest of them. `listener` hears what the computer does
     /// meanwhile; it may take minutes the first time (the model downloads), so there is no
-    /// overall limit, only one on the computer going silent. Cancelling the call stops it on
-    /// the computer too. Errors: `Outdated` (its Mau is too old to transcribe), `TimedOut`
-    /// (it went silent), `Rejected` (it could not: the message says why), `Unreachable`,
-    /// `Failed` (the file: unreadable or too long).
-    pub async fn transcribe(&self, path: String, languages: Vec<String>, listener: Arc<dyn TranscribeListener>) -> Result<Heard> {
+    /// overall limit, only one on the computer going silent. `cancel` (or cancelling the call,
+    /// where the language can) stops it on the computer too. Errors: `Outdated` (its Mau is
+    /// too old to transcribe), `TimedOut` (it went silent), `Rejected` (it could not: the
+    /// message says why), `Unreachable`, `Failed` (the file: unreadable or too long; or
+    /// cancelled).
+    pub async fn transcribe(&self, path: String, languages: Vec<String>, listener: Arc<dyn TranscribeListener>, cancel: Arc<CancelToken>) -> Result<Heard> {
         let inner = self.inner.clone();
         let languages = whisper_languages(&languages);
-        let task = RT.spawn(async move {
+        cancellable(&cancel, async move {
             let live = inner.live_within(CONNECT_TIMEOUT).await?;
             match transcribe_on(&live.conn, &path, languages, listener.as_ref()).await {
                 // The stream ended without an answer: a host from before drops a request it
@@ -478,16 +504,8 @@ impl Mau {
                 }
                 r => r,
             }
-        });
-        // Dropped (the app cancelled): the stream goes with the task, and the computer stops.
-        struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
-        impl<T> Drop for AbortOnDrop<T> {
-            fn drop(&mut self) {
-                self.0.abort();
-            }
-        }
-        let mut task = AbortOnDrop(task);
-        (&mut task.0).await.map_err(|e| MauError::Failed { message: e.to_string() })?
+        })
+        .await
     }
 
     pub async fn key(&self, id: String, key: String) -> Result<()> {
@@ -687,6 +705,29 @@ fn unix_nanos() -> u128 {
 /// Runs `fut` on our runtime (UniFFI's executor has no tokio reactor of its own).
 async fn spawn<T: Send + 'static>(fut: impl Future<Output = Result<T>> + Send + 'static) -> Result<T> {
     RT.spawn(fut).await.map_err(|e| MauError::Failed { message: e.to_string() })?
+}
+
+/// Runs `fut` on the core's runtime until it ends, `cancel` is cancelled or the call is
+/// dropped; then `fut` is dropped with whatever streams it holds, and the computer sees the
+/// phone give up.
+async fn cancellable<T: Send + 'static>(cancel: &CancelToken, fut: impl Future<Output = Result<T>> + Send + 'static) -> Result<T> {
+    struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
+    impl<T> Drop for AbortOnDrop<T> {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+    let mut cancelled = cancel.cancelled.subscribe();
+    if *cancelled.borrow_and_update() {
+        return Err(MauError::Failed { message: "cancelled".into() });
+    }
+    let mut task = AbortOnDrop(RT.spawn(fut));
+    tokio::select! {
+        // An answer that is there wins over a cancel that comes with it.
+        biased;
+        r = &mut task.0 => r.map_err(|e| MauError::Failed { message: e.to_string() })?,
+        _ = cancelled.wait_for(|c| *c) => Err(MauError::Failed { message: "cancelled".into() }),
+    }
 }
 
 impl Inner {
@@ -1525,6 +1566,67 @@ mod tests {
         let (_host, mut phone) = tokio::io::duplex(1024);
         let r = hear_text(&mut phone, &News::default()).await;
         assert!(matches!(r, Err(MauError::TimedOut)), "{r:?}");
+    }
+
+    /// The app gives up on a take: the call ends at once, and what it held (the stream to the
+    /// computer) is dropped, so the computer sees the phone go and stops the take.
+    #[tokio::test]
+    async fn a_cancelled_call_ends_and_lets_go_of_its_stream() {
+        use tokio::io::AsyncReadExt;
+        let (mut host, phone) = tokio::io::duplex(1024);
+        let cancel = CancelToken::new();
+        let call = tokio::spawn({
+            let cancel = cancel.clone();
+            async move {
+                cancellable(&cancel, async move {
+                    let _phone = phone;
+                    std::future::pending::<()>().await;
+                    Ok(())
+                })
+                .await
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!call.is_finished());
+        cancel.cancel();
+        let r = tokio::time::timeout(Duration::from_secs(1), call).await.expect("the call did not end").unwrap();
+        assert!(matches!(&r, Err(MauError::Failed { message }) if message == "cancelled"), "{r:?}");
+        let read = tokio::time::timeout(Duration::from_secs(1), host.read(&mut [0u8; 8])).await.expect("the stream is still open");
+        assert_eq!(read.unwrap(), 0, "the computer's end sees it close");
+        // Cancelled before it starts: it never starts.
+        let started = Arc::new(AtomicBool::new(false));
+        let s = started.clone();
+        let r = cancellable(&cancel, async move {
+            s.store(true, Ordering::Relaxed);
+            Ok(())
+        })
+        .await;
+        assert!(r.is_err());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!started.load(Ordering::Relaxed));
+        // Not cancelled: its answer, and a cancel after it changes nothing.
+        let cancel = CancelToken::new();
+        assert_eq!(cancellable(&cancel, async { Ok(7) }).await.unwrap(), 7);
+        cancel.cancel();
+        assert!(cancel.is_cancelled());
+    }
+
+    /// `Mau::transcribe` cancelled while it still waits for the computer: it does not wait
+    /// out the connection's 15 s.
+    #[tokio::test]
+    async fn a_transcribe_cancelled_before_the_computer_answers() {
+        let mau = Mau { inner: Arc::new(inner()) };
+        let cancel = CancelToken::new();
+        let canceller = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            canceller.cancel();
+        });
+        let started = std::time::Instant::now();
+        let r = mau.transcribe(temp("cancelled-take"), vec![], Arc::new(News::default()), cancel).await;
+        assert!(matches!(&r, Err(MauError::Failed { message }) if message == "cancelled"), "{r:?}");
+        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+        mau.inner.stopped.send_replace(true);
     }
 
     /// What phones and hosts from before make of it: an old host fails to read the request

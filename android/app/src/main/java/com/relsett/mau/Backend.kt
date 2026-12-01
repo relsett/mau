@@ -1,6 +1,7 @@
 package com.relsett.mau
 
 import com.relsett.mau.core.AgentModel
+import com.relsett.mau.core.CancelToken
 import com.relsett.mau.core.ChatItem
 import com.relsett.mau.core.Completion
 import com.relsett.mau.core.Dir
@@ -16,6 +17,7 @@ import com.relsett.mau.core.Space
 import com.relsett.mau.core.TranscribeListener
 import com.relsett.mau.core.WatcherInterface
 import java.io.File
+import kotlinx.coroutines.CancellationException
 
 /**
  * What the app asks of the computers (ios/App/Backend.swift). `LiveBackend` goes through each
@@ -163,8 +165,16 @@ class LiveBackend(private val connection: Connection) : Backend {
         return HostID.qualify(id, host)
     }
 
+    /** Cancelling the coroutine drops the core's call, and the computer stops; the token says so too, as on iOS. */
     override suspend fun transcribe(path: String, session: String, languages: List<String>, listener: TranscribeListener): Heard =
-        route(session).first.transcribe(path, languages, listener)
+        CancelToken().use { cancel ->
+            try {
+                route(session).first.transcribe(path, languages, listener, cancel)
+            } catch (e: CancellationException) {
+                cancel.cancel()
+                throw e
+            }
+        }
 
     // Kept dictations: the primary computer's, as on iOS.
     override suspend fun keepDictation(id: String, at: Long, text: String, engine: String, path: String) =
