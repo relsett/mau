@@ -1,0 +1,25 @@
+#!/bin/bash -e
+# Builds mau-core for Android (arm64 phones, plus the x86_64 emulator with EMULATOR=1) into
+# android/app/src/main/jniLibs and generates its Kotlin bindings into …/main/generated.
+cd "$(dirname "$0")/.."
+source "$HOME/.cargo/env"
+PROFILE=${PROFILE:-release}
+SDK=${ANDROID_HOME:-$HOME/Library/Android/sdk}
+export ANDROID_NDK_HOME=${ANDROID_NDK_HOME:-$(ls -d "$SDK"/ndk/* | sort -V | tail -1)}
+ABIS="arm64-v8a"
+[ "$EMULATOR" = 1 ] && ABIS="$ABIS x86_64"
+APP=android/app/src/main
+DIR=$PROFILE; [ "$PROFILE" = dev ] && DIR=debug
+rm -rf $APP/jniLibs $APP/generated
+for abi in $ABIS; do
+  cargo ndk -t $abi --platform 29 rustc -p mau-core --lib --profile $PROFILE --crate-type cdylib
+  triple=$([ $abi = x86_64 ] && echo x86_64-linux-android || echo aarch64-linux-android)
+  mkdir -p $APP/jniLibs/$abi
+  cp target/$triple/$DIR/libmau_core.so $APP/jniLibs/$abi/
+done
+# The bindings are read from the Mac's own build of the library: the release .so is stripped
+# of UniFFI's metadata, and the bindings are the same on every platform.
+cargo build -q -p mau-core --lib
+cargo run -q -p mau-core --features bindgen --bin uniffi-bindgen -- \
+  generate --library target/debug/libmau_core.a --language kotlin --no-format --out-dir $APP/generated
+echo "$APP/jniLibs ($(du -sh $APP/jniLibs | cut -f1)), $APP/generated"

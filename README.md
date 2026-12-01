@@ -214,6 +214,17 @@ debug build).
 Without a push server of your own, everything works except notifications and Live Activity
 updates from the computer.
 
+### The Android app (early work)
+
+The port is just starting: so far it pairs by a pasted code and lists the sessions. It needs
+JDK 17 or later, the Android SDK with the NDK, `cargo install cargo-ndk` and
+`rustup target add aarch64-linux-android` (`x86_64-linux-android` too for the emulator).
+
+```sh
+scripts/build-android-core        # mau-core for Android → android/app/src/main/{jniLibs,generated}
+cd android && ./gradlew installDebug
+```
+
 ### Tests
 
 ```sh
