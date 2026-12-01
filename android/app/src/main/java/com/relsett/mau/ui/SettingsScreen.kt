@@ -17,8 +17,15 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.Switch
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.semantics.Role
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -30,31 +37,67 @@ import com.relsett.mau.AppModel
 import com.relsett.mau.R
 
 /**
- * Settings, from the gear over the sessions (ios/App/SettingsView.swift): so far the computers
- * and the version. Relays, voice, privacy and help come with their own screens.
+ * Settings, from the gear over the sessions (ios/App/SettingsView.swift): Leave the demo (in
+ * the demo), Connection (Computers, Relays), Privacy, Help (How it works, Send log, Verbose
+ * log), About (Licenses, version). Voice, statistics and the relay's purchase are not on Android.
+ * `open` goes to one of its pages (`Routes`).
  */
 @Composable
-fun SettingsScreen(model: AppModel, back: () -> Unit, openComputers: () -> Unit) {
+fun SettingsScreen(model: AppModel, back: () -> Unit, open: (String) -> Unit) {
     val context = LocalContext.current
     val version = remember(context) {
         val info = context.packageManager.getPackageInfo(context.packageName, 0)
         "${info.versionName} (${info.longVersionCode})"
     }
+    val verbose by model.verboseLog.collectAsState()
+    val scope = rememberCoroutineScope()
+    val ru = remember(context) { context.resources.configuration.locales[0].language == "ru" }
     Page(stringResource(R.string.settings), back, Modifier.testTag("settings")) {
         model.leaveDemo?.let { leave ->
             Section {
                 SettingRow(stringResource(R.string.leave_demo), Modifier.testTag("settings-leave-demo"), color = LocalPalette.current.accent, onClick = leave)
             }
         }
-        // The demo's computer is not there to manage.
-        if (!model.isDemo) {
-            Section(stringResource(R.string.connection)) {
-                SettingRow(stringResource(R.string.computers), Modifier.testTag("menu-hosts"), onClick = openComputers)
+        Section(stringResource(R.string.connection)) {
+            // The demo started from the pairing screen has no computers of yours to manage.
+            if (model.leaveDemo == null) {
+                SettingRow(stringResource(R.string.computers), Modifier.testTag("menu-hosts"), onClick = { open(Routes.COMPUTERS) })
+                Divider()
             }
+            SettingRow(stringResource(R.string.relays), Modifier.testTag("menu-relays"), onClick = { open(Routes.RELAYS) })
         }
-        Section {
+        Section(stringResource(R.string.privacy)) {
+            SettingRow(stringResource(R.string.privacy_policy), Modifier.testTag("menu-privacy"), onClick = { Outside.open(context, privacyPolicyUrl(ru)) })
+        }
+        Section(stringResource(R.string.help)) {
+            SettingRow(stringResource(R.string.how_it_works), Modifier.testTag("menu-guide"), onClick = { open(Routes.GUIDE) })
+            Divider()
+            SettingRow(stringResource(R.string.send_log), Modifier.testTag("menu-log"), onClick = {
+                scope.launch { Outside.share(context, model.logFile(context.cacheDir), "text/plain") }
+            })
+            Divider()
+            ToggleRow(stringResource(R.string.verbose_log), verbose, Modifier.testTag("menu-verbose"), model::setVerboseLog)
+        }
+        Section(stringResource(R.string.about)) {
+            SettingRow(stringResource(R.string.licenses), Modifier.testTag("menu-licenses"), onClick = { open(Routes.LICENSES) })
+            Divider()
             SettingRow(stringResource(R.string.version), value = version)
         }
+    }
+}
+
+/** The privacy policy on the project's site, in the app's language where there is one. */
+fun privacyPolicyUrl(ru: Boolean) = "https://relsett.github.io/mau/" + if (ru) "privacy-ru.html" else "privacy.html"
+
+/** A row with a switch: the whole row turns it. */
+@Composable
+fun ToggleRow(title: String, on: Boolean, modifier: Modifier = Modifier, set: (Boolean) -> Unit) {
+    Row(
+        modifier.fillMaxWidth().toggleable(on, onValueChange = set, role = Role.Switch).heightIn(min = 52.dp).padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, Modifier.weight(1f))
+        Switch(on, onCheckedChange = null)
     }
 }
 

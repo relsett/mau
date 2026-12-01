@@ -30,7 +30,12 @@ import java.util.UUID
  * tests' MAU_DEMO. Everything stays on the phone. The chats are here as data (`Demo.make`'s
  * seeds) for the session screen to show once it is ported.
  */
-class DemoBackend(private val list: SessionList, private val ru: Boolean) : Backend {
+class DemoBackend(
+    private val list: SessionList,
+    private val ru: Boolean,
+    /** MAU_DEMO_SLOW_RECENT: a computer with many transcripts, for checking New Session doesn't wait on them. */
+    private val slowRecent: Boolean = false,
+) : Backend {
     /** The demo's chats, by session id. */
     val seeds: Map<String, Demo.Seed> = Demo.make(ru).second
 
@@ -98,6 +103,7 @@ class DemoBackend(private val list: SessionList, private val ru: Boolean) : Back
     override suspend fun dir(path: String) = Dir(path.ifEmpty { "/Users/me" }, listOf("notes", "src"))
 
     override suspend fun recent(): List<PastSession> {
+        if (slowRecent) delay(20_000)
         val now = System.currentTimeMillis()
         return listOf(
             PastSession("claude", "a1", "/Users/me/src/mau", Demo.t(ru, "Fix flaky login test on CI", "Нестабильный тест логина на CI"), now - 3_600_000),

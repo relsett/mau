@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- New session, files, relays, settings and the guide: the words of ios/App/Localizable.xcstrings
+     (see strings.xml). Kept apart so parallel branches do not collide in one file. -->
+<resources>
+    <!-- Errors, in words for the screen -->
+    <string name="error_unreachable">Can\'t reach the computer.</string>
+    <string name="error_unpaired">Connect a computer first.</string>
+    <string name="error_timed_out">The computer didn\'t answer.</string>
+    <string name="error_outdated">Update Mau on your computer: run the install command again.</string>
+    <string name="error_folder_blocked">macOS blocks this folder. On the Mac: System Settings → Privacy &amp; Security → Full Disk Access, add %1$s with + and turn it on, then run “mau install”.</string>
+    <!-- New session -->
+    <string name="new_session">New session</string>
+    <string name="computer">Computer</string>
+    <string name="folder">Folder</string>
+    <string name="other_folder">Other…</string>
+    <string name="ns_model">Model</string>
+    <string name="model_default">Default</string>
+    <string name="workspace">Workspace</string>
+    <string name="automatic">Automatic</string>
+    <string name="new_workspace">New workspace</string>
+    <string name="first_message">First message</string>
+    <string name="continue_past">Continue</string>
+    <string name="ns_retry">Retry</string>
+    <string name="start_agent">Start agent</string>
+    <string name="choose">Choose</string>
+    <string name="find_folder">Find a folder</string>
+    <string name="no_folders">No folders</string>
+    <string name="ns_search">Search</string>
+    <string name="clear">Clear</string>
+    <!-- Files the agents made -->
+    <string name="files">Files</string>
+    <string name="no_files">No files</string>
+    <string name="written_by_agent">Written by the agent</string>
+    <string name="cant_open_file">Can\'t open the file</string>
+    <string name="saved_copy">Can\'t reach the computer · saved copy</string>
+    <string name="share">Share</string>
+    <string name="load_from_web">Load from the web</string>
+    <string name="not_text">Not a text file.</string>
+    <string name="open_q">Open %1$s?</string>
+    <string name="file_open">Open</string>
+    <string name="file_copy_link">Copy link</string>
+    <!-- Relays -->
+    <string name="relays">Relays</string>
+    <string name="add_relay">Add relay</string>
+    <string name="add_mau_relay">Add Mau relay</string>
+    <string name="mau_relay">Mau relay</string>
+    <string name="relay_remove">Remove</string>
+    <string name="move_q">Move %1$s to %2$s?</string>
+    <string name="move">Move</string>
+    <string name="move_note">Its other phones may need its code again.</string>
+    <string name="cant_switch_relay">Couldn\'t switch the relay</string>
+    <string name="token_optional">Token (optional)</string>
+    <string name="add">Add</string>
+    <string name="not_relay_address">Not a relay address.</string>
+    <string name="relay_refused">The relay refused. Check the address and token.</string>
+    <string name="relay_unreachable">This phone can\'t reach that relay. Check its address and token.</string>
+    <string name="relay_ok">OK</string>
+    <!-- Settings -->
+    <string name="privacy">Privacy</string>
+    <string name="privacy_policy">Privacy policy</string>
+    <string name="help">Help</string>
+    <string name="how_it_works">How it works</string>
+    <string name="send_log">Send log</string>
+    <string name="verbose_log">Verbose log</string>
+    <string name="about">About</string>
+    <string name="licenses">Licenses</string>
+    <string name="license_note">Mau is free software: you can redistribute it and modify it under the GNU Affero General Public License, version 3 or later, with an additional permission for the App Store.</string>
+    <string name="source_code">Source code</string>
+    <string name="third_party">Third-party software</string>
+    <!-- The guide -->
+    <string name="guide_title_1">Pick up where you left off</string>
+    <string name="guide_line_1">Answer the coding agents on your computer from your phone. Run them the way you always do.</string>
+    <string name="guide_title_2">Install Mau on your computer</string>
+    <string name="guide_line_2">Paste this into a terminal:</string>
+    <string name="guide_line_3">When the install finishes, your computer shows a QR code.</string>
+    <string name="continue_">Continue</string>
+    <string name="skip">Skip</string>
+    <string name="guide_copy">Copy</string>
+    <string name="send_to_computer">Send to computer</string>
+</resources>

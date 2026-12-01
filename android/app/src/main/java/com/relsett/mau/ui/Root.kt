@@ -14,7 +14,11 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
+import androidx.navigation.NavBackStackEntry
+import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavHostController
+import androidx.navigation.navArgument
+import com.relsett.mau.Trace
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
@@ -34,11 +38,29 @@ object Routes {
     const val SCAN = "scan"
     /** A session's screen, its id encoded: `session/<id>`. */
     const val SESSION = "session/{id}"
-    /** New session (its screen comes with the new-session pull request). */
-    const val NEW = "new"
-
     fun computer(host: String?) = "computer/${host ?: PRIMARY}"
     fun session(id: String) = "session/" + Uri.encode(id)
+
+    // New session, files, relays, licenses, the guide
+
+    /** New Session, filled in from a group's "New session here" when it has any of these. */
+    const val NEW = "new?folder={folder}&space={space}&host={host}&name={name}"
+    /** A file an agent wrote or named (`path` as it wrote it), in its session. */
+    const val FILE = "file?path={path}&session={session}"
+    /** Every file of a session. */
+    const val FILES = "files?session={session}"
+    const val RELAYS = "relays"
+    const val LICENSES = "licenses"
+    /** The guide from Settings: it only shows, and closes. */
+    const val GUIDE = "guide"
+
+    fun newSession(folder: String? = null, space: String? = null, host: String? = null, name: String? = null) =
+        "new?folder=${q(folder)}&space=${q(space)}&host=${q(host)}&name=${q(name)}"
+
+    fun file(path: String, session: String) = "file?path=${q(path)}&session=${q(session)}"
+    fun files(session: String) = "files?session=${q(session)}"
+
+    private fun q(v: String?) = Uri.encode(v ?: "")
 }
 
 /**
@@ -51,11 +73,13 @@ fun MauRoot(model: AppModel) {
     val ticket by model.ticket.collectAsState()
     val extras by model.extras.collectAsState()
     val repairing by model.repairing.collectAsState()
+    val guide by model.showingGuide.collectAsState()
     // A surface, not a background: the words on the page take its colour in light and dark.
     Surface(Modifier.fillMaxSize(), color = LocalPalette.current.page) {
         val d = demo
         when {
             d != null -> key(d) { Workspace(d) }
+            guide -> key("guide") { GuideScreen(model, inSettings = false, close = {}) }
             (ticket == null && extras.isEmpty()) || repairing -> key("pairing") { PairingFlow(model) }
             else -> key(model) { Workspace(model) }
         }
@@ -66,6 +90,13 @@ fun MauRoot(model: AppModel) {
 @Composable
 private fun PairingFlow(model: AppModel) {
     val nav = rememberNavController()
+    // The guide's last page: straight to the scanner.
+    LaunchedEffect(Unit) {
+        if (model.scanOnPairing) {
+            model.scanOnPairing = false
+            nav.navigate(Routes.SCAN)
+        }
+    }
     NavHost(nav, startDestination = Routes.PAIR) {
         composable(Routes.PAIR) {
             PairingScreen(model, adding = false, scan = { nav.navigate(Routes.SCAN) }, close = { model.repairing.value = false })
@@ -78,14 +109,14 @@ private fun PairingFlow(model: AppModel) {
 @Composable
 private fun Workspace(model: AppModel) {
     val nav = rememberNavController()
+    LaunchedEffect(Unit) { model.openAtLaunch?.let { model.openAtLaunch = null; nav.navigate(it) } }
     NavHost(nav, startDestination = Routes.SESSIONS) {
         composable(Routes.SESSIONS) {
             SessionsScreen(
                 model,
                 openSettings = { nav.navigate(Routes.SETTINGS) },
                 onOpen = { id -> nav.navigate(Routes.session(id)) },
-                // TODO(android-new-session): nav.navigate(Routes.NEW) with the host, folder and space.
-                onNewSession = { _, _, _ -> },
+                onNewSession = { host, folder, space -> nav.navigate(Routes.newSession(folder, space, host)) },
             )
         }
         composable(Routes.SESSION) { entry ->
@@ -93,7 +124,7 @@ private fun Workspace(model: AppModel) {
             SessionPlaceholder(model, id, back = { nav.popUntil(Routes.SESSION) })
         }
         composable(Routes.SETTINGS) {
-            SettingsScreen(model, back = { nav.popUntil(Routes.SETTINGS) }, openComputers = { nav.navigate(Routes.COMPUTERS) })
+            SettingsScreen(model, back = { nav.popUntil(Routes.SETTINGS) }, open = { nav.navigate(it) })
         }
         composable(Routes.COMPUTERS) {
             ComputersScreen(
@@ -123,7 +154,32 @@ private fun Workspace(model: AppModel) {
             PairingScreen(model, adding = true, scan = { nav.navigate(Routes.SCAN) }, close = close)
         }
         composable(Routes.SCAN) { Scanner(model, nav) }
+        moreRoutes(model, nav)
     }
+}
+
+/** New session, files, relays, licenses and the guide over the sessions. */
+private fun NavGraphBuilder.moreRoutes(model: AppModel, nav: NavHostController) {
+    fun arg(entry: NavBackStackEntry, name: String) = entry.arguments?.getString(name)?.ifEmpty { null }
+    composable(Routes.NEW, arguments = listOf("folder", "space", "host", "name").map { navArgument(it) { defaultValue = "" } }) { entry ->
+        val preset = NewSessionPreset(arg(entry, "folder"), arg(entry, "space"), arg(entry, "name"), arg(entry, "host"))
+        val close = { nav.popUntil(Routes.NEW) }
+        NewSessionScreen(model, preset, close = { close() }, onStart = { id ->
+            close()
+            Trace.event("new session")
+            nav.navigate(Routes.session(id))
+        })
+    }
+    composable(Routes.FILE, arguments = listOf("path", "session").map { navArgument(it) { defaultValue = "" } }) { entry ->
+        FileScreen(model, session = arg(entry, "session") ?: "", path = arg(entry, "path") ?: "", back = { nav.popUntil(Routes.FILE) })
+    }
+    composable(Routes.FILES, arguments = listOf(navArgument("session") { defaultValue = "" })) { entry ->
+        val session = arg(entry, "session") ?: ""
+        SessionFilesScreen(model, session, back = { nav.popUntil(Routes.FILES) }, open = { nav.navigate(Routes.file(it, session)) })
+    }
+    composable(Routes.RELAYS) { RelaysScreen(model, back = { nav.popUntil(Routes.RELAYS) }) }
+    composable(Routes.LICENSES) { LicensesScreen(back = { nav.popUntil(Routes.LICENSES) }) }
+    composable(Routes.GUIDE) { GuideScreen(model, inSettings = true, close = { nav.popUntil(Routes.GUIDE) }) }
 }
 
 @Composable

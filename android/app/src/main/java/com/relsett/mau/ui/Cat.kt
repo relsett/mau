@@ -35,6 +35,8 @@ import kotlinx.coroutines.withContext
  * two that move. Light and dark are the resources' (drawable-night).
  */
 enum class Cat(val res: Int) {
+    /** The first screen: the guide's first page. */
+    Hello(R.drawable.cat_hello),
     /** A question waits for you. */
     Waiting(R.drawable.cat_waiting),
     /** Nothing here yet. */
