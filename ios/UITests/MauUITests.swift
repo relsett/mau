@@ -928,9 +928,9 @@ final class MauUITests: XCTestCase {
 
     /// The agent finishes while the list is on screen: its card's cat goes from reading to
     /// dozing and keeps moving, in Recent (where the card stays and changes in place) as in
-    /// Workspaces (where it moves to New replies); also when it finished while the app was away.
+    /// its holder's tab (tmux, where it moves to New replies); also when it finished while the app was away.
     func test37_dozingCatMovesInRecent() {
-        for (tab, away) in [("tab-recent", false), ("tab-recent", true), ("tab-spaces", false)] {
+        for (tab, away) in [("tab-recent", false), ("tab-recent", true), ("tab-tmux", false)] {
             let button = element(tab)
             XCTAssertTrue(button.waitForExistence(timeout: long), "no \(tab)")
             button.tap()

@@ -471,7 +471,7 @@ final class MauPhoneTour: XCTestCase {
     /// The list's search: a row further down is not on the screen to be found otherwise.
     private func find(_ name: String) {
         // The live sessions: the app may have been left on Recent, where nothing closes.
-        let spaces = app.buttons["Workspaces"]
+        let spaces = app.buttons["tab-herdr"]
         if spaces.exists && spaces.isHittable { spaces.tap(); sleep(1) }
         let search = app.searchFields.firstMatch
         guard search.exists else { return }
