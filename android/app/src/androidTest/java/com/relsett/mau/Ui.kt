@@ -26,13 +26,15 @@ object Ui {
         return ActivityScenario.launch(intent)
     }
 
-    /** The model of the app launched with `extras` (as `launch` started it), read on the main thread. */
+    /** The model of the app launched with `extras` (as `launch` started it), read on the main thread; never a new one. */
     fun <T> model(vararg extras: Pair<String, String>, read: (AppModel) -> T): T {
         val intent = Intent(context, MainActivity::class.java)
         for ((k, v) in extras) intent.putExtra(k, v)
         var out: T? = null
         InstrumentationRegistry.getInstrumentation().runOnMainSync {
-            out = read((context.applicationContext as MauApplication).model(Launch.from(intent), fresh = false))
+            val m = (context.applicationContext as MauApplication).current(Launch.from(intent))
+                ?: throw AssertionError("the app runs with other extras than $extras")
+            out = read(m)
         }
         @Suppress("UNCHECKED_CAST")
         return out as T

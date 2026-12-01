@@ -84,7 +84,7 @@ class ComposerTest {
             compose.tag("form-next").performClick()
             // The demo's computer takes the answers and works: wait for that in the model, not
             // on the screen (polling the screen meanwhile can lose the change; KNOWN-ISSUES).
-            Ui.settle(*launch) { it.store("demo:1").form == null }
+            Ui.settle(*launch) { it.store("demo:1").let { s -> s.form == null && s.status == com.relsett.mau.core.Status.WORKING } }
             gone("form")
             compose.waitFor("working")
         }
