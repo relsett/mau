@@ -46,9 +46,10 @@ struct SettingsView: View {
                     }
                     .accessibilityIdentifier("menu-relays")
                 }
-                // Only when the sessions are in more than one: hiding the only one hides all.
+                // Only when the sessions are in more than one (hiding the only one hides all), or
+                // one is still hidden from when there were more.
                 let holders = Holders.present(model.sessions)
-                if holders.count > 1 {
+                if holders.count > 1 || holders.contains(where: Holders.hidden(hiddenRaw).contains) {
                     Section("Sessions") {
                         ForEach(holders, id: \.self) { h in
                             Toggle(Holders.name(h), isOn: shows(h))
