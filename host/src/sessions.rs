@@ -100,6 +100,14 @@ impl Backends {
         }
     }
 
+    /// Ctrl+U `times` over, at once: each deletes back to the start of the row it is on.
+    pub async fn kill_rows(&self, s: &Session, times: usize) -> Result<()> {
+        match s.backend {
+            Backend::Herdr => self.herdr()?.kill_rows(&s.pane, times).await,
+            Backend::Tmux => self.tmux.kill_rows(&s.pane, times).await,
+        }
+    }
+
     pub async fn key(&self, s: &Session, key: &str) -> Result<()> {
         match s.backend {
             Backend::Herdr => self.herdr()?.key(&s.pane, key).await,
