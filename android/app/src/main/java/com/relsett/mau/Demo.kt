@@ -114,8 +114,10 @@ class DemoBackend(
     override suspend fun newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, host: String?) =
         "demo:" + UUID.randomUUID().toString().take(4)
 
-    override suspend fun modelInfo(name: String): ModelInfo = throw MauException.Unreachable()
-    override suspend fun fetchModelFile(name: String, path: String, offset: ULong, dest: String, progress: Progress): ULong = throw MauException.Unreachable()
+    // Out of reach, as on iOS; a UI test's MAU_DEMO_MODEL plays the download (DemoModel.kt).
+    override suspend fun modelInfo(name: String): ModelInfo = DemoModel.info(name)
+    override suspend fun fetchModelFile(name: String, path: String, offset: ULong, dest: String, progress: Progress): ULong =
+        DemoModel.fetch(name, path, offset, dest, progress)
     override suspend fun keepDictation(id: String, at: Long, text: String, engine: String, path: String) = throw MauException.Unreachable()
 
     companion object {

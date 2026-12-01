@@ -52,4 +52,37 @@
     <string name="done">Готово</string>
     <string name="close">Закрыть</string>
     <string name="back">Назад</string>
+    <!-- Voice (ios/App/Voice.swift, VoiceSettingsView.swift) -->
+    <string name="voice">Голос</string>
+    <string name="voice_on_phone">На телефоне</string>
+    <string name="voice_openrouter">OpenRouter</string>
+    <string name="voice_send_at_once">Отправлять сразу</string>
+    <string name="voice_keep_recordings">Хранить записи</string>
+    <string name="voice_cloud_title">Отправлять записи в OpenRouter?</string>
+    <string name="voice_cloud_agree">Отправлять в OpenRouter</string>
+    <string name="voice_cloud_note">Записи уходят в OpenRouter и к поставщику модели — по вашему ключу и на их условиях.</string>
+    <string name="voice_download">Скачать · %1$d МБ</string>
+    <string name="voice_resume">Продолжить</string>
+    <string name="voice_remove_model">Удалить модель</string>
+    <string name="voice_mac_fetching">Компьютер скачивает модель…</string>
+    <string name="voice_copying">Копирование на телефон…</string>
+    <string name="voice_preparing">Подготовка…</string>
+    <string name="voice_api_key">Ключ API</string>
+    <string name="voice_model">Модель</string>
+    <string name="voice_allow_microphone">Разрешите микрофон в Настройках.</string>
+    <string name="voice_couldnt_record">Не удалось записать.</string>
+    <string name="voice_connect_first">Сначала подключите компьютер.</string>
+    <string name="voice_download_first">Сначала скачайте модель речи.</string>
+    <string name="voice_host_error">Компьютер: %1$s</string>
+    <string name="voice_incomplete">%1$s пришёл не целиком.</string>
+    <string name="voice_loading_model">Загрузка модели…</string>
+    <string name="voice_transcribing">Распознавание…</string>
+    <string name="voice_retry">Повторить</string>
+    <string name="voice_dictate">Диктовать</string>
+    <string name="voice_not_transcribed">Не распознано</string>
+    <string name="voice_transcribe">Распознать</string>
+    <string name="voice_remove">Убрать</string>
+    <string name="voice_update_host">Обновите Mau на компьютере: выполните команду установки ещё раз.</string>
+    <string name="voice_cant_reach">Нет связи с компьютером.</string>
+    <string name="voice_no_answer">Компьютер не ответил.</string>
 </resources>
