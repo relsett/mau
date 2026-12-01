@@ -107,6 +107,7 @@ class AppModel(
         list.extraStorages = { _extras.value.mapNotNull { it.storage } }
         connection.onState = { state ->
             admission(state)
+            confirmed(null, state)
         }
         // The host moved to another relay: the next launch looks for it there.
         connection.onTicket = { t ->
@@ -118,6 +119,7 @@ class AppModel(
             connection.setRelays(r)
             _extras.value.forEach { it.connection.setRelays(r) }
         }
+        watchLinks()
     }
 
     // The demo (from the pairing screen: Mau without a computer)
@@ -291,7 +293,11 @@ class AppModel(
             h.didList(sessions)
             publish()
         }
-        c.onState = { hostState(host, it) }
+        c.onState = {
+            hostState(host, it)
+            confirmed(host, it)
+        }
+        watchLink(c, host)
         c.onTicket = { t ->
             h.moved(t)
             saveHosts()
@@ -633,6 +639,160 @@ class AppModel(
             File(d, "mau-log.txt").also { it.writeText(debugLog()) }
         }
     }
+    // The session screens (ios/App/AppModel.swift: Watching, Messages)
+
+    private val _path = MutableStateFlow<List<String>>(emptyList())
+    /** The session screens open, in order ("<id>#<agent>" for a subagent's): every one of them is watched. */
+    val path: StateFlow<List<String>> = _path
+    /** The session on screen. */
+    val visible: String? get() = _path.value.lastOrNull()
+    /** Sessions to open, asked for from outside the screens (a test's MAU_DEMO_OPEN): the screens open them and set it back to null. */
+    val toOpen = MutableStateFlow<List<String>?>(null)
+    init {
+        // The files list (SessionFilesScreen) reads the live chat; the demo's seeds before its chat plays.
+        val seeds = chatOf
+        chatOf = { id -> store(id).items.ifEmpty { seeds(id) } }
+    }
+
+    /** The sessions watched now. */
+    private var watched = emptySet<String>()
+    /** Back from the background, the link not yet checked: the sessions watched then, per computer (null: the primary). */
+    private val awake = HashMap<String?, Set<String>>()
+
+    fun store(id: String): SessionStore = list.stores.store(id)
+    fun info(id: String): SessionInfo? = list.info(id)
+
+    /** The computer of the session has not answered for a while: what shows may be old (as it changes). */
+    fun lostFlow(id: String): StateFlow<Boolean> = link(id).lost
+
+    /** The session's computer is there now (the demo's always is). */
+    fun reaches(id: String): Boolean = isDemo || link(id).state.value is ConnState.Online
+
+    /** The session screens now on the back stack, in order. */
+    fun showing(ids: List<String>) {
+        if (ids == _path.value) return
+        _path.value = ids
+        syncWatches()
+    }
+
+    /** Every screen in `path` watches its session; one that closes stops. */
+    private fun syncWatches() {
+        val now = _path.value.toSet()
+        for (id in watched - now) {
+            val s = store(id)
+            stopWatch(s)
+            // Memory goes back to the newest items once the screen has slid away.
+            scope.launch {
+                delay(800)
+                if (id !in watched) s.releaseEarlier()
+            }
+        }
+        for (id in now - watched) startWatch(store(id))
+        watched = now
+        list.stores.evict(keeping = now)
+    }
+
+    private fun stopWatch(s: SessionStore) {
+        s.saveChat()
+        s.watcher?.stop()
+        s.watcher = null
+        s.generation += 1
+    }
+
+    private fun startWatch(s: SessionStore) {
+        s.watcher?.stop()
+        s.generation += 1
+        s.watcher = null
+        val watcher = backend.watch(s.id, s.chatFrom, s.chatKey, SessionBridge(s)) ?: return
+        s.gone = false
+        s.fresh = false
+        s.watchStarted = System.currentTimeMillis()
+        s.watcher = watcher
+    }
+
+    /** "Earlier" past what is kept: the watch starts over further back, and what it brings stays while the session is open. */
+    fun loadEarlier(s: SessionStore) {
+        val first = s.items.firstOrNull()?.idx ?: return
+        if (first == 0uL || s.watcher == null) return
+        val from = if (first > SessionStore.CACHED.toULong()) first - SessionStore.CACHED.toULong() else 0uL
+        s.floor = from
+        s.resume = from
+        startWatch(s)
+    }
+
+    /** The links' news for the watches: a new core object starts them over; a link down makes what shows stale. */
+    private fun watchLinks() {
+        watchLink(connection, null)
+        (backend as? LiveBackend)?.contextHost = { visible?.let(HostID::host) }
+    }
+
+    private fun watchLink(c: Connection, host: String?) {
+        c.onConnect = {
+            for (id in watched) if (HostID.host(id) == host) startWatch(store(id))
+        }
+        c.onDown = {
+            awake.remove(host)
+            for (s in list.stores.loaded) if (s.fresh && HostID.host(s.id) == host) s.fresh = false
+        }
+    }
+
+    /** Back from the background: until the computer answers, what its sessions show may be behind. */
+    private fun awoke(host: String?) {
+        awake[host] = watched.filter { HostID.host(it) == host }.toSet()
+        for (s in list.stores.loaded) if (HostID.host(s.id) == host) s.fresh = false
+    }
+
+    /**
+     * The computer answered after a wake and the link never dropped: the watches ran all along
+     * and what they sent meanwhile is here, so what shows is current.
+     */
+    private fun confirmed(host: String?, state: ConnState) {
+        if (state !is ConnState.Online) return
+        val open = awake.remove(host) ?: return
+        for (id in open.intersect(watched)) store(id).fresh = true
+    }
+
+    // TODO(android-composer): the outbox (messages never lost) replaces this plain send.
+    /** Sends `text` to the session as if typed (a command to run, a setting's slash command); `sent` once the computer has it. */
+    fun send(text: String, s: SessionStore, sent: () -> Unit = {}) {
+        scope.launch { runCatching { offMain { backend.send(text, s.id, System.currentTimeMillis()) } }.onSuccess { sent() } }
+    }
+
+    /** Interrupts the agent's turn (Escape in its terminal). */
+    fun stop(s: SessionStore) {
+        s.stopping = true
+        scope.launch {
+            runCatching {
+                offMain { backend.key("Escape", s.id) }
+                // If the agent ignores it, offer Stop again.
+                delay(5_000)
+            }
+            s.stopping = false
+        }
+    }
+
+    /** Switches Claude's permission mode. Throws what went wrong, for the settings to say. */
+    suspend fun setMode(mode: String, s: SessionStore) = offMain { backend.setMode(mode, s.id) }
+
+    /** The end of a background task's output on the computer. */
+    suspend fun taskOutput(path: String): String = offMain { backend.taskOutput(path) }
+
+    /** A picture on the computer of `session` an agent's message points at, as a file here. */
+    suspend fun remoteImage(path: String, session: String): java.io.File? = try {
+        offMain { backend.image(path, HostID.host(session)) }
+    } catch (e: Exception) {
+        if (e is kotlinx.coroutines.CancellationException) throw e
+        null
+    }
+
+    /** Fetches the rest of a clipped tool call when it is opened. */
+    fun loadFull(idx: ULong, s: SessionStore) {
+        scope.launch { runCatching { offMain { backend.item(idx, s.id) } }.getOrNull()?.let(s::replace) }
+    }
+
+    /** The models the agents on the session's computer can switch to. */
+    suspend fun agentModels(session: String): List<com.relsett.mau.core.AgentModel> =
+        orNone { offMain { backend.agentModels(HostID.host(session)) } }
 
     // Kept across launches
 
@@ -689,11 +849,12 @@ class AppModel(
         if (hostsUnread) loadHosts()
         // The Keystore may have failed at launch.
         relays.ready()
-        _extras.value.forEach { it.connection.wake() }
-        connection.wake()
+        _extras.value.forEach { if (it.connection.wake()) awoke(it.host) }
+        if (connection.wake()) awoke(null)
     }
 
     fun didEnterBackground() {
+        list.stores.saveAll()
         connection.didEnterBackground()
         _extras.value.forEach { it.connection.didEnterBackground() }
     }
@@ -722,11 +883,11 @@ class AppModel(
         /** The demo: nothing in it reaches the network, nothing is kept. */
         fun demoModel(
             ru: Boolean, empty: Boolean = false, lost: Boolean = false, hosts: Boolean = false,
-            prefs: Prefs = Prefs(null), slowRecent: Boolean = false,
+            prefs: Prefs = Prefs(null), slowRecent: Boolean = false, flags: Set<String> = emptySet(),
         ): AppModel {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
             val list = SessionList()
-            val m = AppModel(Connection(null, scope), list, DemoBackend(list, ru, slowRecent), null, scope, prefs = prefs)
+            val m = AppModel(Connection(null, scope), list, DemoBackend(list, ru, slowRecent, flags, scope), null, scope, prefs = prefs)
             m.ru = ru
             DemoBackend.stage(m, ru, empty, lost)
             if (hosts) DemoBackend.stageHost(m, ru)
@@ -741,8 +902,12 @@ class AppModel(
             // A test's launch (in the owner's app, on the owner's phone) remembers nothing of its own.
             val prefs = if (launch.isTest) Prefs(null) else kept
             Trace.start(context, launch.trace)
+            RemoteImages.dir = java.io.File(context.cacheDir, "remote-images")
             if (launch.demo) {
-                return demoModel(ru, launch.demoEmpty, launch.demoLost, launch.demoHosts, prefs, launch.demoSlowRecent).also { it.openAtLaunch = launch.openRoute }
+                return demoModel(ru, launch.demoEmpty, launch.demoLost, launch.demoHosts, prefs, launch.demoSlowRecent, launch.demoFlags).also { m ->
+                    m.openAtLaunch = launch.openRoute
+                    if (launch.open.isNotEmpty()) m.toOpen.value = launch.open
+                }
             }
             val noBackup = context.noBackupFilesDir
             val platform = Platform(

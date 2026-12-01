@@ -40,6 +40,11 @@ data class Launch(
     val transcribeFile: String? = null,
     /** MAU_WHISPER_MODEL=<ggml file>: Whisper on the phone with that model, not the one from the Mac. */
     val whisperModel: String? = null,
+    // The session screen's tests
+    /** MAU_DEMO_LONG, _LATER, _PICTURE, _RECAP, _FORM = 1: what the demo's chats hold besides (`Demo.make`). */
+    val demoFlags: Set<String> = emptySet(),
+    /** MAU_DEMO_OPEN=<id>[/<id>…]: the session screens open at once ("demo:1/demo:1#toolu_demo"). */
+    val open: List<String> = emptyList(),
 ) {
     /** A test's launch: a model of its own, never the one kept. */
     val isTest: Boolean get() = this != Launch()
@@ -48,6 +53,8 @@ data class Launch(
     val testMode: Boolean get() = unpaired || ticket != null || ticket2 != null
 
     companion object {
+        private val DEMO_FLAGS = listOf("LONG", "LATER", "PICTURE", "RECAP", "FORM")
+
         fun from(intent: Intent?): Launch {
             if (!BuildConfig.DEBUG || intent == null) return Launch()
             fun on(name: String) = intent.getStringExtra(name) == "1"
@@ -69,6 +76,8 @@ data class Launch(
                 demoModel = on("MAU_DEMO_MODEL"),
                 transcribeFile = intent.getStringExtra("MAU_TRANSCRIBE_FILE"),
                 whisperModel = intent.getStringExtra("MAU_WHISPER_MODEL"),
+                demoFlags = DEMO_FLAGS.filter { on("MAU_DEMO_$it") }.toSet(),
+                open = intent.getStringExtra("MAU_DEMO_OPEN")?.split('/')?.filter { it.isNotEmpty() } ?: emptyList(),
             )
         }
     }

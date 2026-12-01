@@ -56,21 +56,24 @@ class MacStorage(
      */
     fun present(alive: Set<String>) {
         val missing = missing
-        val still = missing.filterKeys { it !in alive }
+        val still = missing.filterKeys { !lives(it, alive) }
         if (still.size != missing.size) this.missing = still
     }
 
     /**
      * Notes sessions with data here that `alive` (a list from the computer, not empty) lacks, and
-     * deletes what is kept for those missing for `GRACE_MS`. Returns the ids whose data went.
+     * deletes what is kept for those missing for `GRACE_MS`: what you have read, the cached chat.
+     * Returns the ids whose data went.
      */
     fun prune(alive: Set<String>, now: Long = System.currentTimeMillis()): Set<String> {
         if (alive.isEmpty() || wiped) return emptySet()
         val seen = seen.toMutableMap()
-        val missing = missing.filterKeys { it in seen && it !in alive }.toMutableMap()
+        val chatOf = (chatDir.listFiles() ?: emptyArray()).associateBy { decode(it.name) }
+        val known = seen.keys + chatOf.keys
+        val missing = missing.filterKeys { it in known && !lives(it, alive) }.toMutableMap()
         val gone = mutableSetOf<String>()
-        for (id in seen.keys.toList()) {
-            if (id in alive) continue
+        for (id in known) {
+            if (lives(id, alive)) continue
             val since = missing[id]
             if (since == null) {
                 missing[id] = now
@@ -78,6 +81,7 @@ class MacStorage(
             }
             if (now - since < GRACE_MS) continue
             seen.remove(id)
+            chatOf[id]?.delete()
             missing.remove(id)
             gone += id
         }
@@ -116,6 +120,20 @@ class MacStorage(
         }
     }
 
+    // Cached chats (SessionStore): a session opens at once with these, then only what is new arrives.
+
+    private val chatDir get() = File(dataDir, "chats")
+
+    fun chatFile(session: String) = File(chatDir, fileName(session))
+
+    fun readChat(session: String): ByteArray? = chatFile(session).takeIf { it.exists() }?.let { runCatching { it.readBytes() }.getOrNull() }
+
+    fun writeChat(data: ByteArray, session: String) {
+        if (wiped) return
+        chatDir.mkdirs()
+        write(data, chatFile(session))
+    }
+
     /** Everything about this computer. */
     fun wipe() {
         wiped = true
@@ -133,5 +151,18 @@ class MacStorage(
 
         /** Where every computer's data is. */
         fun root(noBackup: File) = File(noBackup, "macs")
+
+        /** A session id as a file name: every character but letters and digits percent-encoded. */
+        fun fileName(session: String): String = buildString {
+            for (b in session.toByteArray()) {
+                val c = (b.toInt() and 0xFF).toChar()
+                if (c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9') append(c) else append('%').append("%02X".format(b.toInt() and 0xFF))
+            }
+        }
+
+        fun decode(name: String): String = runCatching { java.net.URLDecoder.decode(name.replace("+", "%2B"), "UTF-8") }.getOrDefault(name)
+
+        /** A subagent "id#agent" lives as long as its session. */
+        private fun lives(id: String, alive: Set<String>) = id.substringBefore('#') in alive
     }
 }
