@@ -135,8 +135,9 @@ struct SessionsView: View {
                 Loader(size: 30)
             }
         } else {
-            let hidden = Holders.hidden(hiddenRaw)
-            let here = model.sessions.filter { !hidden.contains($0.backend) && onChosenHost($0) }
+            let onHost = model.sessions.filter(onChosenHost)
+            let hidden = Holders.hiding(hiddenRaw, of: onHost)
+            let here = onHost.filter { !hidden.contains($0.backend) }
             let holders = Holders.present(here)
             let current = Self.current(tab, holders: holders)
             let shown = here.filter { matches($0) && (current == Self.recentTab || $0.backend == current) }

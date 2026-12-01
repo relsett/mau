@@ -26,6 +26,14 @@ enum Holders {
         Set(raw.split(separator: "\n").map(String.init))
     }
 
+    /// The holders the list leaves out of these: none when that would be all of them (one
+    /// hidden while another ran, and now the only one there), so the list is never empty
+    /// for it.
+    static func hiding(_ raw: String, of sessions: [SessionInfo]) -> Set<String> {
+        let hidden = hidden(raw)
+        return present(sessions).allSatisfy(hidden.contains) ? [] : hidden
+    }
+
     static func raw(_ hidden: Set<String>) -> String {
         hidden.sorted().joined(separator: "\n")
     }

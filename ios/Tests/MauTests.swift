@@ -911,6 +911,13 @@ final class HoldersTests: XCTestCase {
         XCTAssertEqual(SessionsView.current("spaces", holders: []), "recent")
     }
 
+    /// A holder hidden while another ran, now the only one there: shown, not an empty list.
+    func testHidingNeverHidesEverything() {
+        XCTAssertEqual(Holders.hiding("tmux", of: [s("herdr"), s("tmux")]), ["tmux"])
+        XCTAssertEqual(Holders.hiding("tmux", of: [s("tmux")]), [])
+        XCTAssertEqual(Holders.hiding("herdr\ntmux", of: [s("herdr"), s("tmux")]), [])
+    }
+
     func testHiddenRoundTrips() {
         XCTAssertEqual(Holders.hidden(Holders.raw(["tmux", "herdr"])), ["tmux", "herdr"])
         XCTAssertEqual(Holders.hidden(""), [])

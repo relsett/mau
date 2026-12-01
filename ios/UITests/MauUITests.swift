@@ -27,6 +27,8 @@ final class MauUITests: XCTestCase {
         if env["MAU_TRACE"] == "1" { app.launchEnvironment["MAU_TRACE"] = "1" }
         // These tests read the sessions by space; Recent opens first (for this launch only).
         app.launchArguments += ["-sessionsTab2", "spaces"]
+        // Every holder shown, whatever a demo test left hidden.
+        app.launchArguments += ["-hiddenHolders", ""]
         // System alerts (local network, notifications) would block taps.
         addUIInterruptionMonitor(withDescription: "System alert") { alert in
             for label in ["Allow", "OK", "Allow While Using App", "Allow Paste"] where alert.buttons[label].exists {
@@ -1062,7 +1064,8 @@ final class MauUITests: XCTestCase {
         let macRow = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier == 'session-row' AND label CONTAINS 'Fake session'")).firstMatch
         XCTAssertTrue(macRow.waitForExistence(timeout: long), "the Mac's session is not listed any more")
-        XCTAssertTrue(text(containing: "\(name) · server-project").waitForExistence(timeout: 10), "no group under the host's name")
+        // Its tmux session, "fake" like the Mac's: a group of its own, under the host's name.
+        XCTAssertTrue(text(containing: "\(name) · fake").waitForExistence(timeout: 10), "no group under the host's name")
         // The row above the list shows one host at a time, and all again.
         let chip = app.buttons.matching(NSPredicate(format: "identifier == 'host-chip' AND label CONTAINS %@", name)).firstMatch
         XCTAssertTrue(chip.waitForExistence(timeout: 5), "no \(name) above the list")

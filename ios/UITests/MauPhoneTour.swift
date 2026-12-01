@@ -21,6 +21,8 @@ final class MauPhoneTour: XCTestCase {
         app.launchEnvironment["MAU_TRACE"] = "1"
         // The tour reads the sessions by space; Recent opens first (for this launch only).
         app.launchArguments += ["-sessionsTab2", "spaces"]
+        // Every holder shown, whatever a demo test left hidden.
+        app.launchArguments += ["-hiddenHolders", ""]
         app.launch()
         XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 30), "no sessions")
         sleep(2)
