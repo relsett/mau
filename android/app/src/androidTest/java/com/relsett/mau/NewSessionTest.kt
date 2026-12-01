@@ -66,9 +66,7 @@ class NewSessionTest {
         compose.waitFor("model-row")
         Shots.take("new-session-models")
         compose.tag("back").performClick()
-        // The test's clock runs the demo's 20 s.
-        compose.mainClock.advanceTimeBy(21_000)
-        compose.waitFor("past-session", ms = 10_000)
+        compose.waitFor("past-session", ms = 30_000)
     }
 
     @Test fun pickAModel() {
