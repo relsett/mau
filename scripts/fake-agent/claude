@@ -11,7 +11,8 @@ MAU_CLAUDE_AGENTS_DIR set it writes a Claude-format transcript and registers its
   work [N]    → a turn of N s (default 3) with a running Bash step and a spinner line
                 ("✻ Working… (Ns · ↓ 1 tokens)"); lines typed meanwhile are queued and
                 absorbed mid-turn (queued_command); Ctrl+X Ctrl+S takes them at once
-                ("NOW: <line>"); Escape interrupts
+                ("NOW: <line>"); Escape interrupts and, like Claude Code stopped before it
+                answered, puts "work N" back into the box (Ctrl+U empties it)
   lines N     → prints N numbered lines (terminal history)
   chat N [T]  → writes N user/reply pairs to the transcript at once (a long chat)
   replay PATH → appends a real Claude transcript's messages to this one (a chat as it really
@@ -191,6 +192,12 @@ class Input:
                 return "\x18"
             if ch == "\x13":
                 continue
+            # Ctrl+U: deletes back to the start of the line (the whole box: it has one line).
+            if ch == "\x15":
+                self.buf = ""
+                if echo:
+                    write("\r\033[2K> ")
+                continue
             if ch in "\r\n":
                 line, self.buf = self.buf, ""
                 if echo:
@@ -275,7 +282,7 @@ def form(inp):
     write(text + "\r\n")
 
 
-def work(inp, seconds):
+def work(inp, seconds, prompt):
     title("⠂ " + NAME)
     reply("Working on it.")
     tid = tool("Bash", {"command": f"sleep {seconds}", "description": "Fake work"})
@@ -313,6 +320,8 @@ def work(inp, seconds):
         result(tid, "Interrupted by user", error=True)
         log({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "[Request interrupted by user]"}]}})
         write("INTERRUPTED\r\n")
+        # Like Claude Code stopped before it answered: the prompt goes back into the box.
+        inp.buf = prompt
     else:
         result(tid, "ok")
         reply("DONE")
@@ -360,7 +369,7 @@ def main():
                 ask(inp)
             elif words[0] == "work":
                 user(line)
-                work(inp, int(words[1]) if len(words) > 1 else 3)
+                work(inp, int(words[1]) if len(words) > 1 else 3, line)
             elif line == "form":
                 user(line)
                 form(inp)
@@ -488,7 +497,7 @@ def main():
                 time.sleep(float(os.environ.get("FAKE_WRITE_DELAY", "1.5")))
                 user(line)
                 reply(f"ECHO: {line}")
-            write("> ")
+            write("> " + inp.buf)
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, saved)
 

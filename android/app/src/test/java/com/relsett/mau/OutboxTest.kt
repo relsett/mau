@@ -261,17 +261,72 @@ class SentMessagesTest {
         assertTrue(s.outbox.isEmpty())
     }
 
-    @Test fun messageTheTranscriptSkippedGoesWhenANewerOneComes() {
+    /** The transcript moved on without this one: it says it did not reach the chat (Retry, Edit, Delete), instead of sitting as "Sent" under everything newer. */
+    @Test fun messageTheTranscriptSkippedSaysSoWhenANewerOneComes() {
         val s = SessionStore("s", null)
         s.apply(listOf(chat(msg(0, Role.ASSISTANT, "hello"), resume = 1, key = "k")))
         val sent = now - 20_000
         val o = Outgoing.new("lost in a dialog", now = sent)
         s.updateOutbox(listOf(o))
         s.delivered(o.id)
+        // Something else of yours, a moment after it: may still come (typed on the computer).
         s.apply(listOf(chat(msg(1, Role.USER, "typed on the Mac", sent + 1000), resume = 2)))
-        assertEquals(1, s.outbox.size)
+        assertEquals(listOf(false), s.outbox.map { it.failed })
         s.apply(listOf(chat(msg(2, Role.USER, "a later one", now), resume = 3)))
+        assertEquals(listOf(true), s.outbox.map { it.failed })
+        assertEquals(SessionStore.notInChat, s.outbox.single().error)
+        // A copy that comes after all still takes its place.
+        s.apply(listOf(chat(msg(3, Role.USER, "lost in a dialog", now), resume = 4)))
         assertTrue(s.outbox.isEmpty())
+    }
+
+    /** After Stop, Claude Code put the stopped prompt back and an older host typed the next message after it: the chat has the two joined. That copy is this message's. */
+    @Test fun aMessageJoinedToAnotherIsTakenByThatCopy() {
+        val s = SessionStore("s", null)
+        s.apply(listOf(chat(msg(0, Role.ASSISTANT, "hello"), resume = 1, key = "k")))
+        val sent = now - 60_000
+        s.updateOutbox(listOf(Outgoing.new("and now this", now = sent, deliveredAt = sent), Outgoing.new("ok", now = sent, deliveredAt = sent)))
+        s.apply(listOf(chat(msg(1, Role.USER, "Write a poem about catsand now this", now), resume = 2)))
+        assertEquals("a short one is not taken for the end of a word", listOf("ok"), s.outbox.map { it.text })
+        // Queued ones Claude takes together.
+        s.updateOutbox(listOf(Outgoing.new("first thing", now = sent, deliveredAt = sent), Outgoing.new("second thing", now = sent, deliveredAt = sent)))
+        s.apply(listOf(chat(msg(2, Role.USER, "first thing\nsecond thing", now), resume = 3)))
+        assertTrue(s.outbox.isEmpty())
+    }
+
+    /** A message the computer took before one that is already in the chat will not come: it says so (Retry, Edit, Delete), and Retry sends it as new. */
+    @Test fun aMessagePassedByALaterOneSaysSo() {
+        val s = SessionStore("s", null)
+        s.apply(listOf(chat(msg(0, Role.ASSISTANT, "hello"), resume = 1, key = "k")))
+        val sent = now - 60_000
+        val lost = Outgoing.new("lost in a dialog", now = sent, deliveredAt = sent + 1_000)
+        val later = Outgoing.new("a later one", now = sent + 30_000, deliveredAt = sent + 31_000)
+        // Its photos still going up: the computer takes it after the later one.
+        val slow = Outgoing.new("with photos", now = sent + 2_000, deliveredAt = sent + 40_000)
+        s.updateOutbox(listOf(lost, slow, later))
+        s.apply(listOf(chat(msg(1, Role.USER, "a later one", sent + 31_000), resume = 2)))
+        assertEquals(listOf("lost in a dialog", "with photos"), s.outbox.map { it.text })
+        assertEquals(listOf(true, false), s.outbox.map { it.failed })
+        assertEquals(SessionStore.notInChat, s.outbox[0].error)
+        assertTrue(s.retrying(lost.id))
+        val again = s.outbox[0]
+        assertNull(again.deliveredAt)
+        assertFalse(again.failed)
+        assertTrue(again.sentAt!! > sent)
+    }
+
+    /** Confirmed a quarter of an hour ago and never in the chat: it says so once the agent is not working (a long turn may still hold it queued). */
+    @Test fun aMessageNeverSeenForAQuarterOfAnHourSaysSo() {
+        val s = SessionStore("s", null)
+        val old = Outgoing.new("long ago", now = now - 1_001_000, deliveredAt = now - 1_000_000)
+        val recent = Outgoing.new("just now", deliveredAt = now)
+        s.updateOutbox(listOf(old, recent))
+        s.status = Status.WORKING
+        s.apply(listOf(chat(msg(0, Role.ASSISTANT, "news"), resume = 1, key = "k")))
+        assertEquals(listOf(false, false), s.outbox.map { it.failed })
+        s.status = Status.IDLE
+        s.apply(listOf(chat(msg(1, Role.ASSISTANT, "done"), resume = 2)))
+        assertEquals(listOf(true, false), s.outbox.map { it.failed })
     }
 
     @Test fun queuedMessagesTakeTheirOwnPlaces() {
@@ -284,6 +339,7 @@ class SentMessagesTest {
         s.delivered(b.id)
         s.apply(listOf(chat(msg(1, Role.USER, "first", now), resume = 2)))
         assertEquals(listOf("second"), s.outbox.map { it.text })
+        assertEquals("sent after the first: it comes next", listOf(false), s.outbox.map { it.failed })
         s.apply(listOf(chat(msg(2, Role.USER, "second", now), resume = 3)))
         assertTrue(s.outbox.isEmpty())
         assertEquals(setOf(1uL, 2uL), s.tookOver)

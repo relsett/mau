@@ -184,6 +184,9 @@ final class MauUITests: XCTestCase {
         stop.tap()
         XCTAssertTrue(text(containing: "Interrupted").waitForExistence(timeout: long), "no interrupt note")
         XCTAssertTrue(stop.waitForNonExistence(timeout: 10), "Stop still shown")
+        // The stopped prompt is back in the agent's box: the next message still goes as itself.
+        send("after the stop")
+        XCTAssertTrue(text(containing: "ECHO: after the stop").waitForExistence(timeout: long), "joined to the stopped prompt")
     }
 
     func test8_opensAtBottomAndJumps() {

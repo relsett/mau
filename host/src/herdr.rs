@@ -187,6 +187,11 @@ impl Herdr {
         self.call("pane.send_keys", json!({"pane_id": pane, "keys": ["Enter"]})).await.map(|_| ())
     }
 
+    /// Ctrl+U `times` over, in one call.
+    pub async fn kill_rows(&self, pane: &str, times: usize) -> Result<()> {
+        self.call("pane.send_keys", json!({"pane_id": pane, "keys": vec!["ctrl+u"; times]})).await.map(|_| ())
+    }
+
     pub async fn key(&self, pane: &str, key: &str) -> Result<()> {
         let name = match key {
             "Escape" => "esc",

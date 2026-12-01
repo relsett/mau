@@ -209,28 +209,33 @@ class SessionStore(val id: String, val storage: MacStorage?) {
         }
         // Your message reached the transcript: its copy there replaces the local one.
         if (outbox.any { it.deliveredAt != null }) {
-            val box = outbox.toMutableList()
-            var other: Long? = null
+            var box = outbox.toMutableList()
             for (item in new) {
                 if (item.role != Role.USER) continue
                 val said = normalized(item.text)
+                // Also one already said not to be in the chat: its copy came late after all.
                 val i = box.indexOfFirst { o -> o.deliveredAt != null && item.atMs >= since(o) && same(normalized(o.text), said) }
-                if (i < 0) {
-                    other = item.atMs
+                if (i >= 0) {
+                    val taken = box.removeAt(i)
+                    taken.images?.takeIf { it.isNotEmpty() }?.let { attachments = attachments + (item.idx to it) }
+                    tookOver += item.idx
+                    // The computer took these before this one, and the agent takes messages in order: it passed these by.
+                    box = box.map { o -> if ((o.deliveredAt ?: Long.MAX_VALUE) < (taken.deliveredAt ?: 0) && item.atMs > since(o) + 8_000) unseen(o) else o }.toMutableList()
                     continue
                 }
-                box[i].images?.takeIf { it.isNotEmpty() }?.let { attachments = attachments + (item.idx to it) }
-                tookOver += item.idx
-                box.removeAt(i)
+                // Went in one with others (queued ones taken together, or one joined to a prompt
+                // Claude put back after Stop, by an older host): this copy is theirs.
+                val theirs = box.filter { o -> o.deliveredAt != null && item.atMs >= since(o) && within(normalized(o.text), said) }.map { it.id }.toSet()
+                if (theirs.isNotEmpty()) {
+                    box.removeAll { it.id in theirs }
+                    tookOver += item.idx
+                    continue
+                }
+                // Not one of these: written well after a message was sent, it says the agent passed that one by.
+                box = box.map { o -> if (item.atMs > since(o) + 8_000) unseen(o) else o }.toMutableList()
             }
-            // A message written well after this one was sent, and not this one: the agent takes
-            // messages in order, so it will never show this one (a dialog took the keys, or it
-            // was rewritten). Kept, it would sit under everything newer.
-            other?.let { o -> box.removeAll { it.deliveredAt != null && o > since(it) + 8_000 } }
-            // Delivered long ago and never seen in the transcript (no chat, or rewritten).
-            val now = System.currentTimeMillis()
-            box.removeAll { (it.deliveredAt ?: now) < now - 900_000 }
-            updateOutbox(box)
+            // A turn may hold a queued message back for long.
+            updateOutbox(if (status == Status.WORKING) box else unseenLong(box))
         }
         var needsSort = false
         for (item in new) {
@@ -310,10 +315,13 @@ class SessionStore(val id: String, val storage: MacStorage?) {
         updateOutbox(outbox.map { if (it.id == id) it.copy(failed = true, error = why) else it })
     }
 
-    /** Retry: a new attempt, with a new time for the computer's age check. False if it is no longer here. */
+    /**
+     * Retry: a new attempt, with a new time for the computer's age check. On its way again: only a
+     * copy from now on is this one (one the chat passed by had one). False if it is no longer here.
+     */
     fun retrying(id: java.util.UUID, now: Long = System.currentTimeMillis()): Boolean {
         if (outbox.none { it.id == id }) return false
-        updateOutbox(outbox.map { if (it.id == id) it.copy(failed = false, error = null, sentMs = now) else it })
+        updateOutbox(outbox.map { if (it.id == id) it.copy(failed = false, error = null, deliveredAt = null, sentAt = now, sentMs = now) else it })
         return true
     }
 
@@ -363,8 +371,29 @@ class SessionStore(val id: String, val storage: MacStorage?) {
 
         private fun since(o: Outgoing): Long = (o.sentAt ?: 0L) - 5_000
 
+        /** "It didn't reach the chat." in the app's language (set at launch). */
+        var notInChat = "It didn't reach the chat."
+
+        /**
+         * A message the computer has that the chat passed by (a dialog took the keys, or it was
+         * rewritten), or that it has not shown for a quarter of an hour while the agent was not
+         * working, will not show any more: it says so and offers Retry, Edit and Delete,
+         * rather than sitting as "Sent" under everything newer. A copy that still comes takes its place.
+         */
+        private fun unseen(o: Outgoing): Outgoing = if (o.deliveredAt == null || o.failed) o else o.copy(failed = true, error = notInChat)
+
+        private fun unseenLong(box: List<Outgoing>, now: Long = System.currentTimeMillis()): List<Outgoing> =
+            box.map { o -> if (o.deliveredAt != null && o.deliveredAt < now - 900_000) unseen(o) else o }
+
         /** Photo paths and "[Image #1]" marks do not count: the transcript has one where we had the other. */
         private fun normalized(s: String): String = Uploads.strip(s).first.split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ")
+
+        /**
+         * `a` is one of the messages that went in `b`: a whole run of its words, or its end (a message
+         * typed after another text without a break; long enough not to be any word's end).
+         */
+        private fun within(a: String, b: String): Boolean =
+            a.isNotEmpty() && a != b && (" $b ".contains(" $a ") || (a.length > 10 && b.endsWith(a)))
 
         private fun same(a: String, b: String): Boolean =
             a == b || (a.length > 40 && b.startsWith(a.take(60))) || (b.length > 40 && a.startsWith(b.take(60)))
