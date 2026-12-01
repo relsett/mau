@@ -90,6 +90,8 @@ is AGPL.
   it, even on the same network. Once they are connected, iroh looks for a direct path (same
   network, or hole punching across networks) and moves the traffic there when it finds one;
   otherwise it stays on the relay, which forwards encrypted packets it cannot read.
+  Ours is two relays in different datacenters, one to you: the computer listens on the first,
+  and on the second while it cannot reach the first; the phone looks for it on both.
 - **The computer.** `mau-host` finds the agents' panes in Herdr workspaces (and plain tmux),
   reads their transcripts and Claude Code hooks to know what each one is doing, and types what
   you send into the pane.
@@ -192,7 +194,18 @@ the app (Settings → Relays), as in [Your own relay](#your-own-relay). A host b
 says so when it starts on our relay.
 
 For local testing, `MAU_RELAY_URL` replaces our relay at run time on both sides (for example,
-a relay started with `iroh-relay --dev`).
+a relay started with `iroh-relay --dev`), and `MAU_RELAY_FALLBACK_URL` our second one (none
+when only `MAU_RELAY_URL` is set; empty: none).
+
+Ours is two relays with the same token, `relay.driftstatic.com` and `relay-ru.driftstatic.com`
+(`RELAY_URL`, `RELAY_FALLBACK_URL` in `core/src/lib.rs`), one to the person: a pairing code
+names neither, and the app lists them as one. The host listens on the first; when the first
+has kept it out for 30 s and the second lets it in, it moves there with the same identity, looks
+at the first every minute and goes back once it answers twice in a row (`relay::Fallback` in
+`host/src/relay.rs`). It never leaves for the second when the first turns it away (a wrong
+token, the relay license), nor when you picked a relay of your own. Phones look for a host on
+ours on both, two tries each, and keep looking first where they last found it. Apps from before
+look only on the first, so they reach a host only while it is there.
 
 ### The Mac host
 
@@ -273,6 +286,13 @@ the push server's and Caddy's go to the journal namespace `mau` and are kept 14 
 ```sh
 MAU_DEPLOY_HOST=user@your.server relay/deploy
 ```
+
+Our second relay sits on a server that serves other sites too, so `relay/deploy-ru`
+(`relay/deploy` with `MAU_RELAY_ONLY=1`) installs the relay alone: a Caddy site with neither the
+push server nor the downloads (`mau-relay-only.caddy`), Caddy reloaded but never restarted and
+its logs left where they are, no per-address limit on 443, and UDP 7842 let in by a unit of its
+own (`mau-relay-udp.service`) instead of an edit of `/etc/nftables.conf`. It takes the first
+relay's token and never makes one.
 
 **Push server** (`push/`, optional). `mau-push` signs APNs requests with your APNs key (`.p8`
 from your Apple Developer account) for your app's bundle ID (`MAU_APNS_TOPIC`,
