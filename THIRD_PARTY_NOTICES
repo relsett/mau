@@ -12,7 +12,7 @@ CONTENTS
 1. Swift packages (iPhone app)
 2. Speech model (downloaded on request, not part of the app binary)
 3. Rust crates (iPhone app and Mac host)
-4. Notices: Tailscale, MPL-2.0 source availability, modified crates
+4. Notices: whisper.cpp, Tailscale, MPL-2.0 source availability, modified crates
 5. License texts of the Rust crates
 
 ==============================================================================
@@ -270,6 +270,11 @@ Core ML conversion by Argmax (https://huggingface.co/argmaxinc/whisperkit-coreml
 The model is not part of the app: when you turn on on-device dictation, your Mac
 downloads it from Hugging Face and copies it to your iPhone.
 Whisper: https://github.com/openai/whisper
+
+Whisper large-v3 turbo, 8-bit (ggml-large-v3-turbo-q8_0), by OpenAI, in the ggml
+conversion of whisper.cpp (https://huggingface.co/ggerganov/whisper.cpp, MIT). Not part
+of the Mac host either: it downloads it from Hugging Face for the first dictation it
+transcribes itself.
 
 ------------------------------------------------------------------------------
 MIT License
@@ -566,6 +571,8 @@ A = the iPhone app (mau-core), H = the Mac host (mau-host).
   AH  utf_types 1.0.0                      Apache-2.0 OR MIT
   AH  want 0.3.2                           MIT
   AH  webpki-roots 1.0.11                  CDLA-Permissive-2.0
+   H  whisper-rs 0.16.0                    Unlicense
+   H  whisper-rs-sys 0.15.0                Unlicense
   AH  winnow 1.0.5                         MIT
   AH  writeable 0.6.4                      Unicode-3.0
   AH  xml-rs 0.8.29                        MIT
@@ -603,10 +610,38 @@ Cargo.toml, whose standard texts appear in section 5 under other crates:
   uniffi_macros 0.32.2: MPL-2.0 (https://github.com/mozilla/uniffi-rs)
   uniffi_meta 0.32.2: MPL-2.0 (https://github.com/mozilla/uniffi-rs)
   uniffi_pipeline 0.32.2: MPL-2.0 (https://github.com/mozilla/uniffi-rs)
+  whisper-rs-sys 0.15.0: Unlicense (https://codeberg.org/tazz4843/whisper-rs)
 
 ==============================================================================
 4. NOTICES
 ==============================================================================
+
+whisper-rs-sys 0.15.0 (H) carries and builds whisper.cpp and ggml
+(https://github.com/ggml-org/whisper.cpp), MIT License:
+
+------------------------------------------------------------------------------
+MIT License
+
+Copyright (c) 2023-2024 The ggml authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+------------------------------------------------------------------------------
 
 iroh (vendor/iroh) includes code derived from Tailscale:
 
@@ -3292,6 +3327,36 @@ agreement.
 5.4. "Results" means any outcome obtained by computational analysis
 of Data, including for example machine learning models and models'
 insights.
+
+------------------------------------------------------------------------------
+Used by: whisper-rs 0.16.0
+(file: LICENSE)
+------------------------------------------------------------------------------
+
+This is free and unencumbered software released into the public domain.
+
+Anyone is free to copy, modify, publish, use, compile, sell, or
+distribute this software, either in source code form or as a compiled
+binary, for any purpose, commercial or non-commercial, and by any
+means.
+
+In jurisdictions that recognize copyright laws, the author or authors
+of this software dedicate any and all copyright interest in the
+software to the public domain. We make this dedication for the benefit
+of the public at large and to the detriment of our heirs and
+successors. We intend this dedication to be an overt act of
+relinquishment in perpetuity of all present and future rights to this
+software under copyright law.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS BE LIABLE FOR ANY CLAIM, DAMAGES OR
+OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+OTHER DEALINGS IN THE SOFTWARE.
+
+For more information, please refer to <https://unlicense.org>
 
 ------------------------------------------------------------------------------
 Used by: xml-rs 0.8.29

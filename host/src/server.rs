@@ -58,13 +58,15 @@ pub struct Kept {
     /// longer than its wait.
     created: Arc<Attempts<Result<String, String>>>,
     models: Arc<crate::models::Models>,
+    /// The speech model for dictation, loaded or not.
+    speech: Arc<crate::speech::Speech>,
     /// Who may start a handshake now: strangers cannot pile up handshakes.
     handshakes: Arc<Gate>,
 }
 
 impl Default for Kept {
     fn default() -> Self {
-        Kept { sent: Default::default(), created: Default::default(), models: Default::default(), handshakes: Arc::new(Gate::new(HANDSHAKES, HANDSHAKES_EACH)) }
+        Kept { sent: Default::default(), created: Default::default(), models: Default::default(), speech: Default::default(), handshakes: Arc::new(Gate::new(HANDSHAKES, HANDSHAKES_EACH)) }
     }
 }
 
@@ -132,6 +134,7 @@ pub struct Server {
     sent: Arc<Attempts<()>>,
     created: Arc<Attempts<Result<String, String>>>,
     models: Arc<crate::models::Models>,
+    speech: Arc<crate::speech::Speech>,
     handshakes: Arc<Gate>,
     /// The relay this endpoint listens on.
     relay: mau_core::Relay,
@@ -172,6 +175,7 @@ impl Server {
             sent: kept.sent,
             created: kept.created,
             models: kept.models,
+            speech: kept.speech,
             handshakes: kept.handshakes,
         })
     }
@@ -475,6 +479,7 @@ async fn handle(server: Arc<Server>, phone: &str, send: SendStream, mut recv: Re
             let scope = file_scope(&server, &id).await;
             send_agent_file(blocking(move || files::find(&path, &scope)).await.and_then(|r| r), have, send).await
         }
+        Request::Transcribe { size, languages } => transcribe(&server, size, languages, send, recv).await,
         req => {
             let r = one_reply(&server, phone, req, &mut recv).await;
             reply(send, r).await
@@ -572,7 +577,7 @@ async fn one_reply(server: &Server, phone: &str, req: Request, recv: &mut RecvSt
         Request::Upload { name, size } => reply_with(upload(&name, size, recv).await, |path| Reply::Uploaded { path }),
         Request::Dictation { id, at, text, engine, size } => to_reply(keep_dictation(&id, at, &text, &engine, size, recv).await),
         // Answered in `handle`.
-        Request::WatchSessions | Request::Watch { .. } | Request::ModelFile { .. } | Request::Image { .. } | Request::File { .. } => {
+        Request::WatchSessions | Request::Watch { .. } | Request::ModelFile { .. } | Request::Image { .. } | Request::File { .. } | Request::Transcribe { .. } => {
             Reply::Err { message: "not a one-reply request".into() }
         }
     }
@@ -983,6 +988,99 @@ async fn receive(path: &Path, size: u64, recv: &mut RecvStream) -> Result<()> {
         let _ = tokio::fs::remove_file(&tmp).await;
     }
     r
+}
+
+/// How often a phone waiting for its text hears from us (`Reply::Preparing`,
+/// `Reply::Transcribing`): well within its patience (`TRANSCRIBE_STALL` in the core).
+const SPEECH_NEWS: Duration = Duration::from_secs(3);
+/// The longest a take may stop arriving before it is given up.
+const TAKE_STALL: Duration = Duration::from_secs(30);
+
+/// A take turned into text (`Request::Transcribe`): read into memory, the model fetched if
+/// need be and then run, with news for the phone every few seconds from the start. A phone
+/// that goes away stops it. Nothing of the take or its text is written down or logged.
+async fn transcribe(server: &Server, size: u64, languages: Vec<String>, mut send: SendStream, mut recv: RecvStream) -> Result<()> {
+    use std::sync::atomic::Ordering;
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let work = async {
+        // The whole take first: a phone cut off while it sends would think the host too old.
+        let wav = with_news(&mut send, &stop, receive_take(size, &mut recv)).await?;
+        if let Some(why) = crate::speech::unsupported() {
+            anyhow::bail!("{why}");
+        }
+        let take = crate::speech::samples(&wav)?;
+        drop(wav);
+        let model = speech_model(server, &mut send).await?;
+        proto::write(&mut send, &Reply::Transcribing).await?;
+        with_news(&mut send, &stop, server.speech.transcribe(model, take, languages, stop.clone())).await
+    };
+    let r = work.await;
+    // A take the phone gave up on is not answered (and not an error worth a line).
+    if stop.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    reply(send, reply_with(r, |heard| Reply::Heard { heard })).await
+}
+
+/// Runs `work`, telling the phone `Transcribing` every few seconds. A phone that no longer
+/// listens sets `stop`, and `work` is dropped (a take that runs sees `stop` and ends).
+async fn with_news<T>(send: &mut SendStream, stop: &std::sync::atomic::AtomicBool, work: impl std::future::Future<Output = Result<T>>) -> Result<T> {
+    tokio::pin!(work);
+    loop {
+        tokio::select! {
+            r = &mut work => return r,
+            _ = tokio::time::sleep(SPEECH_NEWS) => {
+                if proto::write(send, &Reply::Transcribing).await.is_err() {
+                    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                    anyhow::bail!("the phone went away");
+                }
+            }
+        }
+    }
+}
+
+/// The take's bytes, all of them (a few MB: 10 minutes are 19 MB). One that stops arriving
+/// for `TAKE_STALL` is given up.
+async fn receive_take(size: u64, recv: &mut (impl tokio::io::AsyncRead + Unpin)) -> Result<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    anyhow::ensure!(size <= proto::MAX_TRANSCRIBE, "longer than 10 minutes");
+    let mut wav = Vec::with_capacity(size as usize);
+    // One byte more than announced, to tell a phone that sends too much.
+    let mut body = recv.take(size + 1);
+    loop {
+        let Ok(read) = tokio::time::timeout(TAKE_STALL, body.read_buf(&mut wav)).await else {
+            anyhow::bail!("take cut short ({} of {size} bytes)", wav.len());
+        };
+        if read? == 0 {
+            break;
+        }
+    }
+    anyhow::ensure!(wav.len() as u64 <= size, "more bytes than announced");
+    anyhow::ensure!(wav.len() as u64 == size, "take cut short ({} of {size} bytes)", wav.len());
+    Ok(wav)
+}
+
+/// Where the speech model is once the Mac has it, checked; meanwhile the phone hears how far
+/// the download (or the check) is. A download that failed is said even when another request
+/// for the model heard of it first (and started it again).
+async fn speech_model(server: &Server, send: &mut SendStream) -> Result<PathBuf> {
+    let name = crate::speech::MODEL;
+    let mut first = None;
+    loop {
+        let info = server.models.info(name)?;
+        if info.ready {
+            return crate::models::Models::local(name, &info.files[0].path);
+        }
+        if let Some(e) = info.error {
+            anyhow::bail!("speech model: {e}");
+        }
+        let (attempt, failed) = server.models.attempt(name);
+        if *first.get_or_insert(attempt) != attempt {
+            anyhow::bail!("speech model: {}", failed.as_deref().unwrap_or("the download failed"));
+        }
+        proto::write(send, &Reply::Preparing { done: info.done, total: info.total }).await?;
+        tokio::time::sleep(SPEECH_NEWS).await;
+    }
 }
 
 /// Dictations kept for training speech models: `<id>.wav` and a line per take in
@@ -1596,6 +1694,18 @@ mod tests {
         assert!(super::mentions(&f, "/tmp/a.png"));
         assert!(!super::mentions(&f, "/tmp/b.png"));
         let _ = std::fs::remove_file(&f);
+    }
+
+    #[tokio::test]
+    async fn a_take_arrives_whole_or_not_at_all() {
+        let wav = vec![7u8; 1000];
+        assert_eq!(super::receive_take(1000, &mut wav.as_slice()).await.unwrap(), wav);
+        let e = super::receive_take(1001, &mut wav.as_slice()).await.unwrap_err();
+        assert!(e.to_string().contains("cut short"), "{e}");
+        let e = super::receive_take(999, &mut wav.as_slice()).await.unwrap_err();
+        assert!(e.to_string().contains("more bytes"), "{e}");
+        let e = super::receive_take(mau_core::proto::MAX_TRANSCRIBE + 1, &mut wav.as_slice()).await.unwrap_err();
+        assert!(e.to_string().contains("10 minutes"), "{e}");
     }
 
     #[test]
