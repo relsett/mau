@@ -378,11 +378,20 @@ Fake agent, simulator UI tests against a real host, UI tests on the real phone, 
 - Code: `scripts/fake-agent/claude`, `scripts/test-ios`, `scripts/phone-test`, `scripts/shots-sheet`, `scripts/summarize-run`, `.github/workflows/ci.yml`, `.github/workflows/cla.yml`
 - Tests: `MauUITests`, `MauLiveTests`, `MauPhoneTests`, `MauPhoneTour`, `e2e_tmux_fake_agent`
 
-### Android app (early work)
-The port of the phone app to Android: Kotlin and Jetpack Compose on the same `mau-core`, through UniFFI's Kotlin bindings. So far a pasted pairing code and the live session list. The phone's key is in the app's preferences until the Keystore takes it. In Kotlin the text of `MauError::Rejected`/`Failed` is `text` (`core/uniffi.toml`), as `message` clashes with Throwable's.
-A code that is not one, or a computer that turns the phone away, brings back the pairing screen with one line saying why; no connection says so with Try again; being online is not said. The link lives in a ViewModel (one connection across rotations), wakes on resume and on network changes.
-- Code: `scripts/build-android-core`, `scripts/test-android`, `core/uniffi.toml`, `android/` (`app/src/main/java/com/relsett/mau/MainActivity.kt`, `res/values*/strings.xml`)
-- Tests: UI `PairingTest.aBadCodeStaysOnPairing` (`scripts/test-android`, on the phone); pairing with the Mac and the session list checked by hand
+### Android app: shell
+The port of the phone app to Android: Kotlin and Jetpack Compose on the same `mau-core`, through UniFFI's Kotlin bindings (package `com.relsett.mau.core`; in Kotlin the text of `MauError::Rejected`/`Failed` is `text`, `core/uniffi.toml`, as `message` clashes with Throwable's). Its files follow the iOS app's so features port file by file: `AppModel` (app-scoped in `MauApplication`, one method per action, state as StateFlows), `Backend` with `LiveBackend` and `DemoBackend` (methods a later screen needs throw `NotYet`), a `Connection` per computer with `HostID` routing for the others (`ExtraHost`), `SessionList`, `MacStorage` (only the session list so far). Screens in `ui/`: Compose Navigation, Material 3 with Mau's palette in light and dark.
+- Code: `scripts/build-android-core`, `scripts/test-android`, `core/uniffi.toml`, `android/app/src/main/java/com/relsett/mau/` (`AppModel.kt`, `MauApplication.kt`, `MainActivity.kt`, `Launch.kt`, `Backend.kt`, `Connection.kt`, `Hosts.kt`, `HostID.kt`, `SessionList.kt`, `MacStorage.kt`, `Format.kt`, `LinkState.kt`, `ui/Root.kt`, `ui/Theme.kt`, `ui/Common.kt`), `res/values*/strings.xml` (the iOS words, "phone" for "iPhone")
+- Tests: unit `HostIDTest`, `ListTest` (`./gradlew testDebugUnitTest`); UI `DemoTest` (`scripts/test-android`)
+
+### Android: pairing, identity & computers
+Pairing as on iOS: the QR scanned with CameraX and ZXing (no Google Play services; read inverted too, for a dark terminal) or the code pasted from the scanner's one button; the trial line before the first pairing; "Try the demo". A new computer replaces the primary only once it lets the phone in (30 s, else "didn't answer"); refused or not a code, the pairing screen says why in one line. Settings → Computers lists the primary and the others: rename, forget (asked to forget the phone first), add one (connecting, connected, or why not). The phone's identity per computer (`phone-key`, `phone-key.next` while switching, `phone-key.<16 hex>` per other computer, `phone-key.test` for a test's `MAU_TICKET`/`MAU_UNPAIRED`) and the tickets are sealed with AES-GCM under an Android Keystore key, in `noBackupFilesDir`; backups are off. A new identity after Forget. Unlike the keychain, all of it goes with an uninstall, so there is no stale identity to drop.
+- Code: `android/app/src/main/java/com/relsett/mau/` (`SecretStore.kt`, `HostsFile.kt`, `Tickets.kt`, `QrDecoder.kt`, `AppModel.kt` pairing and other computers, `ui/PairingScreen.kt`, `ui/ScannerScreen.kt`, `ui/SettingsScreen.kt`, `ui/ComputersScreen.kt`), `AndroidManifest.xml`, `res/xml/no_backup.xml`
+- Tests: unit `SecretStoreTest`, `IdentityTest`, `HostsFileTest`, `TicketsTest`, `QrDecoderTest`; UI `PairingTest`, `ComputersTest` (computers that are nowhere: rename, add and cancel, forget); pairing with a real host checked by hand
+
+### Android: sessions list (basic)
+The sessions by Herdr space (Herdr's order) and folder, each card with its title (no status glyph), how long ago, its agent and how it stands (the waiting cat, a spinner while working). The connection line under the title: "Connecting…" only when it lasts, nothing when online, "No connection" with Try again. The demo's card leads back to pairing; the unpaired card offers Scan again or Forget. Tabs, unread, search, limits, folding and the host filter come with the full list.
+- Code: `android/app/src/main/java/com/relsett/mau/ui/SessionsScreen.kt`, `SessionList.kt`, `Demo.kt` (the demo's sessions, limits and chats)
+- Tests: unit `ListTest`; UI `DemoTest`
 
 ### iOS build, website & assets
 Rust core xcframework + Swift bindings, XcodeGen project; landing page and privacy policy (GitHub Pages); license, CLA, SECURITY.md, notices; icon candidates from OpenRouter.
