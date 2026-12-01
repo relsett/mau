@@ -31,6 +31,14 @@ server's license check reachable from the second over HTTPS (a change on the fir
 the second relay asking it through a tunnel.
 - Code: `relay/config.toml` (`[access]`), `relay/deploy-ru`, `push/license.go`.
 
+### Caddy's logs on our second relay's server are kept as that server keeps them
+On the first relay's server Caddy logs into the "mau" journal namespace, kept 14 days as the
+privacy policy says (`relay/caddy-logs.conf`). On the second its Caddy is not ours to restart, so
+its error lines for the relay's site (a client's address when the relay behind it does not answer,
+seen while it started) go to the system journal, kept by size, not by days. The relay's own logs
+are in the "mau" namespace on both.
+- Code: `relay/deploy` (`MAU_RELAY_ONLY`).
+
 ### Our second relay has no per-address connection limit
 On the first relay's server nftables lets one address hold at most 64 connections to 443
 (`relay/mau-relay.nft`). The second shares 443 with other sites, whose clients would count
