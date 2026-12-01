@@ -5,8 +5,8 @@ import java.io.File
 /**
  * What the phone keeps about one computer's sessions, under that computer's id
  * (ios/App/MacStorage.swift). So far the session list as last seen, shown at launch until the
- * computer answers, and what you have read; drafts, the outbox and cached chats come with the
- * session screen. Forgetting the computer wipes it all.
+ * computer answers, what you have read, and the session screen's cached chats, drafts and outbox.
+ * Forgetting the computer wipes it all.
  *
  * It lives in `noBackupFilesDir`: what agents are called and where they work stays on the phone.
  */
@@ -69,7 +69,7 @@ class MacStorage(
         if (alive.isEmpty() || wiped) return emptySet()
         val seen = seen.toMutableMap()
         val chatOf = (chatDir.listFiles() ?: emptyArray()).associateBy { decode(it.name) }
-        val known = seen.keys + chatOf.keys
+        val known = seen.keys + chatOf.keys + listed("drafts") + listed("outbox")
         val missing = missing.filterKeys { it in known && !lives(it, alive) }.toMutableMap()
         val gone = mutableSetOf<String>()
         for (id in known) {
@@ -82,10 +82,14 @@ class MacStorage(
             if (now - since < GRACE_MS) continue
             seen.remove(id)
             chatOf[id]?.delete()
+            // What you typed stays (a draft, a message that did not reach the computer): you decide about those.
+            if (hasTyped(id)) continue
+            File(File(dataDir, "drafts"), fileName(id)).delete()
+            File(File(dataDir, "outbox"), fileName(id)).delete()
             missing.remove(id)
             gone += id
         }
-        if (gone.isNotEmpty()) this.seen = seen
+        if (seen.size != this.seen.size) this.seen = seen
         this.missing = missing
         return gone
     }
@@ -134,9 +138,68 @@ class MacStorage(
         write(data, chatFile(session))
     }
 
+    // What you typed (SessionStore): drafts and messages not yet confirmed, per session.
+
+    private val drafts = HashMap<String, Pair<String, String?>>()
+
+    /** What you were typing in `session`, and the session it was (`SessionInfo.instance`, if known). */
+    fun draft(session: String): String? = draftOf(session).first.ifEmpty { null }
+
+    fun draftInstance(session: String): String? = draftOf(session).second
+
+    private fun draftOf(session: String): Pair<String, String?> {
+        drafts[session]?.let { return it }
+        val raw = File(File(dataDir, "drafts"), fileName(session)).takeIf { it.exists() }?.let { runCatching { it.readText() }.getOrNull() } ?: ""
+        // "\u0001<instance>\u0002<text>" when the session was known; the text alone before.
+        val d = if (raw.startsWith("\u0001") && raw.indexOf('\u0002') > 0) raw.substring(raw.indexOf('\u0002') + 1) to raw.substring(1, raw.indexOf('\u0002')) else raw to null
+        drafts[session] = d
+        return d
+    }
+
+    fun setDraft(text: String, session: String, instance: String? = null) {
+        if (wiped || drafts[session] == (text to instance)) return
+        drafts[session] = text to instance
+        File(dataDir, "drafts").mkdirs()
+        val data = if (text.isEmpty()) null else ((instance?.let { "\u0001$it\u0002" } ?: "") + text).toByteArray()
+        write(data, File(File(dataDir, "drafts"), fileName(session)))
+    }
+
+    fun outbox(session: String): ByteArray? =
+        File(File(dataDir, "outbox"), fileName(session)).takeIf { it.exists() }?.let { runCatching { it.readBytes() }.getOrNull() }
+
+    fun setOutbox(data: ByteArray?, session: String) {
+        if (wiped) return
+        File(dataDir, "outbox").mkdirs()
+        write(data, File(File(dataDir, "outbox"), fileName(session)))
+    }
+
+    /** The computer's file name of an upload → ours, for messages that name the path. */
+    var uploads: Map<String, String>
+        get() = uploadsKept ?: (File(dataDir, "uploads").takeIf { it.exists() }?.let { f ->
+            runCatching { f.readLines().mapNotNull { l -> l.split('\t').takeIf { it.size == 2 }?.let { it[0] to it[1] } }.toMap() }.getOrNull()
+        } ?: emptyMap()).also { uploadsKept = it }
+        set(value) {
+            if (wiped) return
+            uploadsKept = value
+            write(if (value.isEmpty()) null else value.entries.joinToString("\n") { "${it.key}\t${it.value}" }.toByteArray(), File(dataDir, "uploads"))
+        }
+    /** `uploads` as read once: every change of a chat asks for it. */
+    private var uploadsKept: Map<String, String>? = null
+
+    /** The sessions with a file of `kind`. */
+    private fun listed(kind: String): Set<String> = (File(dataDir, kind).list() ?: emptyArray()).mapTo(HashSet()) { decode(it) }
+
+    /** A draft, or a message that has not reached the computer. */
+    private fun hasTyped(session: String): Boolean {
+        if (!draft(session).isNullOrEmpty()) return true
+        val box = outbox(session)?.let(Outgoing::decode) ?: return false
+        return box.any { it.deliveredAt == null }
+    }
+
     /** Everything about this computer. */
     fun wipe() {
         wiped = true
+        drafts.clear()
         seenKept = emptyMap()
         missingKept = emptyMap()
         dataDir.deleteRecursively()
@@ -161,6 +224,21 @@ class MacStorage(
         }
 
         fun decode(name: String): String = runCatching { java.net.URLDecoder.decode(name.replace("+", "%2B"), "UTF-8") }.getOrDefault(name)
+
+        /**
+         * The photos and files of messages that have not reached a computer (any computer's: one
+         * being switched to keeps its own).
+         */
+        fun unsentUploads(root: File): Set<String>? {
+            val names = HashSet<String>()
+            for (mac in root.listFiles() ?: emptyArray()) for (f in File(mac, "outbox").listFiles() ?: emptyArray()) {
+                // One that can't be read now may hold photos still to go: nothing is let go then.
+                val data = runCatching { f.readBytes() }.getOrNull() ?: return null
+                val box = Outgoing.decode(data) ?: continue
+                for (o in box) if (o.deliveredAt == null) names += o.images ?: emptyList()
+            }
+            return names
+        }
 
         /** A subagent "id#agent" lives as long as its session. */
         private fun lives(id: String, alive: Set<String>) = id.substringBefore('#') in alive

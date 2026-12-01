@@ -78,10 +78,10 @@ class SessionStoreTest {
     @Test fun aNewDayStartsWithItsDay() {
         val day = 86_400_000L
         val now = System.currentTimeMillis()
-        val blocks = Block.make(listOf(msg(0, Role.USER, "a", now - 3 * day), msg(1, Role.ASSISTANT, "b", now - 3 * day + 1000), msg(2, Role.USER, "c", now)), emptyMap(), now)
+        val blocks = Block.make(listOf(msg(0, Role.USER, "a", now - 3 * day), msg(1, Role.ASSISTANT, "b", now - 3 * day + 1000), msg(2, Role.USER, "c", now)), emptyMap(), emptyMap(), now)
         assertEquals(listOf(true, false, true), blocks.map { it.day != null })
         // Today's chat says no day above its first message.
-        assertNull(Block.make(listOf(msg(0, Role.USER, "a", now)), emptyMap(), now)[0].day)
+        assertNull(Block.make(listOf(msg(0, Role.USER, "a", now)), emptyMap(), emptyMap(), now)[0].day)
     }
 
     @Test fun theTurnsChangesAreSinceYourLastMessage() {

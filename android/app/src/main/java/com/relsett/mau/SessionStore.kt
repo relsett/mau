@@ -73,6 +73,15 @@ class SessionStore(val id: String, val storage: MacStorage?) {
     var pendingChoice by mutableStateOf<String?>(null)
     /** The commands sent with a message's run button ("<idx> <command>"), while the app runs. */
     var ran by mutableStateOf<Set<String>>(emptySet())
+    /** Your messages not yet in the transcript: on their way, sent, or failed with a Retry. Kept on disk. */
+    var outbox by mutableStateOf<List<Outgoing>>(emptyList())
+        private set
+    /** Text handed back to the composer (Edit on an unsent message). */
+    var injected by mutableStateOf<String?>(null)
+    /** Its attachments, handed back with it. */
+    var injectedImages by mutableStateOf<List<String>>(emptyList())
+    /** The agent waits for your words (you answered "No, and tell it…"): focus the field. */
+    var wantsText by mutableStateOf(false)
 
     // Watching
 
@@ -83,7 +92,71 @@ class SessionStore(val id: String, val storage: MacStorage?) {
 
     init {
         loadChat()
+        storage?.outbox(id)?.let(Outgoing::decode)?.let { saved ->
+            // Whatever was in flight when the app died did not get a confirmation. One still on
+            // its way in this run (this store was let go and made again meanwhile) is not failed:
+            // its delivery reports to this store when it ends.
+            outbox = saved.map { o -> if (o.deliveredAt == null && o.id !in inFlight) o.copy(failed = true) else o }
+        }
     }
+
+    /** Changes the outbox, and keeps it on disk. */
+    fun updateOutbox(box: List<Outgoing>) {
+        if (box == outbox) return
+        outbox = box
+        storage?.setOutbox(if (box.isEmpty()) null else Outgoing.encode(box), id)
+    }
+
+    /** What you were typing here. */
+    var draft: String
+        get() = storage?.draft(id) ?: ""
+        set(value) {
+            storage?.setDraft(value, id, instance)
+        }
+
+    /** The session behind this id as the computer lists it (`SessionInfo.instance`): what is sent here is marked with it. */
+    var instance: String? = null
+        private set
+    /** The session that had this id before the phone started a new one under it: a list that still shows it is older than the start. */
+    private var replaced: String? = null
+
+    /**
+     * The computer lists `instance` under this id. What was written to an earlier session with the
+     * same id goes (Herdr hands a closed pane's id out again); what was written before anyone
+     * knew (null) is this session's from now on.
+     */
+    fun belongs(instance: String) {
+        if (instance == replaced) return
+        replaced = null
+        this.instance = instance
+        // A draft is its session's too: one left by an earlier session under this id goes, one from before anyone knew is this one's.
+        storage?.let { st ->
+            val text = st.draft(id) ?: ""
+            when (st.draftInstance(id)) {
+                instance -> {}
+                null -> if (text.isNotEmpty()) st.setDraft(text, id, instance)
+                else -> st.setDraft("", id)
+            }
+        }
+        updateOutbox(outbox.mapNotNull { o ->
+            when {
+                o.id in inFlight || o.instance == instance -> o
+                o.instance == null -> o.copy(instance = instance)
+                else -> null
+            }
+        })
+    }
+
+    /** The phone started a new session under this id: what was kept under it is an earlier session's. */
+    fun startedAnew() {
+        replaced = instance
+        instance = null
+        storage?.setDraft("", id)
+        updateOutbox(outbox.filter { it.id in inFlight })
+    }
+
+    /** A message of this session is on its way: the store is not let go meanwhile. */
+    val sending: Boolean get() = outbox.any { it.id in inFlight }
 
     /** Where a watch starts. */
     val chatFrom: ULong get() = resume
@@ -134,6 +207,31 @@ class SessionStore(val id: String, val storage: MacStorage?) {
             attachments = emptyMap()
             tookOver.clear()
         }
+        // Your message reached the transcript: its copy there replaces the local one.
+        if (outbox.any { it.deliveredAt != null }) {
+            val box = outbox.toMutableList()
+            var other: Long? = null
+            for (item in new) {
+                if (item.role != Role.USER) continue
+                val said = normalized(item.text)
+                val i = box.indexOfFirst { o -> o.deliveredAt != null && item.atMs >= since(o) && same(normalized(o.text), said) }
+                if (i < 0) {
+                    other = item.atMs
+                    continue
+                }
+                box[i].images?.takeIf { it.isNotEmpty() }?.let { attachments = attachments + (item.idx to it) }
+                tookOver += item.idx
+                box.removeAt(i)
+            }
+            // A message written well after this one was sent, and not this one: the agent takes
+            // messages in order, so it will never show this one (a dialog took the keys, or it
+            // was rewritten). Kept, it would sit under everything newer.
+            other?.let { o -> box.removeAll { it.deliveredAt != null && o > since(it) + 8_000 } }
+            // Delivered long ago and never seen in the transcript (no chat, or rewritten).
+            val now = System.currentTimeMillis()
+            box.removeAll { (it.deliveredAt ?: now) < now - 900_000 }
+            updateOutbox(box)
+        }
         var needsSort = false
         for (item in new) {
             val i = itemIndex[item.idx]
@@ -167,7 +265,7 @@ class SessionStore(val id: String, val storage: MacStorage?) {
 
     private fun rebuild() {
         items = list.toList()
-        blocks = Block.make(items, attachments)
+        blocks = Block.make(items, attachments, storage?.uploads ?: emptyMap())
         changes = TurnChanges.of(items)
     }
 
@@ -177,6 +275,46 @@ class SessionStore(val id: String, val storage: MacStorage?) {
         floor = null
         trim()
         rebuild()
+    }
+
+    /**
+     * The computer has it. It stays in view until the transcript shows it (it may already: the
+     * agent can be faster than the confirmation), also while the chat is still empty: a new
+     * session's transcript comes a moment later. Only a session that will never have a chat
+     * (`chatless`) lets it go at once.
+     */
+    fun delivered(id: java.util.UUID, chatless: Boolean = false) {
+        val i = outbox.indexOfFirst { it.id == id }
+        if (i < 0) return
+        val o = outbox[i]
+        val said = normalized(o.text)
+        // Only a copy written after it was sent counts (the same "ok" may be in the history).
+        val match = list.takeLast(30).lastOrNull { it.role == Role.USER && it.atMs >= since(o) && same(said, normalized(it.text)) }
+        if (match != null) {
+            o.images?.takeIf { it.isNotEmpty() }?.let {
+                attachments = attachments + (match.idx to it)
+                chatDirty = true
+                rebuild()
+            }
+            tookOver += match.idx
+        }
+        if (match != null || (chatless && chatKey == null && list.isEmpty())) {
+            updateOutbox(outbox.filterNot { it.id == id })
+        } else {
+            updateOutbox(outbox.map { if (it.id == id) it.copy(deliveredAt = System.currentTimeMillis()) else it })
+        }
+    }
+
+    /** It did not go: kept with a Retry and the reason. */
+    fun failed(id: java.util.UUID, why: String) {
+        updateOutbox(outbox.map { if (it.id == id) it.copy(failed = true, error = why) else it })
+    }
+
+    /** Retry: a new attempt, with a new time for the computer's age check. False if it is no longer here. */
+    fun retrying(id: java.util.UUID, now: Long = System.currentTimeMillis()): Boolean {
+        if (outbox.none { it.id == id }) return false
+        updateOutbox(outbox.map { if (it.id == id) it.copy(failed = false, error = null, sentMs = now) else it })
+        return true
     }
 
     /** Puts a full item (fetched on demand) in place of its clipped copy. */
@@ -220,6 +358,17 @@ class SessionStore(val id: String, val storage: MacStorage?) {
     }
 
     companion object {
+        /** Messages being delivered in this run, in any store. */
+        val inFlight: MutableSet<java.util.UUID> = java.util.Collections.synchronizedSet(HashSet())
+
+        private fun since(o: Outgoing): Long = (o.sentAt ?: 0L) - 5_000
+
+        /** Photo paths and "[Image #1]" marks do not count: the transcript has one where we had the other. */
+        private fun normalized(s: String): String = Uploads.strip(s).first.split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ")
+
+        private fun same(a: String, b: String): Boolean =
+            a == b || (a.length > 40 && b.startsWith(a.take(60))) || (b.length > 40 && a.startsWith(b.take(60)))
+
         const val KEEP = 600
         /** On disk: a session opens instantly with these, then only what is new arrives. */
         const val CACHED = 300
@@ -273,7 +422,7 @@ data class Block(
         }
 
     companion object {
-        fun make(items: List<ChatItem>, attachments: Map<ULong, List<String>>, now: Long = System.currentTimeMillis()): List<Block> {
+        fun make(items: List<ChatItem>, attachments: Map<ULong, List<String>>, uploads: Map<String, String> = emptyMap(), now: Long = System.currentTimeMillis()): List<Block> {
             val out = mutableListOf<Block>()
             val run = mutableListOf<ChatItem>()
             fun add(kind: Kind) {
@@ -287,7 +436,7 @@ data class Block(
             for (item in items) {
                 when (item.role) {
                     Role.TOOL -> if (item.tool?.agent != null) { flush(); add(Kind.Agent(item)) } else run += item
-                    Role.USER -> { flush(); add(Kind.User(item, UserText.of(item.text, attachments[item.idx]))) }
+                    Role.USER -> { flush(); add(Kind.User(item, UserText.of(item.text, attachments[item.idx], uploads))) }
                     Role.ASSISTANT -> { flush(); add(Kind.Assistant(item, RemoteImages.paths(item.text))) }
                     Role.NOTE -> { flush(); add(Kind.Note(item)) }
                     Role.RECAP -> { flush(); add(Kind.Recap(item)) }
@@ -312,11 +461,20 @@ data class Block(
     }
 }
 
-/** Your message as the bubble shows it. */
+/**
+ * Your message as the bubble shows it: photo paths and "[Image #1]" marks stand for photos, so
+ * the photos show instead (the ones we know) and the rest is counted.
+ */
 data class UserText(val text: String, val photos: List<String>, val missing: Int) {
     companion object {
-        // TODO(android-composer): photo paths and "[Image #1]" marks stand for the photos (Uploads.strip).
-        fun of(raw: String, attached: List<String>?): UserText = UserText(raw, attached ?: emptyList(), 0)
+        private val mark = Regex("\\[Image #\\d+\\]")
+
+        fun of(raw: String, attached: List<String>?, uploads: Map<String, String> = emptyMap()): UserText {
+            val (shown, files) = Uploads.strip(raw)
+            val photos = attached ?: files.mapNotNull { uploads[it] }
+            val missing = if (attached == null) files.size - photos.size + mark.findAll(raw).count() else 0
+            return UserText(shown, photos, missing)
+        }
     }
 }
 
@@ -389,6 +547,8 @@ class SessionStores {
         private set
     /** The other computers' storages: what is kept of their sessions lives with them. */
     var extraStorages: () -> List<MacStorage> = { emptyList() }
+    /** The session the list knows under an id (`SessionInfo.instance`). */
+    var instanceOf: (String) -> String? = { null }
     private val stores = HashMap<String, SessionStore>()
     /** Store ids, least recently used first. */
     private val recency = ArrayList<String>()
@@ -425,6 +585,7 @@ class SessionStores {
             return s
         }
         val s = SessionStore(id, storage(id))
+        instanceOf(id)?.let(s::belongs)
         stores[id] = s
         recency += id
         return s
@@ -451,7 +612,8 @@ class SessionStores {
     fun evict(keeping: Set<String>, spare: Int = KEEP_STORES) {
         // Without a disk (the demo) a store let go would be gone.
         if (storage == null && extraStorages().isEmpty()) return
-        val idle = recency.filter { it !in keeping && stores[it]?.watcher == null }.toMutableList()
+        // One with a message on its way stays: made again from disk meanwhile, it would have that message twice.
+        val idle = recency.filter { it !in keeping && stores[it]?.watcher == null && stores[it]?.sending != true }.toMutableList()
         while (idle.size > spare) {
             val id = idle.removeAt(0)
             stores[id]?.saveChat()
@@ -466,7 +628,7 @@ class SessionStores {
 
     /** Sessions gone a while (their data pruned, `MacStorage.prune`): their stores go too, unless on screen. */
     fun gone(ids: Set<String>) {
-        for (id in ids) if (stores[id]?.watcher == null) {
+        for (id in ids) if (stores[id]?.watcher == null && stores[id]?.sending != true) {
             stores.remove(id)
             recency.remove(id)
         }
