@@ -1,0 +1,132 @@
+# Known issues
+
+Bugs and test failures we have seen and not fixed yet. Add one when you find it, remove it in
+the PR that fixes it. Say where it was seen and what is known about the cause.
+
+## App and host
+
+### The phone tour's tap on Save in the Rename alert doesn't land
+In the phone tour (`tidy` in testD and testE) the list's Rename alert still showed the new
+name after the test tapped Save, and the test had to cancel it. Renaming by hand on the same
+phone works (checked 2026-12-01), and the simulator's `test12_renameAndClose` passes, so it is
+the synthetic tap (iOS 26 glass has eaten them before), not the app.
+- Seen: phone tour 2026-12-01 (run41), screenshot `rename` then `renamed` with the alert up.
+- Code: `ios/UITests/MauPhoneTour.swift` (`tidy`).
+
+### A Herdr tab named "7", "Shell" or "New thread" shows the agent's title
+Herdr labels a tab itself with its number, "Shell" or "New thread" until the agent names it,
+and its API does not say whether a label is its own or yours. So the host takes those labels
+for Herdr's and shows the agent's title (or the folder), even when you chose that name, at
+the desk or on the phone. Keeping such names on the host would hide a later desk rename.
+- Seen: by design since the fix for Herdr 0.9 tabs reading "1" on the phone.
+- Code: `host/src/sessions.rs` (`herdr_default_label`).
+
+## Server
+
+### A host the phone left keeps its place on the relay license
+A phone key thrown away (Forget, another Mac, a host forgotten) releases its own place
+(`"release": true`), but the hosts the phone named stay under the license: a host still running
+is seen by the relay all the time, so it never goes a month unseen (`slotIdle`) and keeps its
+place. A person switching among many Macs within a license could fill its 20 places with hosts.
+Releasing hosts too would need care: another phone on the same license may still use the host.
+- Seen: review of the identity fixes (PR #12), 2026-11-29.
+- Code: `push/license.go` (`handleLicense`), `push/state.go` (`release`, `bind`, `freeSlotLocked`).
+
+### A refund is seen only when a phone sends it
+The push server ends a refunded relay license only when some phone sends the revoked
+transaction (StoreKit hands it to the app after the refund). It does not take App Store Server
+Notifications V2, so a refunded purchase whose phone never asks again keeps its license.
+- Code: `push/license.go` (`handleLicense`), `push/state.go` (`revoke`).
+
+### A flood of new relay devices keeps real new ones out
+The push server notes at most 20 new relay devices a minute (`newEndpointsMinute`) and
+refuses the ones it cannot note (enforced only), so that made-up keys cannot ride free. While
+someone floods the relay with made-up keys at that rate, real new devices compete with them for
+those 20 places and may not get in while the flood lasts; devices it already knows are not
+affected. The relay's access check carries only the device's key, not its address, so the
+server cannot tell them apart there. A phone's license request does carry an address: it notes
+the phone and the hosts it names on a budget per address (`notedPerAddressHour`), so they get in
+once the app has asked; a new host whose phone has not named it yet waits. Someone with many
+addresses can spend those budgets too and fill the store with devices in their trial.
+- Code: `push/license.go` (`access`, `handleLicense`), `push/state.go` (`admit`, `note`, `roomLocked`).
+
+### Many addresses can still fill the relay
+Each IPv4 address and each IPv6 /64 may hold at most 64 connections to 443
+(`relay/mau-relay.nft`), so taking all 4096 of the relay's places (`relay/mau-relay.caddy`)
+takes 64 addresses; an IPv6 /48, which anyone can rent, has 65,536 /64s. Past 65,535 addresses
+or /64s holding a connection, new ones are not counted at all (the nftables sets are full). Many
+real users behind one carrier-grade NAT could also reach 64 together (a reset for the 65th).
+- Code: `relay/mau-relay.nft`, `relay/deploy` (step 5), `relay/mau-relay.caddy`.
+
+### The install line fails while the repository is private
+The host is downloaded from this repository's GitHub releases, which GitHub serves without
+signing in only for a public repository: until it is made public, the install line (and the
+old address, which redirects there) answers 404, and `UPLOAD=1 scripts/release-host` ends
+saying the latest release cannot be downloaded. Release only after the repository is public.
+- Code: `scripts/install.sh` (`REPO`, `TAG`), `scripts/release-host`, `relay/mau-relay.caddy` (`@dl`).
+
+## Tests and tooling
+
+### The tour leaves sandbox sessions open in Herdr
+`tidy()` does not find the sandbox row in the list ("sandbox row not in the list") and
+`testZ_cleanup` passes anyway: one full tour left 12 panes under `~/mau-sandbox/run11`.
+Until fixed, after a tour run `herdr pane list` and `herdr pane close` every pane whose
+`cwd` is under `~/mau-sandbox` (only those).
+- Seen: phone tour 2026-11-24 and 2026-11-25 (`testP_agentFiles`, `testR_runCommand`).
+- Code: `ios/UITests/MauPhoneTour.swift` (`tidy`, `find`, `testZ_cleanup`).
+
+### Tour steps that pass with notes
+- `testN1_photo`: "no picture attached": needs a Debug build with `MAU_TEST_PHOTO=1`
+  (`CONFIG=Debug scripts/phone-test …`).
+- `testN3_continue`: "the continued session shows none of its earlier messages": it takes the
+  newest past conversation in any sandbox run's folder (run18's "Sea report" on 2026-11-30),
+  not necessarily one with the messages it looks for (tea or coffee, a colour, a picture).
+- `testO_answerForm`: "no omp-ask session": it needs a session already waiting on a form
+  (`FORM_SESSION`, `~/mau-sandbox/omp-ask` by default).
+
+### `scripts/test-ios` stops after 15 minutes
+The watchdog waits 900 s for the summary line, then kills xcodebuild. The whole UI suite
+(40 tests) takes longer, so the run stops partway with no summary line (after `test31` on
+2026-11-25). Run the rest with `ONLY="-only-testing:MauUITests/MauUITests/<test> …"`.
+- Code: `scripts/test-ios` (`seq 900`).
+
+### `scripts/test-ios` stops after the first test bundle or class
+The watchdog stops xcodebuild at the first "Test Suite '…tests' passed|failed" line. With
+several `-only-testing` entries in `ONLY` (unit and UI tests together, or two UI tests), that
+line can come after the first part, and the rest never runs ("Executed 0 tests"). Run one
+`ONLY=` entry at a time.
+- Seen: simulator 2026-11-29 (`MauTests` with `MauUITests/...`).
+- Code: `scripts/test-ios` (the `grep -q "Test Suite '.*tests'"` loop).
+
+### `test9_noTimeUnderEachMessage` fails
+It asserts there is no time under a message, but every message has its time since the chat
+began showing it. The test is stale: change it to what the chat shows now, or remove it.
+- Seen: simulator 2026-11-25.
+- Code: `ios/UITests/MauUITests.swift`.
+
+### `test13_photo` can fail with "Failed to terminate com.relsett.mau"
+The simulator did not let the app go between launches; the test passed when run again alone.
+- Seen: simulator 2026-11-25.
+
+### `MauPhoneTour/testZ_cleanup`: "the rename dialog stayed"
+Seen once on the phone (2026-11-30, run32) after `testR_runCommand` and `testN5_askedWhileAway`: the
+Rename alert did not close after Save, and the step left the run's Claude and Codex panes open in
+Herdr. Close them by hand (`herdr pane list`, the panes under `~/mau-sandbox/<run>`). The same
+step passed in the run before.
+
+### `test12_renameAndClose` on the iOS 27 simulator, `test24_newsWhileDraggingWaits` under load
+Listed in the `regression` skill: the first fails on old commits too, the second is flaky
+when the Mac is busy (run it alone before calling it a failure).
+
+### `e2e_tmux_fake_agent` can time out on "new session ready"
+Run with the other e2e tests (`cargo test -p mau-host e2e`), the session it starts once did not
+show "FAKE READY" within 20 s; run again alone, it passed.
+- Seen: Mac 2026-11-26.
+- Code: `host/src/e2e.rs`.
+
+### `test39_addHostByPaste` expects the first host to be called "Host"
+`scripts/test-ios` passes the ticket `mau-host pair` prints, which now ends in `#<Mac's name>`;
+`AppModel` takes that as the primary's name (`MacBook-Pro`), so the last assertion, a menu
+entry labelled "Host", fails. The rest of the test (paste, connect, both hosts listed) passes.
+- Seen: simulator 2026-11-26 (branch ios-harden, which does not touch this).
+- Code: `ios/UITests/MauUITests.swift` (`test39_addHostByPaste`), `ios/App/AppModel.swift` (`primaryName`).

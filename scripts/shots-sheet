@@ -1,0 +1,45 @@
+#!/bin/bash -e
+# The screenshots of a UI test run, out of its result bundle and side by side.
+#   scripts/shots-sheet <result.xcresult> <out dir> [per sheet, default 3]
+# Writes <out>/shots/<name>.png in the order taken and <out>/sheets/sheet-NN.jpg, each shot
+# labelled. Pillow comes in a venv of its own (build/.venv) the first time.
+cd "$(dirname "$0")/.."
+RESULT=${1:?usage: scripts/shots-sheet <result.xcresult> <out dir> [per sheet]}
+OUT=${2:?usage: scripts/shots-sheet <result.xcresult> <out dir> [per sheet]}
+PER=${3:-3}
+VENV=$PWD/build/.venv
+[ -x "$VENV/bin/python" ] || { python3 -m venv "$VENV" && "$VENV/bin/pip" -q install pillow; }
+RAW=$(mktemp -d)
+trap 'rm -rf "$RAW"' EXIT
+xcrun xcresulttool export attachments --path "$RESULT" --output-path "$RAW" >/dev/null
+rm -rf "$OUT/shots" "$OUT/sheets"; mkdir -p "$OUT/shots" "$OUT/sheets"
+"$VENV/bin/python" -I - "$RAW" "$OUT" "$PER" <<'EOF'
+import json, os, re, shutil, sys
+from PIL import Image, ImageDraw
+raw, out, per = sys.argv[1], sys.argv[2], int(sys.argv[3])
+names = []
+for test in json.load(open(os.path.join(raw, "manifest.json"))):
+    for a in test["attachments"]:
+        name = (a.get("suggestedHumanReadableName") or a["exportedFileName"]).replace(" ", "_")
+        src = os.path.join(raw, a["exportedFileName"])
+        if not src.lower().endswith((".png", ".jpg", ".jpeg")) and not name.lower().endswith((".png", ".jpg")):
+            continue
+        name = re.sub(r"_0_[0-9A-F-]{36}", "", os.path.splitext(name)[0]) + ".png"
+        shutil.copy(src, os.path.join(out, "shots", name))
+        names.append(name)
+W = 480
+for i in range(0, len(names), per):
+    ims = []
+    for n in names[i:i + per]:
+        im = Image.open(os.path.join(out, "shots", n)).convert("RGB")
+        im = im.resize((W, int(im.height * W / im.width)))
+        d = ImageDraw.Draw(im)
+        d.rectangle([0, 0, W, 22], fill=(255, 255, 0))
+        d.text((4, 4), os.path.splitext(n)[0], fill=(0, 0, 0))
+        ims.append(im)
+    sheet = Image.new("RGB", (W * len(ims) + 8 * (len(ims) - 1), max(im.height for im in ims)), (128, 128, 128))
+    for k, im in enumerate(ims):
+        sheet.paste(im, (k * (W + 8), 0))
+    sheet.save(os.path.join(out, "sheets", "sheet-%02d.jpg" % (i // per)), quality=85)
+print(len(names), "shots")
+EOF

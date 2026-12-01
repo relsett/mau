@@ -1,0 +1,56 @@
+#!/bin/bash -e
+# Builds the app from main and uploads it to TestFlight with an App Store Connect API key
+# (Xcode need not be signed in).
+#   scripts/testflight            bump the build number ("Build N" commit on main), archive, upload
+#   NO_BUMP=1 scripts/testflight  upload the current number again (after a failed upload)
+# From the environment or ~/.config/mau/release.env:
+#   MAU_ASC_KEY_ID   App Store Connect API key ID; its key is ~/.appstoreconnect/private_keys/AuthKey_<ID>.p8
+#   MAU_ASC_ISSUER   App Store Connect API issuer ID
+#   MAU_TEAM_ID      the Apple developer team
+cd "$(dirname "$0")/.."
+[[ -f ~/.config/mau/release.env ]] && source ~/.config/mau/release.env
+need() { [[ -n ${!1} ]] || { echo "Set $1 ($2), e.g. in ~/.config/mau/release.env" >&2; exit 1; }; }
+need MAU_ASC_KEY_ID 'App Store Connect API key ID'
+need MAU_ASC_ISSUER 'App Store Connect API issuer ID'
+need MAU_TEAM_ID 'Apple developer team ID'
+KEY=$HOME/.appstoreconnect/private_keys/AuthKey_$MAU_ASC_KEY_ID.p8
+[[ -f $KEY ]] || { echo "No App Store Connect key at $KEY" >&2; exit 1; }
+AUTH=(-allowProvisioningUpdates -authenticationKeyPath "$KEY" -authenticationKeyID "$MAU_ASC_KEY_ID" -authenticationKeyIssuerID "$MAU_ASC_ISSUER")
+
+# A build is what main says it is: clean, current, pushed.
+[[ $(git branch --show-current) == main ]] || { echo "Ship from main" >&2; exit 1; }
+[[ -z $(git status --porcelain) ]] || { echo "main has uncommitted changes" >&2; exit 1; }
+git pull -q --ff-only origin main
+
+if [[ -z $NO_BUMP ]]; then
+  N=$(( $(sed -nE 's/.*CURRENT_PROJECT_VERSION: "([0-9]+)".*/\1/p' ios/project.yml) + 1 ))
+  sed -i '' -E "s/CURRENT_PROJECT_VERSION: \"[0-9]+\"/CURRENT_PROJECT_VERSION: \"$N\"/" ios/project.yml
+  git commit -qm "Build $N" ios/project.yml
+fi
+N=$(sed -nE 's/.*CURRENT_PROJECT_VERSION: "([0-9]+)".*/\1/p' ios/project.yml)
+OUT=$PWD/build/testflight/$N
+rm -rf "$OUT" && mkdir -p "$OUT"
+echo "build $N → $OUT"
+
+MAU_REQUIRE_RELAY_TOKEN=1 scripts/build-ios-core > "$OUT/core.log" 2>&1 || { tail -20 "$OUT/core.log"; exit 1; }
+(cd ios && xcodegen generate -q)
+xcodebuild archive -project ios/Mau.xcodeproj -scheme Mau -configuration Release \
+  -destination generic/platform=iOS -archivePath "$OUT/Mau.xcarchive" "${AUTH[@]}" > "$OUT/archive.log" 2>&1 \
+  || { grep -E "error:" "$OUT/archive.log" | head; exit 1; }
+cat > "$OUT/ExportOptions.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>method</key><string>app-store-connect</string>
+  <key>destination</key><string>upload</string>
+  <key>teamID</key><string>$MAU_TEAM_ID</string>
+</dict></plist>
+EOF
+xcodebuild -exportArchive -archivePath "$OUT/Mau.xcarchive" -exportPath "$OUT/export" \
+  -exportOptionsPlist "$OUT/ExportOptions.plist" "${AUTH[@]}" > "$OUT/upload.log" 2>&1 \
+  || { grep -E "error|Error" "$OUT/upload.log" | head; exit 1; }
+grep -qE "Upload succeeded|EXPORT SUCCEEDED" "$OUT/upload.log" || { tail -20 "$OUT/upload.log"; exit 1; }
+
+# The bump reaches GitHub only once the build did.
+[[ -n $NO_BUMP ]] || git push -q origin main
+echo "Build $N uploaded; TestFlight shows it after Apple processes it (5–30 min)."

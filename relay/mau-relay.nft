@@ -1,0 +1,37 @@
+#!/usr/sbin/nft -f
+# At most 64 TCP connections at once to port 443 from one IPv4 address or one IPv6 /64.
+# The relay's access token ships in every Mau binary and Caddy lets through at most 4096 relay
+# clients (mau-relay.caddy): without this, one address could take them all. 64 leaves room for
+# a household or an office behind one NAT (each phone and each Mac holds one relay connection,
+# plus short requests to the push server and the downloads). It covers everything Caddy serves
+# on 443, not only the relay.
+#
+# Each set holds 65535 addresses; past that, a new address is not counted (nftables lets it
+# through rather than refusing it). Filling them takes an open connection from each of 65535
+# addresses or /64s, by which time the relay's 4096 places are long taken anyway
+# (KNOWN-ISSUES.md, "Many addresses can still fill the relay").
+#
+# A table of its own: it only rejects (the new connection gets a reset) and accepts nothing,
+# so the server's own rules still decide everything else, and it never touches another port.
+# relay/deploy loads it and includes it from /etc/nftables.conf. The first two lines make it
+# idempotent: loading it again replaces the table in one transaction instead of adding to it.
+table inet mau_relay
+delete table inet mau_relay
+
+table inet mau_relay {
+	set conns4 {
+		type ipv4_addr
+		size 65535
+		flags dynamic
+	}
+	set conns6 {
+		type ipv6_addr
+		size 65535
+		flags dynamic
+	}
+	chain input {
+		type filter hook input priority filter - 10; policy accept;
+		tcp dport 443 ct state new add @conns4 { ip saddr ct count over 64 } counter reject with tcp reset
+		tcp dport 443 ct state new add @conns6 { ip6 saddr & ffff:ffff:ffff:ffff:: ct count over 64 } counter reject with tcp reset
+	}
+}

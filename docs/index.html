@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Mau</title>
+<meta name="description" content="Answer the coding agents on your computer from your iPhone and Apple Watch.">
+<style>
+  :root { --text: #1d1d1f; --muted: #6e6e73; --line: #e5e5ea; --bg: #ffffff; --accent: #2f62e6; }
+  @media (prefers-color-scheme: dark) {
+    :root { --text: #f5f5f7; --muted: #a1a1a6; --line: #2c2c2e; --bg: #111113; --accent: #7ea2ff; }
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; }
+  main { max-width: 640px; margin: 0 auto; padding: 56px 16px 96px; overflow-wrap: break-word; }
+  header { display: flex; align-items: center; gap: 12px; margin-bottom: 40px; }
+  .brand { display: flex; align-items: center; gap: 12px; color: var(--text); text-decoration: none;
+           font-weight: 600; font-size: 18px; }
+  .mark { width: 36px; height: 36px; border-radius: 9px; background: #5485ff; color: #fff;
+          display: flex; align-items: center; justify-content: center; font: 700 15px/1 -apple-system, sans-serif; }
+  h1 { font-size: 28px; line-height: 1.2; margin: 0 0 12px; }
+  a { color: var(--accent); }
+  hr { border: 0; border-top: 1px solid var(--line); margin: 48px 0; }
+  nav { margin-top: 56px; display: flex; flex-wrap: wrap; gap: 20px; font-size: 14px; }
+  nav a { color: var(--muted); text-decoration: none; }
+  .shots { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 32px 0; }
+  .shots img { width: 100%; height: auto; border-radius: 12px; border: 1px solid var(--line); }
+  @media (max-width: 520px) { .shots { grid-template-columns: repeat(2, 1fr); } }
+  pre { background: color-mix(in srgb, var(--line) 50%, transparent); border-radius: 8px; padding: 12px 14px;
+        white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
+</style>
+</head>
+<body>
+<main>
+<header><a class="brand" href="./"><span class="mark">M</span>Mau</a></header>
+
+<h1>Answer your coding agents from your phone, without changing how you run them.</h1>
+<p>Claude Code, Codex and Oh My Pi keep running in a terminal on your computer. Mau puts them on
+your iPhone and Apple Watch: approve an edit, answer a question, send the next task. Back at your
+desk, every session is where you left it, in the same pane. Best with
+<a href="https://herdr.dev">Herdr</a>. Plain tmux works too.</p>
+<p>Approvals and questions arrive as cards, not as terminal text. Notifications, a Live Activity
+and the Watch tell you when an agent needs you. There is no account, and no SSH, VPN or port
+forwarding to set up. Everything is end-to-end encrypted, and your voice is transcribed on the
+iPhone. Free software under the GNU AGPL.</p>
+<p><img src="img/00-hero.jpg" width="1000" height="500" style="width:100%;height:auto" alt="Herdr on a computer and Mau on an iPhone showing the same agent sessions"></p>
+<h2>One QR code is all the setup it takes</h2>
+<p><img src="img/01-zero-setup.jpg" width="1000" height="665" style="width:100%;height:auto" alt="Install the host, scan its QR code with Mau, and the agents appear on the phone"></p>
+<p>You need an Apple silicon Mac or a Linux machine, with the Herdr terminal app (Herdr TUI) or tmux. The Herdr desktop app isn't supported yet. Run one command there, then scan the QR code it shows with the app:</p>
+<pre><code>curl --proto '=https' --tlsv1.2 -fsSL https://github.com/relsett/mau/releases/latest/download/install.sh | sh</code></pre>
+<p>Mau connects through a relay. Ours is free for 14 days, then a one-time purchase in the app;
+your own relay is always free. The app and every other feature are free.</p>
+<p><a href="https://apps.apple.com/app/id6839684029">App Store</a> · <a href="https://github.com/relsett/mau">Source code</a> ·
+<a href="privacy.html">Privacy Policy</a></p>
+<p id="support">Support: <a href="mailto:mvrd.kz@gmail.com">mvrd.kz@gmail.com</a>. Mau is not affiliated with
+Anthropic, OpenAI or the makers of the agents it works with.</p>
+
+<hr>
+
+<div lang="ru">
+<h1>Отвечайте своим агентам с телефона и запускайте их, как привыкли.</h1>
+<p>Claude Code, Codex и Oh My Pi работают в терминале на вашем компьютере, а Mau показывает их на
+iPhone и Apple Watch: одобряйте правки, отвечайте на вопросы, ставьте следующую задачу. Вернётесь
+к столу — любая сессия ждёт вас там же, в той же панели. Лучше всего с
+<a href="https://herdr.dev">Herdr</a>, но подойдёт и обычный tmux.</p>
+<p>Одобрения и вопросы приходят карточками с кнопками, а не текстом терминала. Уведомления, Live
+Activity и часы сообщат, когда агент вас ждёт. Не нужны ни аккаунт, ни SSH, ни VPN, ни проброс
+портов. Всё передаётся со сквозным шифрованием, а голос распознаётся прямо на iPhone. Свободная
+программа под GNU AGPL.</p>
+<p>Нужен Mac на Apple silicon или Linux с терминальным Herdr (Herdr TUI) или tmux. Настольное приложение Herdr пока не поддерживается. Выполните там одну команду и отсканируйте
+приложением QR-код, который она покажет:</p>
+<pre><code>curl --proto '=https' --tlsv1.2 -fsSL https://github.com/relsett/mau/releases/latest/download/install.sh | sh</code></pre>
+<p>Mau подключается через реле. Наше реле бесплатно 14 дней, потом нужна разовая покупка в приложении;
+своё реле всегда бесплатно. Само приложение и остальные функции бесплатны.</p>
+<p><a href="https://apps.apple.com/app/id6839684029">App Store</a> · <a href="https://github.com/relsett/mau">Исходный код</a> ·
+<a href="privacy-ru.html">Политика конфиденциальности</a></p>
+<p>Поддержка: <a href="mailto:mvrd.kz@gmail.com">mvrd.kz@gmail.com</a>. Mau не связан с Anthropic, OpenAI и
+авторами агентов, с которыми работает.</p>
+</div>
+
+<nav><a href="./">Home</a><a href="privacy.html">Privacy</a><a href="privacy-ru.html" hreflang="ru">Конфиденциальность</a><a href="https://github.com/relsett/mau">GitHub</a></nav>
+</main>
+</body>
+</html>

@@ -1,0 +1,586 @@
+#!/usr/bin/env python3
+"""Scripted stand-in agents for the README and App Store shots (scripts/readme-shots).
+
+Installed as `claude`, `codex` and `omp` (links to this file) in the demo home's bin, so Herdr
+recognizes each by its name. Each one plays a fixed scene chosen by its folder (website, api,
+mobile; any other prompt given on the command line plays "new"): it draws a screen in the
+style of its agent, writes the transcript in that agent's format where the host reads it
+(under $HOME, the demo home) and tells Herdr its state and session the way an integration
+does (`herdr pane report-agent`). Nothing here talks to a real agent or account.
+"""
+import datetime
+import json
+import os
+import select
+import shutil
+import subprocess
+import sys
+import termios
+import textwrap
+import time
+import tty
+import uuid
+
+KIND = os.path.basename(sys.argv[0])
+HOME = os.path.expanduser("~")
+CWD = os.getcwd()
+FOLDER = os.path.basename(CWD)
+SID = str(uuid.uuid4())
+PANE = os.environ.get("HERDR_PANE_ID")
+
+# Colors (24-bit), close to each agent's own.
+R = "\033[0m"
+B = "\033[1m"
+DIM = "\033[2m"
+def fg(h): return "\033[38;2;%d;%d;%dm" % (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
+def bg(h): return "\033[48;2;%d;%d;%dm" % (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
+ORANGE, GREEN, RED, GREY, BLUE, CYAN = fg("d97757"), fg("4eba65"), fg("e06c75"), fg("8a8a8a"), fg("61afef"), fg("56b6c2")
+ADD_BG, DEL_BG = bg("1f3d28"), bg("4a2326")
+
+
+def now_iso(offset=0.0):
+    t = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=offset)
+    return t.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+def short(path):
+    """As the phone writes it: /Users/<anyone>/… → ~/…"""
+    parts = path.split("/")
+    return "~/" + "/".join(parts[3:]) if len(parts) > 3 and parts[1] == "Users" else path
+
+
+# ---------------------------------------------------------------- transcripts
+
+class Transcript:
+    """Writes one session's transcript in the agent's own format."""
+
+    def __init__(self):
+        self.path = None
+        if KIND == "claude":
+            slug = "".join(c if c.isascii() and c.isalnum() else "-" for c in CWD)
+            d = os.path.join(HOME, ".claude/projects", slug)
+            os.makedirs(d, exist_ok=True)
+            self.path = os.path.join(d, SID + ".jsonl")
+        elif KIND == "codex":
+            day = datetime.datetime.now()
+            d = os.path.join(HOME, ".codex/sessions", day.strftime("%Y/%m/%d"))
+            os.makedirs(d, exist_ok=True)
+            self.path = os.path.join(d, "rollout-%s-%s.jsonl" % (day.strftime("%Y-%m-%dT%H-%M-%S"), SID))
+        elif KIND == "omp":
+            # omp's folder slug: -<path under home>, or --<full path>-- elsewhere.
+            if CWD.startswith(HOME + "/"):
+                slug = "-" + CWD[len(HOME) + 1:].replace("/", "-")
+            else:
+                slug = "--" + CWD.strip("/").replace("/", "-") + "--"
+            d = os.path.join(HOME, ".omp/agent/sessions", slug)
+            os.makedirs(d, exist_ok=True)
+            self.path = os.path.join(d, "%s_%s.jsonl" % (datetime.datetime.now().strftime("%Y%m%d%H%M%S"), SID[:8]))
+
+    def put(self, entry):
+        with open(self.path, "a") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+    def start(self, title, ago):
+        if KIND == "codex":
+            self.put({"timestamp": now_iso(ago), "type": "session_meta", "payload": {"id": SID, "cwd": CWD, "timestamp": now_iso(ago)}})
+        elif KIND == "omp":
+            self.put({"type": "session", "id": SID, "cwd": CWD, "title": title, "timestamp": now_iso(ago)})
+
+    def user(self, text, ago=0):
+        if KIND == "claude":
+            self.put({"type": "user", "cwd": CWD, "sessionId": SID, "timestamp": now_iso(ago), "origin": {"kind": "human"},
+                      "message": {"role": "user", "content": text}})
+        elif KIND == "codex":
+            self.put({"timestamp": now_iso(ago), "type": "event_msg", "payload": {"type": "user_message", "message": text}})
+        else:
+            self.put({"type": "message", "timestamp": now_iso(ago), "message": {"role": "user", "content": [{"type": "text", "text": text}]}})
+
+    def say(self, text, ago=0):
+        if KIND == "claude":
+            self.put({"type": "assistant", "cwd": CWD, "sessionId": SID, "timestamp": now_iso(ago),
+                      "message": {"role": "assistant", "model": "claude", "content": [{"type": "text", "text": text}],
+                                  "usage": {"input_tokens": 10, "output_tokens": 80}}})
+        elif KIND == "codex":
+            self.put({"timestamp": now_iso(ago), "type": "event_msg", "payload": {"type": "agent_message", "message": text}})
+        else:
+            self.put({"type": "message", "timestamp": now_iso(ago), "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}})
+
+    def call(self, name, inp, ago=0):
+        tid = "toolu_" + uuid.uuid4().hex[:20]
+        if KIND == "claude":
+            self.put({"type": "assistant", "cwd": CWD, "sessionId": SID, "timestamp": now_iso(ago),
+                      "message": {"role": "assistant", "content": [{"type": "tool_use", "id": tid, "name": name, "input": inp}]}})
+        elif KIND == "omp":
+            self.put({"type": "message", "timestamp": now_iso(ago), "message": {"role": "assistant", "content": [
+                {"type": "toolCall", "id": tid, "name": name.lower(), "arguments": inp}]}})
+        return tid
+
+    def result(self, tid, text, ago=0, error=False):
+        if KIND == "claude":
+            self.put({"type": "user", "cwd": CWD, "sessionId": SID, "timestamp": now_iso(ago),
+                      "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid, "content": text, "is_error": error}]}})
+        elif KIND == "omp":
+            self.put({"type": "message", "timestamp": now_iso(ago), "message": {"role": "toolResult", "toolCallId": tid, "isError": error,
+                                                                               "content": [{"type": "text", "text": text}]}})
+
+    def codex_item(self, item, ago=0):
+        self.put({"timestamp": now_iso(ago), "type": "event_msg", "payload": {"type": "item_completed", "item": item}})
+
+
+T = Transcript()
+
+
+def herdr(*args):
+    if not PANE:
+        return
+    subprocess.run(["herdr", "pane", *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def report(state):
+    """The state and session, the way an agent integration tells Herdr."""
+    extra = ["--agent-session-path", T.path] if KIND == "omp" else ["--agent-session-id", SID]
+    herdr("report-agent", PANE, "--source", "herdr:" + KIND, "--agent", KIND, "--state", state, *extra)
+
+
+# ---------------------------------------------------------------- screen
+
+class Screen:
+    def __init__(self, title):
+        self.hist = []          # rendered lines (ANSI) of the history
+        self.state = "idle"     # idle | working | blocked
+        self.started = time.time()
+        self.word = "Thinking…"
+        self.ask = None         # (header lines, question, options)
+        self.title = title
+        self.tokens = 1200
+
+    def size(self):
+        s = shutil.get_terminal_size((90, 30))
+        return s.columns, s.lines
+
+    def wrap(self, text, first, rest, color=""):
+        w, _ = self.size()
+        width = max(20, w - len(rest) - 2)
+        out = []
+        for para in text.split("\n"):
+            lines = textwrap.wrap(para, width) or [""]
+            for i, l in enumerate(lines):
+                out.append((first if not out else rest) + color + l + (R if color else ""))
+        return out
+
+    def add(self, lines):
+        self.hist.extend(lines)
+        self.draw()
+
+    def set_title(self, t):
+        sys.stdout.write("\033]0;%s\007" % t)
+
+    def elapsed(self):
+        s = int(time.time() - self.started)
+        return "%dm %02ds" % (s // 60, s % 60) if s >= 60 else "%ds" % s
+
+    # Each agent's bottom: spinner / question / composer.
+    def bottom(self):
+        w, _ = self.size()
+        rule = GREY + "─" * (w - 1) + R
+        if KIND == "claude":
+            if self.state == "blocked":
+                head, question, options = self.ask
+                out = [GREY + "╌" * (w - 1) + R] + head + ["", " " + question]
+                for i, o in enumerate(options, 1):
+                    out.append((" " + BLUE + "❯ " if i == 1 else "   ") + "%d. %s" % (i, o) + R)
+                out += ["", GREY + " Esc to cancel · Tab to amend" + R]
+                return out
+            spin = []
+            if self.state == "working":
+                spin = [ORANGE + "✻ " + self.word + R + GREY + " (%s · ↓ %.1fk tokens · esc to interrupt)" % (self.elapsed(), self.tokens / 1000) + R, ""]
+            return spin + [rule, "> ", rule, GREY + "  ? for shortcuts" + R]
+        if KIND == "codex":
+            spin = []
+            if self.state == "working":
+                spin = [BLUE + "◦ " + R + B + "Working" + R + GREY + " (%s • esc to interrupt)" % self.elapsed() + R, ""]
+            return spin + [bg("2a2d33") + "› " + GREY + "Ask Codex to do anything".ljust(w - 3) + R,
+                           "", GREY + "  ⏎ send   ⌃J newline   ⌃T transcript   ⌃C quit" + " " * max(1, w - 66) + "94% context left" + R]
+        # omp
+        spin = []
+        if self.state == "working":
+            spin = [CYAN + "⠋ " + R + "Working… " + GREY + self.elapsed() + R, ""]
+        foot_l = short(CWD)
+        foot_r = "↑%.1fk ↓%.1fk" % (self.tokens / 1000 * 6, self.tokens / 1000)
+        return spin + [rule, "  ", rule, GREY + foot_l + " " * max(1, w - len(foot_l) - len(foot_r) - 1) + foot_r + R]
+
+    def draw(self):
+        w, h = self.size()
+        bottom = self.bottom()
+        room = max(0, h - len(bottom))
+        # Drawn inline, as the agents do: the history ends right above the bottom.
+        top = self.hist[-room:] if room else []
+        lines = top + bottom
+        out = "\033[H"
+        for i, l in enumerate(lines[:h]):
+            out += l + "\033[K" + ("\r\n" if i < min(len(lines), h) - 1 else "")
+        out += "\033[J"
+        sys.stdout.write(out)
+        sys.stdout.flush()
+
+
+S = None
+
+
+# Building blocks per agent: what a step looks like on screen.
+def show_user(text):
+    if KIND == "claude":
+        return [""] + S.wrap(text, GREY + "> " + R, "  ") + [""]
+    if KIND == "codex":
+        return [""] + S.wrap(text, B + "› " + R, "  ") + [""]
+    w, _ = S.size()
+    return [""] + [bg("343a46") + " " + l.ljust(w - 3) + R for l in S.wrap(text, "", "")] + [""]
+
+
+def show_say(text):
+    if KIND == "claude":
+        return S.wrap(text, "⏺ ", "  ") + [""]
+    if KIND == "codex":
+        return S.wrap(text, "• ", "  ") + [""]
+    return S.wrap(text, "", "") + [""]
+
+
+def show_tool(name, arg, result_lines, diff=None):
+    if KIND == "claude":
+        out = [GREEN + "⏺ " + R + B + name + R + "(" + arg + ")"]
+        for i, r in enumerate(result_lines):
+            out.append(("  ⎿  " if i == 0 else "     ") + GREY + r + R)
+        for d in diff or []:
+            out.append(diff_line(d, "      "))
+        return out + [""]
+    if KIND == "codex":
+        out = [GREEN + "• " + R + B + name + R + " " + arg]
+        for i, r in enumerate(result_lines):
+            out.append(GREY + ("  └ " if i == 0 else "    ") + r + R)
+        for d in diff or []:
+            out.append(diff_line(d, "    "))
+        return out + [""]
+    w, _ = S.size()
+    box = bg("232a33")
+    out = [box + " " + B + CYAN + name.lower() + R + box + " " + arg + " " * max(1, w - len(name) - len(arg) - 4) + R]
+    for r in result_lines:
+        out.append(box + "   " + GREY + r + " " * max(1, w - len(r) - 5) + R)
+    for d in diff or []:
+        out.append(diff_line(d, " "))
+    return out + [""]
+
+
+def diff_line(d, indent):
+    if d.startswith("+"):
+        return indent + ADD_BG + GREEN + d + R
+    if d.startswith("-"):
+        return indent + DEL_BG + RED + d + R
+    return indent + GREY + d + R
+
+
+# ---------------------------------------------------------------- input
+
+class Keys:
+    def __init__(self):
+        self.buf = ""
+
+    def get(self, timeout):
+        r, _, _ = select.select([sys.stdin], [], [], timeout)
+        if not r:
+            return None
+        return os.read(sys.stdin.fileno(), 1024).decode("utf-8", "ignore")
+
+
+K = Keys()
+
+
+def tick(seconds):
+    """Lets time pass with the spinner running; returns keys typed meanwhile."""
+    end = time.time() + seconds
+    while time.time() < end:
+        k = K.get(min(0.5, max(0.01, end - time.time())))
+        S.tokens += 37
+        S.draw()
+
+
+def work(seconds, word="Thinking…"):
+    S.state, S.word = "working", word
+    report("working")
+    if KIND == "claude":
+        S.set_title("✶ " + S.title)
+    tick(seconds)
+
+
+def idle():
+    S.state = "idle"
+    if KIND == "claude":
+        S.set_title("✳ " + S.title)
+    S.draw()
+    report("idle")
+
+
+def forever():
+    """Keeps the spinner going (a long turn)."""
+    while True:
+        tick(1)
+
+
+def wait_lines(follow=None):
+    """Idle: takes messages, as an agent at its prompt does; `follow` plays the reply."""
+    line = ""
+    while True:
+        k = K.get(1)
+        if k is None:
+            continue
+        for ch in k:
+            if ch in "\r\n":
+                if line.strip():
+                    T.user(line)
+                    S.add(show_user(line))
+                    S.started = time.time()
+                    if follow:
+                        follow(line)
+                    else:
+                        work(3)
+                        T.say("On it.")
+                        S.add(show_say("On it."))
+                    idle()
+                line = ""
+            elif ch == "\x7f":
+                line = line[:-1]
+            elif ch.isprintable():
+                line += ch
+
+
+# ---------------------------------------------------------------- scenes
+
+def p(*parts):
+    return os.path.join(CWD, *parts)
+
+
+def scene_website():
+    S.title = "Pricing page redesign"
+    S.set_title("✳ " + S.title)
+    ask = "Redesign the pricing page: three tiers (Starter, Pro, Team) and a monthly/yearly toggle. Keep the current styles."
+    T.user(ask, 420)
+    S.hist += show_user(ask)
+    say = "I'll look at how the pricing page is built first."
+    T.say(say, 410)
+    S.hist += show_say(say)
+    for f, n in [("src/pages/pricing.tsx", 64), ("src/components/PricingTable.tsx", 118)]:
+        tid = T.call("Read", {"file_path": p(f)}, 400)
+        T.result(tid, "(%d lines)" % n, 398)
+        S.hist += show_tool("Read", f, ["Read %d lines" % n])
+    say = "The table hardcodes two tiers. I'll move the tiers into a list with yearly prices, then add the toggle above the table."
+    T.say(say, 390)
+    S.hist += show_say(say)
+    report("working")
+    S.started = time.time() - 14
+    work(3)
+    old = 'const tiers = [\n  { name: "Basic", monthly: 9 },\n  { name: "Pro", monthly: 29 },\n];'
+    new = 'const tiers = [\n  { name: "Starter", monthly: 9, yearly: 86 },\n  { name: "Pro", monthly: 29, yearly: 278 },\n  { name: "Team", monthly: 79, yearly: 758 },\n];'
+    diff = ["  14   const tiers = [", "- 15     { name: \"Basic\", monthly: 9 },", "- 16     { name: \"Pro\", monthly: 29 },",
+            "+ 15     { name: \"Starter\", monthly: 9, yearly: 86 },", "+ 16     { name: \"Pro\", monthly: 29, yearly: 278 },",
+            "+ 17     { name: \"Team\", monthly: 79, yearly: 758 },", "  18   ];"]
+    tid = T.call("Edit", {"file_path": p("src/components/PricingTable.tsx"), "old_string": old, "new_string": new})
+    S.hist += [GREEN + "⏺ " + R + B + "Update" + R + "(src/components/PricingTable.tsx)", ""]
+    head = [" " + B + "Edit file" + R, " " + GREY + "src/components/PricingTable.tsx" + R] + [diff_line(d, " ") for d in diff]
+    S.ask = (head, "Do you want to make this edit to PricingTable.tsx?",
+             ["Yes", "Yes, allow all edits during this session (shift+tab)", "No, and tell Claude what to do differently (esc)"])
+    S.state = "blocked"
+    S.set_title("✳ " + S.title)
+    S.draw()
+    report("blocked")
+    while True:
+        k = K.get(1)
+        if k and k[0] in "1\r":
+            break
+    S.hist.pop(); S.hist.pop()
+    S.state = "working"
+    with open(p("src/components/PricingTable.tsx")) as f:
+        src = f.read()
+    with open(p("src/components/PricingTable.tsx"), "w") as f:
+        f.write(src.replace(old, new))
+    T.result(tid, "The file src/components/PricingTable.tsx has been updated.")
+    S.started = time.time()
+    S.add(show_tool("Update", "src/components/PricingTable.tsx", ["Updated src/components/PricingTable.tsx with 3 additions and 2 removals"], diff))
+    work(3)
+    # Then the toggle and the page (edits allowed for the rest of the turn).
+    toggle = ('import { useState } from "react";\n\n'
+              'export type Period = "monthly" | "yearly";\n\n'
+              'export function BillingToggle({ value, onChange }: { value: Period; onChange: (p: Period) => void }) {\n'
+              '  return (\n'
+              '    <div className="billing-toggle" role="radiogroup">\n'
+              '      <button aria-checked={value === "monthly"} onClick={() => onChange("monthly")}>Monthly</button>\n'
+              '      <button aria-checked={value === "yearly"} onClick={() => onChange("yearly")}>\n'
+              '        Yearly <span className="save">save 20%</span>\n'
+              '      </button>\n'
+              '    </div>\n'
+              '  );\n'
+              '}\n')
+    tid = T.call("Write", {"file_path": p("src/components/BillingToggle.tsx"), "content": toggle})
+    with open(p("src/components/BillingToggle.tsx"), "w") as f:
+        f.write(toggle)
+    T.result(tid, "File created successfully at: " + p("src/components/BillingToggle.tsx"))
+    S.add(show_tool("Write", "src/components/BillingToggle.tsx", ["Wrote 15 lines to src/components/BillingToggle.tsx"],
+                    ["+ " + l for l in toggle.splitlines()[:4]] + ["  … +11 lines"]))
+    work(3)
+    old_page = 'export default function Pricing() { return null; }'
+    new_page = ('export default function Pricing() {\n'
+                '  const [period, setPeriod] = useState<Period>("monthly");\n'
+                '  return (\n'
+                '    <>\n'
+                '      <BillingToggle value={period} onChange={setPeriod} />\n'
+                '      <PricingTable period={period} />\n'
+                '    </>\n'
+                '  );\n'
+                '}')
+    tid = T.call("Edit", {"file_path": p("src/pages/pricing.tsx"), "old_string": old_page, "new_string": new_page})
+    with open(p("src/pages/pricing.tsx"), "w") as f:
+        f.write(new_page + "\n")
+    T.result(tid, "The file src/pages/pricing.tsx has been updated.")
+    S.add(show_tool("Update", "src/pages/pricing.tsx", ["Updated src/pages/pricing.tsx with 8 additions and 1 removal"],
+                    ["- 1   export default function Pricing() { return null; }", "+ 1   export default function Pricing() {",
+                     "+ 2     const [period, setPeriod] = useState<Period>(\"monthly\");", "+ 5       <BillingToggle value={period} onChange={setPeriod} />",
+                     "+ 6       <PricingTable period={period} />"]))
+    work(3)
+    tid = T.call("Bash", {"command": "npm test -- pricing", "description": "Run the pricing tests"})
+    S.add(show_tool("Bash", "npm test -- pricing", ["Running…"]))
+    work(4, "Testing…")
+    T.result(tid, "PASS  src/components/PricingTable.test.tsx\nTests: 12 passed, 12 total")
+    S.hist = S.hist[:-3] + show_tool("Bash", "npm test -- pricing", ["PASS  src/components/PricingTable.test.tsx", "Tests: 12 passed, 12 total"])
+    work(2)
+    say = "Done. The pricing page now shows Starter, Pro and Team, with a monthly/yearly toggle above the table; yearly saves 20%. All 12 pricing tests pass."
+    T.say(say)
+    S.add(show_say(say))
+    idle()
+    wait_lines()
+
+
+def scene_api():
+    S.title = "Rate limiting for search"
+    S.set_title(S.title)
+    T.start(S.title, 300)
+    w, _ = S.size()
+    S.hist += [GREY + "╭" + "─" * 40 + "╮" + R, GREY + "│ " + R + B + ">_ Codex" + R + " " * 31 + GREY + "│" + R,
+               GREY + "│ " + "directory: ~/api".ljust(39) + "│" + R, GREY + "╰" + "─" * 40 + "╯" + R]
+    ask = "Add rate limiting to /v1/search: 60 requests a minute per API key, with a Retry-After header."
+    T.user(ask, 200)
+    S.hist += show_user(ask)
+    T.codex_item({"type": "CommandExecution", "command": ["bash", "-lc", "rg -n \"router.get\\('/v1/search\" src"], "aggregated_output": "src/routes/search.ts:12", "exit_code": 0}, 190)
+    S.hist += show_tool("Explored", "", ["Search /v1/search in src", "Read search.ts, middleware/index.ts"])
+    say = "I'll add a token-bucket limiter as middleware, keyed by API key, and put it in front of the search route."
+    T.say(say, 180)
+    S.hist += show_say(say)
+    T.codex_item({"type": "FileChange", "changes": {p("src/middleware/rateLimit.ts"): {"type": "add", "content": "export function rateLimit() {}\n"}}, "status": "completed"}, 120)
+    S.hist += show_tool("Edited", "src/middleware/rateLimit.ts (+52 -0)", [])
+    T.codex_item({"type": "CommandExecution", "command": ["bash", "-lc", "npm test -- rateLimit"], "aggregated_output": "PASS tests/rateLimit.test.ts (6 tests)", "exit_code": 0}, 60)
+    S.hist += show_tool("Ran", "npm test -- rateLimit", ["PASS tests/rateLimit.test.ts (6 tests)"])
+    S.started = time.time() - 104
+    work(1)
+    forever()
+
+
+def scene_mobile():
+    S.title = "Offline drafts"
+    S.set_title("π > " + S.title)
+    T.start(S.title, 900)
+    ask = "Drafts should survive going offline: keep them in a local queue and sync when we're back online."
+    T.user(ask, 880)
+    S.hist += show_user(ask)
+    tid = T.call("Read", {"path": p("src/drafts/store.ts")}, 860)
+    T.result(tid, "…", 859)
+    S.hist += show_tool("read", "src/drafts/store.ts", ["96 lines"])
+    tid = T.call("Read", {"path": p("src/drafts/sync.ts")}, 700)
+    T.result(tid, "…", 699)
+    S.hist += show_tool("read", "src/drafts/sync.ts", ["58 lines"])
+    tid = T.call("Bash", {"command": "npm test -- drafts"}, 600)
+    T.result(tid, "Tests: 9 passed, 9 total", 590)
+    S.hist += show_tool("bash", "npm test -- drafts", ["Tests: 9 passed, 9 total"])
+    say = "Done. Drafts now go to a local queue and sync once the connection is back, with retries and backoff. I added 9 tests; all pass."
+    T.say(say, 560)
+    S.hist += show_say(say)
+    S.draw()
+    report("working")
+    time.sleep(0.5)
+    idle()
+
+    def badge(line):
+        work(3)
+        tid = T.call("Read", {"path": p("src/drafts/DraftRow.tsx")})
+        T.result(tid, "…")
+        S.add(show_tool("read", "src/drafts/DraftRow.tsx", ["41 lines"]))
+        work(3)
+        tid = T.call("Bash", {"command": "npm test -- DraftRow"})
+        T.result(tid, "Tests: 4 passed, 4 total")
+        S.add(show_tool("bash", "npm test -- DraftRow", ["Tests: 4 passed, 4 total"]))
+        work(2)
+        say = "Done. Drafts that haven't synced yet now show a small Offline badge; it goes away once the queue sends them."
+        T.say(say)
+        S.add(show_say(say))
+    wait_lines(badge)
+
+
+def scene_new(prompt):
+    words = prompt.rstrip(".").split()
+    S.title = "Pull-to-refresh for inbox" if "pull-to-refresh" in prompt.lower() else " ".join(words[:4]).capitalize()
+    S.set_title("✳ " + S.title)
+    S.hist += [ORANGE + "✻ " + R + B + "Claude Code" + R, GREY + "  " + short(CWD) + R, ""]
+    S.draw()
+    report("idle")
+    time.sleep(1.5)
+    T.user(prompt)
+    S.add(show_user(prompt))
+    S.started = time.time()
+    work(3)
+    say = "I'll find the inbox screen and the hook that loads it first."
+    T.say(say)
+    S.add(show_say(say))
+    tid = T.call("Read", {"file_path": p("src/screens/InboxScreen.tsx")})
+    T.result(tid, "(88 lines)")
+    S.add(show_tool("Read", "src/screens/InboxScreen.tsx", ["Read 88 lines"]))
+    work(3)
+    tid = T.call("Grep", {"pattern": "useInbox", "path": p("src")})
+    T.result(tid, "Found 3 files")
+    S.add(show_tool("Search", "pattern: \"useInbox\"", ["Found 3 files"]))
+    work(3)
+    say = "The list already loads through useInbox, which has a refetch. I'll wrap the list in a RefreshControl that calls it."
+    T.say(say)
+    S.add(show_say(say))
+    work(1, "Cooking…")
+    forever()
+
+
+def main():
+    global S
+    fd = sys.stdin.fileno()
+    saved = termios.tcgetattr(fd)
+    tty.setcbreak(fd)
+    sys.stdout.write("\033[?25l\033[H\033[2J")
+    S = Screen(FOLDER)
+    args = [a for a in sys.argv[1:] if a != "--"]
+    while args and args[0].startswith("-"):
+        args = args[2:] if args[0] in ("--model", "-m") else args[1:]
+    prompt = " ".join(args).strip()
+    report("idle")
+    try:
+        if prompt:
+            scene_new(prompt)
+        elif FOLDER == "website":
+            scene_website()
+        elif FOLDER == "api":
+            scene_api()
+        elif FOLDER == "mobile":
+            scene_mobile()
+        else:
+            idle()
+            wait_lines()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, saved)
+        herdr("release-agent", PANE or "", "--source", "herdr:" + KIND, "--agent", KIND)
+
+
+if __name__ == "__main__":
+    main()

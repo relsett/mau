@@ -1,0 +1,23 @@
+#!/bin/bash -e
+# Builds mau-core for iOS (device + Apple-silicon simulator), generates the Swift bindings
+# and packs ios/MauCore.xcframework.
+cd "$(dirname "$0")/.."
+source "$HOME/.cargo/env"
+PROFILE=${PROFILE:-release}
+export IPHONEOS_DEPLOYMENT_TARGET=17.0
+for t in aarch64-apple-ios aarch64-apple-ios-sim; do
+  cargo build -p mau-core --lib --target $t --profile $PROFILE
+done
+DIR=$PROFILE; [ "$PROFILE" = dev ] && DIR=debug
+LIB=target/aarch64-apple-ios/$DIR/libmau_core.a
+rm -rf ios/Generated ios/build/headers ios/MauCore.xcframework
+cargo run -q -p mau-core --features bindgen --bin uniffi-bindgen -- \
+  generate --library $LIB --language swift --out-dir ios/Generated
+mkdir -p ios/build/headers
+cp ios/Generated/mau_coreFFI.h ios/build/headers/
+cp ios/Generated/mau_coreFFI.modulemap ios/build/headers/module.modulemap
+xcodebuild -create-xcframework \
+  -library $LIB -headers ios/build/headers \
+  -library target/aarch64-apple-ios-sim/$DIR/libmau_core.a -headers ios/build/headers \
+  -output ios/MauCore.xcframework >/dev/null
+echo "ios/MauCore.xcframework ($(du -sh ios/MauCore.xcframework | cut -f1)), ios/Generated/mau_core.swift"

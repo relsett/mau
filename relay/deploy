@@ -1,0 +1,125 @@
+#!/bin/bash -e
+# Installs or updates the Mau iroh relay next to Caddy (and whatever else the server runs).
+#   MAU_DEPLOY_HOST=user@server   where to deploy (required; no default)
+#   SSH_KEY=~/.ssh/key            the key for it (default ~/.ssh/id_rsa)
+#   MAU_RELAY_DOMAIN=…            the relay's public name (default relay.driftstatic.com)
+#   MAU_DEPLOY_IP=…               the server's public IPv4, if MAU_DEPLOY_HOST is not one
+#                                 (default: what MAU_DEPLOY_HOST's name resolves to)
+# Needs the domain's DNS A record pointing at the server first.
+# The Caddy site comes from relay/caddy-site, which stops it if the host has no GitHub release yet.
+# Touches only: /opt/mau-relay, /etc/caddy/sites/mau-relay.caddy, mau-relay* units,
+# /etc/systemd/journald@mau.conf and caddy.service.d/mau-logs.conf (Caddy's logs go to the
+# "mau" journal namespace, kept 14 days: Caddy restarts once when that is new), adds
+# udp/7842 to nftables (live rule + /etc/nftables.conf), and installs the per-address limit on
+# tcp/443 (/etc/nftables.d/mau-relay.nft, its own table, included from /etc/nftables.conf).
+HOST=$MAU_DEPLOY_HOST
+[[ -n $HOST ]] || { echo "Set MAU_DEPLOY_HOST=user@server"; exit 1; }
+DOMAIN=${MAU_RELAY_DOMAIN:-relay.driftstatic.com}
+TARGET=${HOST#*@}
+if [[ -n $MAU_DEPLOY_IP ]]; then IP=$MAU_DEPLOY_IP
+elif [[ $TARGET =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then IP=$TARGET
+else IP=$(dig +short A "$TARGET" | tail -1)
+fi
+[[ -n $IP ]] || { echo "No address for $TARGET: set MAU_DEPLOY_IP"; exit 1; }
+VERSION=v1.4.1
+TARBALL=iroh-relay-$VERSION-x86_64-unknown-linux-musl.tar.gz
+SHA256=75254641e3fad7fcbac6dee4d485556fbe06ef708340a9d8810469270ba626b8
+CERT_DIR=/var/lib/caddy/.local/share/caddy/certificates/acme-v02.api.letsencrypt.org-directory/$DOMAIN
+TOKEN_FILE=${MAU_RELAY_TOKEN_FILE:-$HOME/.config/mau/relay-token}
+SSH=(ssh -i "${SSH_KEY:-$HOME/.ssh/id_rsa}" "$HOST")
+cd "$(dirname "$0")"
+
+# Ask the zone's own name servers: public resolvers cache NXDOMAIN for up to an hour (SOA minimum 3600),
+# while Let's Encrypt queries the authoritative servers directly.
+ZONE=${DOMAIN#*.}
+NS=$(dig +short NS "$ZONE" | head -1)
+[[ $(dig +short A "$DOMAIN" @"$NS") == "$IP" ]] || { echo "$DOMAIN does not resolve to $IP on $NS yet"; exit 1; }
+
+# The Caddy site, made before anything changes: it stops here if the host has no release yet.
+SITE=$(./caddy-site "$DOMAIN")
+
+if [[ ! -s $TOKEN_FILE ]]; then
+  mkdir -p "$(dirname "$TOKEN_FILE")"
+  (umask 077; openssl rand -hex 32 > "$TOKEN_FILE")
+fi
+
+# 1. Caddy site → certificate. Staged in a directory of our own; the old site comes back if
+#    Caddy rejects the new one.
+"${SSH[@]}" "set -e; d=\$(mktemp -d); trap 'rm -rf \"\$d\"' EXIT; cat > \"\$d/site\"
+  sudo cp /etc/caddy/sites/mau-relay.caddy \"\$d/old\" 2>/dev/null || true
+  sudo install -m 644 \"\$d/site\" /etc/caddy/sites/mau-relay.caddy
+  if ! sudo caddy validate --adapter caddyfile --config /etc/caddy/Caddyfile >/dev/null 2>&1; then
+    [ -s \"\$d/old\" ] && sudo install -m 644 \"\$d/old\" /etc/caddy/sites/mau-relay.caddy
+    echo 'Caddy rejects the new site; kept the old one'; exit 1
+  fi
+  sudo systemctl reload caddy" <<< "$SITE"
+echo "Waiting for Caddy to obtain the certificate…"
+for i in $(seq 1 60); do
+  "${SSH[@]}" "sudo test -s $CERT_DIR/$DOMAIN.crt" && break
+  [[ $i == 60 ]] && { echo "No certificate after 2 minutes"; exit 1; }
+  sleep 2
+done
+
+# 2. Binary, config, token. The download goes into a directory of its own (not names in the
+#    shared /tmp that anyone could take first), is checked, then swapped in with a rename.
+"${SSH[@]}" "set -e; sudo mkdir -p /opt/mau-relay
+  if ! /opt/mau-relay/iroh-relay --version 2>/dev/null | grep -q ${VERSION#v}; then
+    d=\$(mktemp -d); trap 'rm -rf \"\$d\"' EXIT; cd \"\$d\"
+    curl -fsSL -o $TARBALL https://github.com/n0-computer/iroh/releases/download/$VERSION/$TARBALL
+    echo '$SHA256  $TARBALL' | sha256sum -c --quiet
+    tar xzf $TARBALL ./iroh-relay
+    sudo install -m 755 iroh-relay /opt/mau-relay/iroh-relay.new && sudo mv -f /opt/mau-relay/iroh-relay.new /opt/mau-relay/iroh-relay
+  fi"
+"${SSH[@]}" "sudo sh -c 'cat > /opt/mau-relay/config.toml.new && mv -f /opt/mau-relay/config.toml.new /opt/mau-relay/config.toml'" < config.toml
+printf 'IROH_RELAY_ACCESS_TOKEN=%s\n' "$(cat "$TOKEN_FILE")" \
+  | "${SSH[@]}" "sudo sh -c 'umask 077; cat > /opt/mau-relay/env.new && mv -f /opt/mau-relay/env.new /opt/mau-relay/env'"
+
+# 3. systemd units.
+"${SSH[@]}" "sudo tee /etc/systemd/journald@mau.conf >/dev/null && sudo systemctl try-restart systemd-journald@mau.service" < journald-mau.conf
+# Caddy reads LogNamespace only when it starts: restart it, once, when the drop-in is new.
+"${SSH[@]}" "set -e; dir=/etc/systemd/system/caddy.service.d; t=\$(mktemp); trap 'rm -f \"\$t\"' EXIT; cat > \"\$t\"
+  if ! sudo cmp -s \"\$t\" \$dir/mau-logs.conf; then
+    sudo mkdir -p \$dir && sudo install -m 644 \"\$t\" \$dir/mau-logs.conf
+    sudo systemctl daemon-reload && sudo systemctl restart caddy
+  fi" < caddy-logs.conf
+for u in mau-relay.service mau-relay-cert.path mau-relay-cert.service; do
+  sed "s|@CERT_DIR@|$CERT_DIR|g; s|@DOMAIN@|$DOMAIN|g" $u | "${SSH[@]}" "sudo tee /etc/systemd/system/$u >/dev/null"
+done
+"${SSH[@]}" "sudo systemctl daemon-reload && sudo systemctl enable --now mau-relay-cert.path >/dev/null 2>&1 \
+  && sudo systemctl enable mau-relay.service >/dev/null 2>&1 && sudo systemctl restart mau-relay.service"
+
+# 4. Firewall: udp/7842 for QUIC address discovery.
+"${SSH[@]}" "set -e
+  sudo nft list chain inet filter input | grep -q 'udp dport 7842 accept' || sudo nft add rule inet filter input udp dport 7842 accept
+  if ! grep -q 7842 /etc/nftables.conf; then
+    d=\$(mktemp -d); trap 'rm -rf \"\$d\"' EXIT
+    sudo sed 's/udp dport { 443 } accept/udp dport { 443, 7842 } accept/' /etc/nftables.conf > \"\$d/nft\"
+    grep -q 7842 \"\$d/nft\" && sudo nft -c -f \"\$d/nft\" && sudo install -m 644 \"\$d/nft\" /etc/nftables.conf
+  fi"
+
+# 5. Firewall: at most 64 connections at once to tcp/443 from one IPv4 address or IPv6 /64
+#    (mau-relay.nft). Its own table that only rejects: it opens nothing, touches no other port
+#    (SSH stays as it is) and changes no policy. Checked before it is loaded; loading it again
+#    replaces the table rather than adding rules, but also forgets the connections already
+#    counted, so it is loaded only when it changed or is not there. The include in
+#    /etc/nftables.conf (added once, the whole file checked first, its mode kept) brings it
+#    back at boot.
+"${SSH[@]}" "set -e; d=\$(mktemp -d); trap 'rm -rf \"\$d\"' EXIT; cat > \"\$d/mau.nft\"
+  sudo nft -c -f \"\$d/mau.nft\"
+  if ! sudo cmp -s \"\$d/mau.nft\" /etc/nftables.d/mau-relay.nft || ! sudo nft list table inet mau_relay >/dev/null 2>&1; then
+    sudo mkdir -p /etc/nftables.d && sudo install -m 644 \"\$d/mau.nft\" /etc/nftables.d/mau-relay.nft
+    sudo nft -f /etc/nftables.d/mau-relay.nft
+  fi
+  inc='include \"/etc/nftables.d/mau-relay.nft\"'
+  if ! sudo grep -qxF \"\$inc\" /etc/nftables.conf; then
+    { sudo cat /etc/nftables.conf; printf '\\n%s\\n' \"\$inc\"; } > \"\$d/conf\"
+    sudo nft -c -f \"\$d/conf\" || { echo 'nftables.conf with the include does not check; left as it was'; exit 1; }
+    sudo install -m \"\$(stat -c %a /etc/nftables.conf)\" \"\$d/conf\" /etc/nftables.conf
+  fi" < mau-relay.nft
+
+# 6. Health.
+for i in $(seq 1 15); do
+  if curl -fsS -o /dev/null "https://$DOMAIN/ping"; then echo "OK https://$DOMAIN ($VERSION)"; exit 0; fi
+  sleep 2
+done
+echo "Relay did not answer"; "${SSH[@]}" "sudo journalctl --namespace=mau -u mau-relay -n 40 --no-pager"; exit 1

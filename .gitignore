@@ -1,0 +1,21 @@
+target/
+/ios/build/
+/ios/Generated/
+*.xcframework
+/ios/*.xcodeproj/
+/build/
+/dist/
+__pycache__/
+*.pyc
+.env
+*.p8
+*.pem
+# Apple's public root certificate, which mau-push checks App Store purchases against.
+!push/apple-root-ca-g3.pem
+.DS_Store
+
+CLAUDE.local.md
+.claude/settings.local.json
+.claude/worktrees/
+# go build in push/
+/push/mau-push

@@ -1,0 +1,19 @@
+#!/bin/bash -e
+# Builds this checkout's mau-host and puts it in place of the one the launchd job app.mau.host
+# runs (the host this Mac's paired phone talks to), then restarts it. Agents in tmux keep
+# running; the phone reconnects. Run it from a feature's worktree before testing a host change
+# on the phone, and from main after the merge.
+# MAU_SIGN_IDENTITY ("Developer ID Application: …") from the environment or
+# ~/.config/mau/release.env: the same signature keeps the Mac's permissions for the host.
+cd "$(dirname "$0")/.."
+source "$HOME/.cargo/env"
+[[ -f ~/.config/mau/release.env ]] && source ~/.config/mau/release.env
+[[ -n $MAU_SIGN_IDENTITY ]] || { echo "Set MAU_SIGN_IDENTITY" >&2; exit 1; }
+PLIST=~/Library/LaunchAgents/app.mau.host.plist
+BIN=$(plutil -extract ProgramArguments.0 raw "$PLIST") || { echo "No launchd job at $PLIST" >&2; exit 1; }
+cargo build -q --release -p mau-host
+cp target/release/mau-host "$BIN.new"
+codesign --force --options runtime --sign "$MAU_SIGN_IDENTITY" --identifier app.mau.host "$BIN.new"
+mv -f "$BIN.new" "$BIN"
+launchctl kickstart -k "gui/$UID/app.mau.host"
+echo "$BIN ← $(git branch --show-current) $(git rev-parse --short HEAD), restarted"

@@ -1,0 +1,6 @@
+[Unit]
+Description=Restart the Mau relay after a certificate renewal
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl try-restart mau-relay.service

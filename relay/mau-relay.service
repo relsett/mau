@@ -1,0 +1,51 @@
+[Unit]
+Description=Mau iroh relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/opt/mau-relay/iroh-relay --config-path /opt/mau-relay/config.toml
+EnvironmentFile=/opt/mau-relay/env
+# Caddy owns and renews the certificate; mau-relay-cert.path restarts us when it changes.
+LoadCredential=cert:@CERT_DIR@/@DOMAIN@.crt
+LoadCredential=key:@CERT_DIR@/@DOMAIN@.key
+# Logs go to the journal namespace "mau", kept 14 days (relay/journald-mau.conf).
+LogNamespace=mau
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+# Hardening: it needs no devices, kernel settings, other address families or privileges
+# (every port it binds is above 1024, relay/config.toml); a syscall outside the usual service
+# set fails (EPERM) rather than killing the process.
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+MemoryDenyWriteExecute=yes
+LockPersonality=yes
+Restart=always
+RestartSec=3
+# iroh-relay 1.4.1 enforces no connection limits (it parses limits.accept_conn_* and ignores
+# them), and its access token is public: what bounds it is here and in Caddy. Each client is
+# one connection from Caddy, which lets through at most 4096 at once (mau-relay.caddy), plus
+# the QUIC address-discovery socket: twice that in files leaves room. Past the memory cap
+# systemd restarts it rather than letting it starve the other services on the server.
+LimitNOFILE=8192
+TasksMax=512
+MemoryHigh=768M
+MemoryMax=1G
+
+[Install]
+WantedBy=multi-user.target

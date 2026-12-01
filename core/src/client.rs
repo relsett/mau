@@ -1,0 +1,1350 @@
+//! Phone side: one `Mau` object keeps the connection to the Mac alive across network
+//! changes and app suspension, resubscribes watches after every reconnect (resuming the chat
+//! where it stopped) and retries sends until the Mac confirms them or their time is up.
+
+use std::{
+    collections::BTreeSet,
+    net::Ipv4Addr,
+    sync::{
+        Arc, LazyLock, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use iroh::{
+    Endpoint, EndpointAddr, EndpointId, SecretKey,
+    endpoint::{Connection, RecvStream, SendStream},
+};
+use serde::{Deserialize, Serialize};
+use tokio::sync::{Notify, watch};
+
+use crate::{
+    MauError, RELAY_CHECK, Result, applog, bind, default_relay, is_default_relay, parse_ticket, relay_address,
+    proto::{self, AgentModel, AgentUsage, ChatItem, Choice, Completion, Dir, Event, FormAnswer, Meta, ModelInfo, PastSession, QuestionForm, Relay, RemoteFile, Reply, Request, SessionInfo, Space, Status, ToolState},
+    spawn_direct_path_keeper,
+};
+
+static RT: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
+    tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("tokio runtime")
+});
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const PING_EVERY: Duration = Duration::from_secs(15);
+/// A path that doesn't answer for this long is dead (Wi-Fi gone, app was suspended).
+const PING_TIMEOUT: Duration = Duration::from_secs(8);
+/// Back from the background the connection is often dead (iOS suspended us): a check after
+/// `wake` gives up sooner, so a new connection starts in a couple of seconds, not eight.
+const WAKE_PING_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long a send keeps trying, waiting for a connection included.
+const SEND_GIVE_UP: Duration = Duration::from_secs(180);
+const NEW_SESSION_GIVE_UP: Duration = Duration::from_secs(60);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Reconnect delays double from the first to the last, with ±25 % jitter; a wake (the app
+/// came to the foreground) or a network change starts over at the first.
+const BACKOFF_FIRST: Duration = Duration::from_millis(300);
+const BACKOFF_LAST: Duration = Duration::from_secs(15);
+/// Failed connects in a row before trying the other way of binding (see `run`).
+const TRIES_PER_BIND: u32 = 2;
+/// Failed connects in a row on one relay before looking for the host on the next (see `run`);
+/// with a VPN up, as many again, so each relay is tried both ways of binding.
+const TRIES_PER_RELAY: u32 = 2;
+/// With a VPN up, how long a connection over all interfaces may stay on the relay before we
+/// try the physical interface once for a direct path (see `run`).
+const RELAY_ONLY_SWITCH: Duration = Duration::from_secs(30);
+pub use crate::proto::MAX_UPLOAD;
+/// The largest file of an agent's taken from the host: what the host hands out at most (its
+/// `files::MAX`), so a host that says more is not believed.
+const AGENT_FILE_MAX: u64 = 50 << 20;
+/// The oldest running tool call a resumed chat still goes back for.
+const RESUME_WINDOW: u64 = 300;
+
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+pub enum ConnState {
+    Connecting,
+    Online { direct: bool, rtt_ms: f64 },
+    Offline { reason: String },
+    /// The Mac does not know this phone (never paired, or forgotten): scan its QR again.
+    Unpaired,
+}
+
+#[uniffi::export(with_foreign)]
+pub trait Listener: Send + Sync {
+    fn connection(&self, state: ConnState);
+    fn sessions(&self, list: Vec<SessionInfo>);
+    /// Subscription limits per agent (Claude, Codex), for the sessions screen.
+    fn usage(&self, usage: Vec<AgentUsage>);
+    /// The host is on another relay now (`None`: ours): moved by `Mau::move_host`, or found
+    /// there by `run`. Keep it in the ticket (`ticket_with_relay`) for the next launch.
+    fn relay_moved(&self, relay: Option<Relay>);
+}
+
+/// What `check_relay` found.
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+pub enum RelayCheck {
+    Ok,
+    /// Not a relay address (`https://host[:port]`).
+    BadAddress,
+    /// Nothing let us in: not there, not a relay, or the token is wrong.
+    NoAnswer,
+}
+
+/// Whether the phone can use `relay`: it connects to it with its own endpoint, for up to ten
+/// seconds.
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn check_relay(relay: Relay) -> RelayCheck {
+    if relay_address(&relay.url).is_err() {
+        return RelayCheck::BadAddress;
+    }
+    let r = RT.spawn(async move { crate::check_relay(&relay, RELAY_CHECK).await }).await;
+    if matches!(r, Ok(Ok(()))) { RelayCheck::Ok } else { RelayCheck::NoAnswer }
+}
+
+/// Bytes of a file on the phone so far, while it is being copied.
+#[uniffi::export(with_foreign)]
+pub trait Progress: Send + Sync {
+    fn bytes(&self, have: u64);
+}
+
+#[uniffi::export(with_foreign)]
+pub trait SessionListener: Send + Sync {
+    /// `key` names the transcript (with the first batch); `resume` is where a later watch of
+    /// this chat starts (`Mau::watch`'s `chat_from`): keep both with a cached chat.
+    fn chat(&self, items: Vec<ChatItem>, reset: bool, key: Option<String>, resume: u64);
+    fn state(&self, status: Status, choices: Vec<Choice>, activity: Option<String>, question: Option<String>, form: Option<QuestionForm>);
+    /// Model, context, limits and plan.
+    fn meta(&self, meta: Meta);
+    fn gone(&self);
+}
+
+/// The phone's copy of a chat, as the app keeps it on disk (`encode_chat` / `decode_chat`).
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, uniffi::Record)]
+pub struct ChatCache {
+    pub key: Option<String>,
+    pub items: Vec<ChatItem>,
+    /// Where the next watch starts (see `SessionListener::chat`).
+    pub resume: u64,
+    /// Photos you sent, by the chat index of the message that carried them.
+    pub attachments: Vec<Attachment>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, uniffi::Record)]
+pub struct Attachment {
+    pub idx: u64,
+    pub images: Vec<String>,
+}
+
+#[uniffi::export]
+pub fn encode_chat(cache: ChatCache) -> Vec<u8> {
+    serde_json::to_vec(&cache).unwrap_or_default()
+}
+
+/// Nil when `data` is not a chat this version wrote.
+#[uniffi::export]
+pub fn decode_chat(data: Vec<u8>) -> Option<ChatCache> {
+    serde_json::from_slice(&data).ok()
+}
+
+#[uniffi::export]
+pub fn encode_sessions(list: Vec<SessionInfo>) -> Vec<u8> {
+    serde_json::to_vec(&list).unwrap_or_default()
+}
+
+#[uniffi::export]
+pub fn decode_sessions(data: Vec<u8>) -> Vec<SessionInfo> {
+    serde_json::from_slice(&data).unwrap_or_default()
+}
+
+/// The biggest file the Mac takes (bytes).
+#[uniffi::export]
+pub fn max_upload_bytes() -> u64 {
+    MAX_UPLOAD
+}
+
+/// Where a chat resumes: after its last item, or at the oldest tool call still running (in
+/// the last `RESUME_WINDOW` items) so its result is not missed.
+#[derive(Debug, Default)]
+struct Resume {
+    next: u64,
+    running: BTreeSet<u64>,
+}
+
+impl Resume {
+    fn new(from: u64) -> Self {
+        Resume { next: from, running: BTreeSet::new() }
+    }
+
+    fn add(&mut self, items: &[ChatItem], reset: bool) {
+        if reset {
+            self.running.clear();
+            self.next = 0;
+        }
+        for i in items {
+            if i.tool.as_ref().is_some_and(|t| t.state == ToolState::Running) {
+                self.running.insert(i.idx);
+            } else {
+                self.running.remove(&i.idx);
+            }
+            self.next = self.next.max(i.idx + 1);
+        }
+        let next = self.next;
+        self.running.retain(|r| next - r < RESUME_WINDOW);
+    }
+
+    fn from(&self) -> u64 {
+        self.running.first().copied().unwrap_or(self.next)
+    }
+}
+
+#[derive(Clone)]
+struct Live {
+    generation: u64,
+    conn: Connection,
+}
+
+struct Inner {
+    /// The host's endpoint id.
+    host: EndpointId,
+    /// Where to look for the host: the first is where it was last (the ticket's relay); the
+    /// rest are the app's other relays, tried in turn when it is not there (see `run`).
+    relays: Mutex<Vec<Relay>>,
+    /// The pairing secret from the QR, if it had one.
+    secret: Option<String>,
+    /// The phone's own identity: the Mac remembers it once paired.
+    key: Option<SecretKey>,
+    /// What the Mac encrypts pushes with (see `Request::RegisterPush`).
+    push_key: Option<String>,
+    listener: Arc<dyn Listener>,
+    live: watch::Sender<Option<Live>>,
+    /// The phone's physical IPv4 while a VPN is up (see `run`); nil without a VPN.
+    physical_ip: watch::Sender<Option<Ipv4Addr>>,
+    /// One endpoint across reconnects, rebuilt only when the way it binds or its relay changes.
+    endpoint: Mutex<Option<(Option<Ipv4Addr>, Relay, Endpoint)>>,
+    wake: Notify,
+    stopped: watch::Sender<bool>,
+    /// The Mac turned us away: every request fails with `Unpaired` from now on.
+    unpaired: AtomicBool,
+    push: Mutex<Option<(String, String)>>,
+    /// The Live Activity push-to-start token, sent again after every reconnect.
+    live_start: Mutex<Option<(String, String)>>,
+    msg_seq: AtomicU64,
+}
+
+#[derive(uniffi::Object)]
+pub struct Mau {
+    inner: Arc<Inner>,
+}
+
+#[derive(uniffi::Object)]
+pub struct Watcher {
+    task: tokio::task::AbortHandle,
+}
+
+#[uniffi::export]
+impl Watcher {
+    pub fn stop(&self) {
+        self.task.abort();
+    }
+}
+
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl Drop for Mau {
+    /// The app let go of it (forgot the Mac, paired anew): its tasks end and free the endpoint.
+    fn drop(&mut self) {
+        self.inner.stopped.send_replace(true);
+    }
+}
+
+#[uniffi::export]
+impl Mau {
+    /// Starts connecting to the Mac in `ticket` right away; progress goes to `listener`.
+    /// `key`: the phone's identity, 64 hex characters, the same on every launch (a new one
+    /// each time if absent: tests). `physical_ip`: the phone's physical IPv4 while a VPN is up
+    /// (see `PhysicalIP`), tried when connecting through the VPN fails. `push_key`: see
+    /// `Request::RegisterPush`. `relays`: the app's other relays, where the host may have
+    /// moved meanwhile (another phone moved it); the ticket's relay comes first.
+    #[uniffi::constructor]
+    pub fn new(ticket: String, key: Option<String>, push_key: Option<String>, physical_ip: Option<String>, relays: Vec<Relay>, listener: Arc<dyn Listener>) -> Result<Arc<Self>> {
+        applog::init();
+        let (host, secret, relay) = parse_ticket(&ticket)?;
+        let key = match key {
+            Some(hex) => Some(SecretKey::from_bytes(&decode_key(&hex).ok_or_else(|| anyhow::anyhow!("bad phone key"))?)),
+            None => None,
+        };
+        let inner = Arc::new(Inner::new(host, secret, candidates(relay, relays), key, push_key, parse_ip(physical_ip), listener));
+        RT.spawn(run(inner.clone()));
+        RT.spawn(watch_sessions(inner.clone()));
+        Ok(Arc::new(Mau { inner }))
+    }
+
+    /// The network changed (Wi-Fi ⇄ LTE, VPN on or off): check the path right away, and start
+    /// over with the reconnect delays.
+    pub fn set_network(&self, physical_ip: Option<String>) {
+        self.inner.physical_ip.send_replace(parse_ip(physical_ip));
+        if let Some((_, _, ep)) = self.inner.endpoint.lock().unwrap().clone() {
+            RT.spawn(async move { ep.network_change().await });
+        }
+        self.inner.wake.notify_one();
+    }
+
+    /// The app came back to the foreground: verify the connection now instead of waiting
+    /// for the next ping, or retry connecting now.
+    pub fn wake(&self) {
+        self.inner.wake.notify_one();
+    }
+
+    /// Ends the connection and every task of this object for good.
+    pub fn stop(&self) {
+        self.inner.stopped.send_replace(true);
+    }
+
+    /// Live view of one session: chat items from `chat_from` (0 = all), continuing after
+    /// reconnects without repeats, with the agent's state and meta.
+    pub fn watch(&self, id: String, chat_from: u64, chat_key: Option<String>, listener: Arc<dyn SessionListener>) -> Arc<Watcher> {
+        let task = RT.spawn(watch_session(self.inner.clone(), id, chat_from, chat_key, listener));
+        Arc::new(Watcher { task: task.abort_handle() })
+    }
+
+    /// The app's relays changed (one added or removed): look for the host there from now on.
+    /// Where it was last stays first.
+    pub fn set_relays(&self, relays: Vec<Relay>) {
+        let mut list = self.inner.relays.lock().unwrap();
+        let first = list[0].clone();
+        *list = candidates(first, relays);
+    }
+
+    pub fn register_push(&self, token: String, env: String) {
+        *self.inner.push.lock().unwrap() = Some((token.clone(), env.clone()));
+        let inner = self.inner.clone();
+        RT.spawn(async move {
+            let key = inner.push_key.clone();
+            // Sent again after every reconnect anyway (see `run`).
+            let _ = inner.request_retrying(Request::RegisterPush { token, env, key }, SEND_GIVE_UP).await;
+        });
+    }
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+impl Mau {
+    /// Types `text` into the session (and presses Enter if `submit`). Returns once the Mac
+    /// confirmed it; retries across reconnects without sending twice, for up to three minutes.
+    /// `sent_ms`: when you pressed Send (Unix ms): the Mac refuses a message that has become
+    /// too old (`proto::SEND_MAX_AGE_MS`) instead of typing it into a session long after.
+    /// Moves the host to `relay` (`None`: ours), and this phone with it. The host checks the
+    /// relay first: `Rejected` if it cannot reach it, `Outdated` if it is too old to move. That
+    /// this phone can reach it is for the app to check first (`check_relay`).
+    /// Its other phones find it there if the relay is in their list, or with a new QR.
+    pub async fn move_host(&self, relay: Option<Relay>) -> Result<()> {
+        let inner = self.inner.clone();
+        spawn(async move {
+            let target = match &relay {
+                Some(r) => Relay { url: relay_address(&r.url)?.to_string(), token: r.token.clone() },
+                None => default_relay(),
+            };
+            let relay = relay.filter(|r| !is_default_relay(r)).map(|_| target.clone());
+            let live = inner.live_within(CONNECT_TIMEOUT).await?;
+            let req = Request::SetRelay { relay: relay.clone() };
+            // The host checks the relay before it answers.
+            match tokio::time::timeout(REQUEST_TIMEOUT + crate::RELAY_CHECK, Inner::request_on(&live.conn, &req)).await {
+                Ok(Ok(Reply::Ok)) => {}
+                Ok(Ok(Reply::Err { message })) => return Err(MauError::Rejected { message }),
+                Ok(Ok(_)) => return Err(MauError::Outdated),
+                Err(_) => return Err(MauError::TimedOut),
+                // A host from before drops a request it does not know, and stays connected.
+                Ok(Err(_)) => {
+                    let alive = tokio::time::timeout(PING_TIMEOUT, Inner::request_on(&live.conn, &Request::Ping)).await;
+                    return Err(if matches!(alive, Ok(Ok(Reply::Pong))) { MauError::Outdated } else { MauError::Unreachable });
+                }
+            }
+            inner.found_on(target);
+            // The host hangs up to come back on the new relay; don't wait for the next ping.
+            inner.wake.notify_one();
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn send(&self, id: String, text: String, submit: bool, sent_ms: i64) -> Result<()> {
+        let n = self.inner.msg_seq.fetch_add(1, Ordering::Relaxed);
+        let msg_id = format!("{:x}-{n}", unix_nanos());
+        let inner = self.inner.clone();
+        // Its age is told, not the time: the Mac's clock may be minutes off the phone's.
+        let req = move || {
+            let age_ms = if sent_ms > 0 { ((unix_nanos() / 1_000_000) as i64 - sent_ms).max(1) } else { 0 };
+            Request::Send { id: id.clone(), text: text.clone(), submit, msg_id: msg_id.clone(), age_ms }
+        };
+        spawn(async move { inner.retrying(req, SEND_GIVE_UP).await }).await.map(|_| ())
+    }
+
+    /// Live Activity tokens: `start` = push-to-start (kept and resent after reconnects),
+    /// otherwise the running activity's update token ("" = it was dismissed).
+    pub async fn register_live(&self, token: String, env: String, start: bool) -> Result<()> {
+        if start {
+            *self.inner.live_start.lock().unwrap() = Some((token.clone(), env.clone()));
+        }
+        let inner = self.inner.clone();
+        spawn(async move { inner.request_once(Request::RegisterLive { token, env, start, key: inner.push_key.clone() }).await }).await.map(|_| ())
+    }
+
+    /// Picks choice `key`, only if the agent still asks `question` (answers from notifications).
+    pub async fn answer(&self, id: String, key: String, question: Option<String>) -> Result<()> {
+        self.ask(Request::Answer { id, key, question }).await.map(|_| ())
+    }
+
+    /// Fills in and submits the agent's question form.
+    pub async fn answer_form(&self, id: String, answers: Vec<FormAnswer>) -> Result<()> {
+        self.ask(Request::AnswerForm { id, answers }).await.map(|_| ())
+    }
+
+    /// Tells the computer to forget this phone and its push registrations (before the app
+    /// forgets the computer). Waits a few seconds at most: an unreachable one keeps them.
+    pub async fn leave(&self) -> Result<()> {
+        match tokio::time::timeout(Duration::from_secs(5), self.ask(Request::Leave)).await {
+            Ok(r) => r.map(|_| ()),
+            Err(_) => Err(MauError::TimedOut),
+        }
+    }
+
+    /// Your own name for the session ("" = the agent's title again).
+    pub async fn rename(&self, id: String, title: String) -> Result<()> {
+        self.ask(Request::Rename { id, title }).await.map(|_| ())
+    }
+
+    /// Closes the session's pane on the Mac.
+    pub async fn close(&self, id: String) -> Result<()> {
+        self.ask(Request::Close { id }).await.map(|_| ())
+    }
+
+    /// Sends a file to the Mac (at most `max_upload_bytes`); returns where the Mac saved it.
+    pub async fn upload(&self, name: String, path: String) -> Result<String> {
+        let inner = self.inner.clone();
+        spawn(async move {
+            let live = inner.live_within(CONNECT_TIMEOUT).await?;
+            tokio::time::timeout(Duration::from_secs(120), upload_file(&live.conn, name, &path))
+                .await
+                .map_err(|_| MauError::TimedOut)?
+        })
+        .await
+    }
+
+    /// Hands a dictation (its WAV and the text it gave) to the Mac to keep.
+    pub async fn keep_dictation(&self, id: String, at: i64, text: String, engine: String, path: String) -> Result<()> {
+        let inner = self.inner.clone();
+        spawn(async move {
+            let live = inner.live_within(CONNECT_TIMEOUT).await?;
+            tokio::time::timeout(Duration::from_secs(120), send_dictation(&live.conn, id, at, text, engine, &path))
+                .await
+                .map_err(|_| MauError::TimedOut)?
+        })
+        .await
+    }
+
+    pub async fn key(&self, id: String, key: String) -> Result<()> {
+        self.ask(Request::Key { id, key }).await.map(|_| ())
+    }
+
+    /// Starts an agent in `cwd`: a new conversation (with `prompt` as its first message), or a
+    /// past one when `resume` names it; returns the new session id.
+    pub async fn new_session(&self, agent: String, cwd: String, prompt: Option<String>, resume: Option<String>, space: Option<String>, model: Option<String>) -> Result<String> {
+        let inner = self.inner.clone();
+        // Retried across reconnects: the token makes the Mac answer a repeat with the session
+        // it already started.
+        let token = format!("{:016x}{:08x}", unix_nanos() as u64, std::process::id() ^ rand_u32());
+        let req = Request::NewSession { agent, cwd, prompt, resume, token: Some(token), space, model };
+        match spawn(async move { inner.request_retrying(req, NEW_SESSION_GIVE_UP).await }).await? {
+            Reply::Created { id } => Ok(id),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Conversations on the Mac that no pane runs now, newest first.
+    pub async fn recent(&self) -> Result<Vec<PastSession>> {
+        match self.ask(Request::Recent).await? {
+            Reply::Recent { list } => Ok(list),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// One chat item in full (the live stream clips long tool input and output).
+    pub async fn item(&self, id: String, idx: u64) -> Result<ChatItem> {
+        match self.ask(Request::Item { id, idx }).await? {
+            Reply::Item { item } => Ok(item),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// A speech model as the Mac has it; asking starts the Mac's download.
+    pub async fn model_info(&self, name: String) -> Result<ModelInfo> {
+        match self.ask(Request::Model { name }).await? {
+            Reply::Model { info } => Ok(info),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Switches Claude's permission mode: "default", "acceptEdits", "plan", "auto".
+    pub async fn set_mode(&self, id: String, mode: String) -> Result<()> {
+        self.ask(Request::SetMode { id, mode }).await.map(|_| ())
+    }
+
+    /// Suggestions for the word being typed in a session ("/co", "@log").
+    pub async fn complete(&self, id: String, word: String) -> Result<Vec<Completion>> {
+        match self.ask(Request::Complete { id, word }).await? {
+            Reply::Completions { items } => Ok(items),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// The last part of a background task's output.
+    pub async fn task_output(&self, path: String) -> Result<String> {
+        match self.ask(Request::TaskOutput { path }).await? {
+            Reply::Output { text } => Ok(text),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Copies a picture the agent mentioned from the Mac into `dest` (a new file). A copy that
+    /// fails leaves no file behind.
+    pub async fn fetch_image(&self, path: String, dest: String) -> Result<u64> {
+        let inner = self.inner.clone();
+        spawn(async move {
+            let fetched = async {
+                let live = inner.live_within(CONNECT_TIMEOUT).await?;
+                let fetch = fetch_file(&live.conn, Request::Image { path }, 0, &dest, MAX_IMAGE, Arc::new(NoProgress));
+                tokio::time::timeout(Duration::from_secs(60), fetch).await.map_err(|_| MauError::TimedOut)?
+            }
+            .await;
+            if fetched.is_err() {
+                let _ = tokio::fs::remove_file(&dest).await;
+            }
+            fetched
+        })
+        .await
+    }
+
+    /// What the Mac has of a file session `id`'s agent wrote or named (`path` as it wrote it).
+    pub async fn file_info(&self, id: String, path: String) -> Result<RemoteFile> {
+        match self.ask(Request::FileInfo { id, path }).await? {
+            Reply::File { file } => Ok(file),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Copies that file into `dest` (a new file), unless `have` (the `modified_ms` of the copy
+    /// here) is still what the Mac has: then `dest` is not touched. Returns the Mac's file
+    /// either way. A copy that fails leaves no file behind.
+    pub async fn fetch_agent_file(&self, id: String, path: String, have: Option<i64>, dest: String, progress: Arc<dyn Progress>) -> Result<RemoteFile> {
+        let inner = self.inner.clone();
+        spawn(async move {
+            let fetched = async {
+                let live = inner.live_within(CONNECT_TIMEOUT).await?;
+                let (mut send, mut recv) = live.conn.open_bi().await.map_err(|_| MauError::Unreachable)?;
+                proto::write(&mut send, &Request::File { id, path, have }).await.map_err(|_| MauError::Unreachable)?;
+                let read = tokio::time::timeout(FETCH_STALL, proto::read::<Reply>(&mut recv)).await.map_err(|_| MauError::TimedOut)?;
+                let file = match transfer_reply(read)? {
+                    Reply::File { file } => file,
+                    other => return Err(unexpected(other)),
+                };
+                if have == Some(file.modified_ms) {
+                    return Ok(file);
+                }
+                agent_file_fits(file.size)?;
+                let got = receive(&mut recv, &dest, 0, file.size, progress.as_ref()).await?;
+                if got != file.size {
+                    return Err(MauError::Failed { message: format!("got {got} of {} bytes", file.size) });
+                }
+                Ok(file)
+            }
+            .await;
+            if fetched.is_err() {
+                let _ = tokio::fs::remove_file(&dest).await;
+            }
+            fetched
+        })
+        .await
+    }
+
+    /// Copies one model file from the Mac into `dest`, appending from `offset` (what `dest`
+    /// already holds; anything past it is dropped). Returns the file's size on the phone
+    /// afterwards, never more than the size the Mac gives for the file.
+    pub async fn fetch_model_file(&self, name: String, path: String, offset: u64, dest: String, progress: Arc<dyn Progress>) -> Result<u64> {
+        let inner = self.inner.clone();
+        spawn(async move {
+            let size = match inner.request_once(Request::Model { name: name.clone() }).await? {
+                Reply::Model { info } => info.files.iter().find(|f| f.path == path).map(|f| f.size),
+                other => return Err(unexpected(other)),
+            };
+            let size = size.ok_or_else(|| MauError::Failed { message: format!("{path} is not a file of {name}") })?;
+            let live = inner.live_within(CONNECT_TIMEOUT).await?;
+            fetch_file(&live.conn, Request::ModelFile { name, path, offset }, offset, &dest, size, progress).await
+        })
+        .await
+    }
+
+    /// Folders where agents ran recently, most recent first.
+    pub async fn folders(&self) -> Result<Vec<String>> {
+        match self.ask(Request::Folders).await? {
+            Reply::Folders { list } => Ok(list),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// The models each agent can start with.
+    pub async fn agent_models(&self) -> Result<Vec<AgentModel>> {
+        match self.ask(Request::AgentModels).await? {
+            Reply::AgentModels { list } => Ok(list),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Herdr's spaces in sidebar order; empty when the Mac does not run Herdr.
+    pub async fn spaces(&self) -> Result<Vec<Space>> {
+        match self.ask(Request::Spaces).await? {
+            Reply::Spaces { list } => Ok(list),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// The folders in `path` on the Mac ("" = home).
+    pub async fn dir(&self, path: String) -> Result<Dir> {
+        match self.ask(Request::Dir { path }).await? {
+            Reply::Dir { dir } => Ok(dir),
+            other => Err(unexpected(other)),
+        }
+    }
+}
+
+impl Mau {
+    /// One request, one attempt, on our runtime.
+    async fn ask(&self, req: Request) -> Result<Reply> {
+        let inner = self.inner.clone();
+        spawn(async move { inner.request_once(req).await }).await
+    }
+}
+
+fn parse_ip(ip: Option<String>) -> Option<Ipv4Addr> {
+    ip.and_then(|s| s.parse().ok())
+}
+
+fn unexpected(r: Reply) -> MauError {
+    MauError::Failed { message: format!("unexpected reply: {r:?}") }
+}
+
+fn unix_nanos() -> u128 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()
+}
+
+/// Runs `fut` on our runtime (UniFFI's executor has no tokio reactor of its own).
+async fn spawn<T: Send + 'static>(fut: impl Future<Output = Result<T>> + Send + 'static) -> Result<T> {
+    RT.spawn(fut).await.map_err(|e| MauError::Failed { message: e.to_string() })?
+}
+
+impl Inner {
+    fn new(host: EndpointId, secret: Option<String>, relays: Vec<Relay>, key: Option<SecretKey>, push_key: Option<String>, physical_ip: Option<Ipv4Addr>, listener: Arc<dyn Listener>) -> Self {
+        Inner {
+            host,
+            relays: Mutex::new(relays),
+            secret,
+            // One identity for every endpoint of this object: a new one on another relay
+            // would be a phone the host does not know.
+            key: Some(key.unwrap_or_else(SecretKey::generate)),
+            push_key,
+            listener,
+            live: watch::channel(None).0,
+            physical_ip: watch::channel(physical_ip).0,
+            endpoint: Mutex::new(None),
+            wake: Notify::new(),
+            stopped: watch::channel(false).0,
+            unpaired: AtomicBool::new(false),
+            push: Mutex::new(None),
+            live_start: Mutex::new(None),
+            msg_seq: AtomicU64::new(0),
+        }
+    }
+
+    /// Why nothing can be sent any more, once stopped.
+    fn stop_reason(&self) -> MauError {
+        if self.unpaired.load(Ordering::Relaxed) { MauError::Unpaired } else { MauError::Unreachable }
+    }
+
+    /// Waits for a live connection other than `generation` (any if nil); fails once stopped.
+    async fn wait_live(&self, not: Option<u64>) -> Result<Live> {
+        let mut rx = self.live.subscribe();
+        let mut stopped = self.stopped.subscribe();
+        loop {
+            if *stopped.borrow_and_update() {
+                return Err(self.stop_reason());
+            }
+            if let Some(l) = rx.borrow_and_update().clone()
+                && Some(l.generation) != not
+            {
+                return Ok(l);
+            }
+            tokio::select! {
+                _ = rx.changed() => {}
+                _ = stopped.changed() => {}
+            }
+        }
+    }
+
+    async fn live(&self) -> Result<Live> {
+        self.wait_live(None).await
+    }
+
+    async fn live_within(&self, limit: Duration) -> Result<Live> {
+        tokio::time::timeout(limit, self.live()).await.map_err(|_| MauError::Unreachable)?
+    }
+
+    async fn request_on(conn: &Connection, req: &Request) -> anyhow::Result<Reply> {
+        let (mut send, mut recv) = conn.open_bi().await?;
+        proto::write(&mut send, req).await?;
+        send.finish()?;
+        proto::read::<Reply>(&mut recv).await?.ok_or_else(|| anyhow::anyhow!("no reply"))
+    }
+
+    /// One attempt on the current (or next) connection; a host-side error is returned as is.
+    async fn request_once(&self, req: Request) -> Result<Reply> {
+        let live = self.live_within(CONNECT_TIMEOUT).await?;
+        match tokio::time::timeout(REQUEST_TIMEOUT, Self::request_on(&live.conn, &req)).await {
+            Err(_) => Err(MauError::TimedOut),
+            Ok(Err(_)) => Err(MauError::Unreachable),
+            Ok(Ok(Reply::Err { message })) => Err(MauError::Rejected { message }),
+            Ok(Ok(r)) => Ok(r),
+        }
+    }
+
+    /// Retries on transport errors across reconnects until the Mac answers, for at most
+    /// `give_up` in all (waiting for a connection included).
+    async fn request_retrying(&self, req: Request, give_up: Duration) -> Result<Reply> {
+        self.retrying(move || req.clone(), give_up).await
+    }
+
+    /// `request_retrying` with the request made anew for each attempt.
+    async fn retrying(&self, req: impl Fn() -> Request, give_up: Duration) -> Result<Reply> {
+        // Whether an attempt reached a connection: then running out of time means the Mac did
+        // not answer, otherwise that there was no way to it.
+        let tried = AtomicBool::new(false);
+        let attempts = async {
+            let mut live = self.live().await?;
+            loop {
+                tried.store(true, Ordering::Relaxed);
+                match tokio::time::timeout(ATTEMPT_TIMEOUT, Self::request_on(&live.conn, &req())).await {
+                    Ok(Ok(Reply::Err { message })) => return Err(MauError::Rejected { message }),
+                    Ok(Ok(r)) => return Ok(r),
+                    // Wait for a fresh connection, or retry on this one after a pause.
+                    _ => {
+                        live = tokio::select! {
+                            l = self.wait_live(Some(live.generation)) => l?,
+                            _ = tokio::time::sleep(Duration::from_secs(2)) => self.live().await?,
+                        };
+                    }
+                }
+            }
+        };
+        let outcome = tokio::time::timeout(give_up, attempts).await;
+        match outcome {
+            Ok(r) => r,
+            Err(_) if tried.load(Ordering::Relaxed) => Err(MauError::TimedOut),
+            Err(_) => Err(MauError::Unreachable),
+        }
+    }
+
+    /// The endpoint bound to `ip` (all interfaces if nil) on `relay`: the one we have if it
+    /// binds the same way, otherwise a new one in its place.
+    async fn endpoint_for(&self, ip: Option<Ipv4Addr>, relay: &Relay) -> anyhow::Result<Endpoint> {
+        let old = {
+            let mut slot = self.endpoint.lock().unwrap();
+            match slot.as_ref() {
+                Some((bound, r, ep)) if *bound == ip && r == relay => return Ok(ep.clone()),
+                _ => slot.take(),
+            }
+        };
+        if let Some((_, _, ep)) = old {
+            ep.close().await;
+        }
+        let ep = bind(self.key.clone(), vec![], ip, relay).await?;
+        *self.endpoint.lock().unwrap() = Some((ip, relay.clone(), ep.clone()));
+        Ok(ep)
+    }
+
+    /// The relay to look for the host on after `n` turns through the list.
+    fn relay_at(&self, n: usize) -> Relay {
+        let relays = self.relays.lock().unwrap();
+        relays[n % relays.len()].clone()
+    }
+
+    fn relay_count(&self) -> usize {
+        self.relays.lock().unwrap().len()
+    }
+
+    /// The host is on `relay`: look there first from now on, and tell the app if that is news.
+    fn found_on(&self, relay: Relay) {
+        let moved = {
+            let mut relays = self.relays.lock().unwrap();
+            if relays.first() == Some(&relay) {
+                false
+            } else {
+                relays.retain(|r| r.url != relay.url);
+                relays.insert(0, relay.clone());
+                true
+            }
+        };
+        if moved {
+            self.listener.relay_moved((!is_default_relay(&relay)).then_some(relay));
+        }
+    }
+
+    fn close_endpoint(&self) {
+        if let Some((_, _, ep)) = self.endpoint.lock().unwrap().take() {
+            tokio::spawn(async move { ep.close().await });
+        }
+    }
+}
+
+/// Connection manager: connect, keep pinging, reconnect when the path dies.
+///
+/// The endpoint binds all interfaces (IPv4 and IPv6, any route). Behind a VPN in TUN mode that
+/// can fail (the tunnel drops or mangles UDP), so after `TRIES_PER_BIND` failed connects in a
+/// row with a VPN up (`physical_ip` set) it binds to the physical interface's address instead,
+/// which bypasses the tunnel; after as many failures that way it goes back, and so on. The
+/// tunnel often carries the relay's TCP but defeats hole punching, so a connection that stays
+/// relay-only for `RELAY_ONLY_SWITCH` with a VPN up also moves to the physical interface, once
+/// per network. A connection keeps the way that worked; a network change starts over.
+///
+/// The host is looked for on the ticket's relay. After `TRIES_PER_RELAY` failed connects in a
+/// row it is looked for on the app's next relay, and so on round the list: another phone may
+/// have moved it (`Mau::move_host`). Where it is found becomes the first place to look.
+async fn run(inner: Arc<Inner>) {
+    let mut stopped = inner.stopped.subscribe();
+    let mut net = inner.physical_ip.subscribe();
+    let mut generation = 0u64;
+    let mut backoff = BACKOFF_FIRST;
+    let mut pinned = false;
+    let mut failures = 0u32;
+    // Turns through the relay list, and failed connects on the current relay.
+    let mut relay_turn = 0usize;
+    let mut relay_failures = 0u32;
+    let mut network = None;
+    // Whether this network already had its move to the physical interface for a direct path.
+    let mut moved_for_direct = false;
+    'outer: loop {
+        if *stopped.borrow_and_update() {
+            break;
+        }
+        inner.listener.connection(ConnState::Connecting);
+        let physical = *net.borrow_and_update();
+        // Another network: start over with all interfaces.
+        if physical != network {
+            network = physical;
+            pinned = false;
+            failures = 0;
+            moved_for_direct = false;
+        }
+        let bind_ip = if pinned { physical } else { None };
+        let relay = inner.relay_at(relay_turn);
+        let attempt = async {
+            let endpoint = inner.endpoint_for(bind_ip, &relay).await?;
+            let url = crate::relay_address(&relay.url)?;
+            let conn = endpoint.connect(EndpointAddr::new(inner.host).with_relay_url(url), proto::ALPN).await?;
+            // Introduce ourselves first. A Mac from before pairing does not know the
+            // request; it is the Mac that decides, so carry on then.
+            let hello = Request::Hello { secret: inner.secret.clone() };
+            let unpaired = matches!(Inner::request_on(&conn, &hello).await, Ok(Reply::Unpaired));
+            anyhow::Ok((endpoint, conn, unpaired))
+        };
+        let outcome = tokio::select! {
+            r = tokio::time::timeout(CONNECT_TIMEOUT, attempt) => r,
+            _ = stopped.changed() => break,
+        };
+        let (endpoint, conn) = match outcome {
+            Ok(Ok((_, conn, true))) => {
+                conn.close(0u32.into(), b"unpaired");
+                inner.unpaired.store(true, Ordering::Relaxed);
+                inner.listener.connection(ConnState::Unpaired);
+                inner.stopped.send_replace(true);
+                break;
+            }
+            Ok(Ok((endpoint, conn, false))) => (endpoint, conn),
+            failed => {
+                let reason = match failed {
+                    Ok(Err(e)) => format!("{e:#}"),
+                    _ => "timeout".into(),
+                };
+                inner.listener.connection(ConnState::Offline { reason });
+                failures += 1;
+                if failures >= TRIES_PER_BIND && physical.is_some() {
+                    pinned = !pinned;
+                    failures = 0;
+                }
+                relay_failures += 1;
+                let per_relay = if physical.is_some() { TRIES_PER_RELAY + TRIES_PER_BIND } else { TRIES_PER_RELAY };
+                if relay_failures >= per_relay && inner.relay_count() > 1 {
+                    relay_turn += 1;
+                    relay_failures = 0;
+                }
+                tokio::select! {
+                    _ = tokio::time::sleep(jittered(backoff)) => backoff = (backoff * 2).min(BACKOFF_LAST),
+                    _ = inner.wake.notified() => backoff = BACKOFF_FIRST,
+                    _ = stopped.changed() => break,
+                }
+                continue;
+            }
+        };
+        failures = 0;
+        relay_failures = 0;
+        // Found elsewhere than where it was last: look there first from now on.
+        inner.found_on(relay.clone());
+        relay_turn = 0;
+        backoff = BACKOFF_FIRST;
+        generation += 1;
+        spawn_direct_path_keeper(endpoint, relay, conn.clone(), false);
+        inner.live.send_replace(Some(Live { generation, conn: conn.clone() }));
+        if let Some((token, env)) = inner.push.lock().unwrap().clone() {
+            let (c, key) = (conn.clone(), inner.push_key.clone());
+            tokio::spawn(async move {
+                let _ = Inner::request_on(&c, &Request::RegisterPush { token, env, key }).await;
+            });
+        }
+        if let Some((token, env)) = inner.live_start.lock().unwrap().clone() {
+            let (c, key) = (conn.clone(), inner.push_key.clone());
+            tokio::spawn(async move {
+                let _ = Inner::request_on(&c, &Request::RegisterLive { token, env, start: true, key }).await;
+            });
+        }
+        // Health loop.
+        let mut check_now = true;
+        let connected = Instant::now();
+        loop {
+            let mut timeout = PING_TIMEOUT;
+            if !check_now {
+                tokio::select! {
+                    _ = conn.closed() => break,
+                    _ = stopped.changed() => break 'outer,
+                    r = net.changed() => {
+                        // Bound to the old network's address: that socket is no good now.
+                        if r.is_err() || pinned {
+                            break;
+                        }
+                        timeout = WAKE_PING_TIMEOUT;
+                    }
+                    _ = inner.wake.notified() => timeout = WAKE_PING_TIMEOUT,
+                    _ = tokio::time::sleep(PING_EVERY) => {}
+                }
+            }
+            check_now = false;
+            let started = Instant::now();
+            match tokio::time::timeout(timeout, Inner::request_on(&conn, &Request::Ping)).await {
+                Ok(Ok(Reply::Pong)) => {
+                    let direct = conn.paths().iter().find(|p| p.is_selected()).is_some_and(|p| !p.is_relay());
+                    let rtt_ms = started.elapsed().as_secs_f64() * 1000.0;
+                    inner.listener.connection(ConnState::Online { direct, rtt_ms });
+                    if !direct && !pinned && !moved_for_direct && physical.is_some() && connected.elapsed() >= RELAY_ONLY_SWITCH {
+                        pinned = true;
+                        moved_for_direct = true;
+                        break;
+                    }
+                }
+                _ => break,
+            }
+        }
+        inner.live.send_replace(None);
+        conn.close(0u32.into(), b"reconnect");
+    }
+    inner.live.send_replace(None);
+    inner.close_endpoint();
+}
+
+/// `d` give or take a quarter, so phones do not retry in step.
+fn jittered(d: Duration) -> Duration {
+    let r = (rand_u32() % 1000) as f64 / 1000.0;
+    d.mul_f64(0.75 + 0.5 * r)
+}
+
+struct NoProgress;
+
+impl Progress for NoProgress {
+    fn bytes(&self, _have: u64) {}
+}
+
+fn failed(e: impl std::fmt::Display) -> MauError {
+    MauError::Failed { message: e.to_string() }
+}
+
+/// The Mac's reply to a transfer: its own error as `Rejected`, anything else as a failure.
+fn transfer_reply(reply: anyhow::Result<Option<Reply>>) -> Result<Reply> {
+    match reply {
+        Ok(Some(Reply::Err { message })) => Err(MauError::Rejected { message }),
+        Ok(Some(r)) => Ok(r),
+        Ok(None) => Err(MauError::Unreachable),
+        Err(_) => Err(MauError::Unreachable),
+    }
+}
+
+/// No bytes from the Mac for this long: the transfer is stuck (the Mac or the path went away
+/// without closing the stream), and fails instead of keeping the screen waiting for good.
+const FETCH_STALL: Duration = Duration::from_secs(30);
+/// The largest picture the Mac sends (host/src/server.rs `image_path`).
+const MAX_IMAGE: u64 = 30 << 20;
+
+/// Asks the Mac for a file and writes it into `dest` from `offset`; `size`: the most `dest`
+/// may come to.
+async fn fetch_file(conn: &Connection, req: Request, offset: u64, dest: &str, size: u64, progress: Arc<dyn Progress>) -> Result<u64> {
+    let (mut send, mut recv) = conn.open_bi().await.map_err(|_| MauError::Unreachable)?;
+    proto::write(&mut send, &req).await.map_err(|_| MauError::Unreachable)?;
+    match transfer_reply(proto::read::<Reply>(&mut recv).await)? {
+        Reply::Ok => {}
+        other => return Err(unexpected(other)),
+    }
+    receive(&mut recv, dest, offset, size, progress.as_ref()).await
+}
+
+/// Writes what `recv` brings into `dest` from `offset` (what was there past it goes), up to
+/// `size` bytes in all: a Mac that sends more fails the copy rather than filling the phone.
+async fn receive(recv: &mut (impl tokio::io::AsyncRead + Unpin), dest: &str, offset: u64, size: u64, progress: &dyn Progress) -> Result<u64> {
+    use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+    let mut out = tokio::fs::OpenOptions::new().create(true).write(true).truncate(false).open(dest).await.map_err(failed)?;
+    let len = out.metadata().await.map_err(failed)?.len();
+    if len < offset || offset > size {
+        return Err(MauError::Failed { message: format!("cannot resume at {offset}: the file has {len} of {size} bytes") });
+    }
+    out.set_len(offset).await.map_err(failed)?;
+    out.seek(std::io::SeekFrom::Start(offset)).await.map_err(failed)?;
+    let mut buf = vec![0u8; 256 * 1024];
+    let mut have = offset;
+    let mut since = 0u64;
+    loop {
+        let n = match tokio::time::timeout(FETCH_STALL, recv.read(&mut buf)).await {
+            Err(_) => return Err(MauError::TimedOut),
+            Ok(r) => r.map_err(|_| MauError::Unreachable)?,
+        };
+        if n == 0 {
+            break;
+        }
+        if have + n as u64 > size {
+            return Err(MauError::Failed { message: format!("the host sent more than the {size} bytes expected") });
+        }
+        out.write_all(&buf[..n]).await.map_err(failed)?;
+        have += n as u64;
+        since += n as u64;
+        if since >= 512 * 1024 {
+            since = 0;
+            progress.bytes(have);
+        }
+    }
+    out.flush().await.map_err(failed)?;
+    progress.bytes(have);
+    Ok(have)
+}
+
+/// An agent's file the phone takes: no bigger than the host hands out.
+fn agent_file_fits(size: u64) -> Result<()> {
+    if size > AGENT_FILE_MAX {
+        return Err(MauError::Failed { message: format!("too big ({} MB, at most {} MB)", size >> 20, AGENT_FILE_MAX >> 20) });
+    }
+    Ok(())
+}
+
+/// Streams the file at `path` after `header` (built from its size), and returns the reply.
+async fn send_file(conn: &Connection, path: &str, header: impl FnOnce(u64) -> Request) -> Result<Reply> {
+    use tokio::io::AsyncReadExt;
+    let file = tokio::fs::File::open(path).await.map_err(failed)?;
+    let size = file.metadata().await.map_err(failed)?.len();
+    if size > MAX_UPLOAD {
+        return Err(MauError::Failed { message: format!("larger than {} MB", MAX_UPLOAD >> 20) });
+    }
+    let (mut send, mut recv) = conn.open_bi().await.map_err(|_| MauError::Unreachable)?;
+    proto::write(&mut send, &header(size)).await.map_err(|_| MauError::Unreachable)?;
+    let mut body = tokio::io::BufReader::with_capacity(256 * 1024, file.take(size));
+    tokio::io::copy_buf(&mut body, &mut send).await.map_err(|_| MauError::Unreachable)?;
+    send.finish().map_err(|_| MauError::Unreachable)?;
+    transfer_reply(proto::read::<Reply>(&mut recv).await)
+}
+
+async fn upload_file(conn: &Connection, name: String, path: &str) -> Result<String> {
+    match send_file(conn, path, |size| Request::Upload { name, size }).await? {
+        Reply::Uploaded { path } => Ok(path),
+        other => Err(unexpected(other)),
+    }
+}
+
+async fn send_dictation(conn: &Connection, id: String, at: i64, text: String, engine: String, path: &str) -> Result<()> {
+    match send_file(conn, path, |size| Request::Dictation { id, at, text, engine, size }).await? {
+        Reply::Ok => Ok(()),
+        other => Err(unexpected(other)),
+    }
+}
+
+async fn open_watch(conn: &Connection, req: &Request) -> anyhow::Result<(SendStream, RecvStream)> {
+    let (mut send, recv) = conn.open_bi().await?;
+    proto::write(&mut send, req).await?;
+    Ok((send, recv))
+}
+
+/// After a watch stream ended: the next connection, or another try on this one in a second.
+async fn before_rewatch(inner: &Inner, generation: u64) {
+    tokio::select! {
+        _ = inner.wait_live(Some(generation)) => {}
+        _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+    }
+}
+
+async fn watch_sessions(inner: Arc<Inner>) {
+    while let Ok(live) = inner.live().await {
+        if let Ok((_send, mut recv)) = open_watch(&live.conn, &Request::WatchSessions).await {
+            while let Ok(Some(ev)) = proto::read::<Event>(&mut recv).await {
+                match ev {
+                    Event::Sessions { list } => inner.listener.sessions(list),
+                    Event::Usage { usage } => inner.listener.usage(usage),
+                    _ => {}
+                }
+            }
+        }
+        before_rewatch(&inner, live.generation).await;
+    }
+}
+
+async fn watch_session(inner: Arc<Inner>, id: String, chat_from: u64, chat_key: Option<String>, listener: Arc<dyn SessionListener>) {
+    let mut chat_key = chat_key;
+    let mut resume = Resume::new(chat_from);
+    while let Ok(live) = inner.live().await {
+        let req = Request::Watch { id: id.clone(), chat_from: resume.from(), chat_key: chat_key.clone() };
+        if let Ok((_send, mut recv)) = open_watch(&live.conn, &req).await {
+            while let Ok(Some(ev)) = proto::read::<Event>(&mut recv).await {
+                match ev {
+                    Event::Chat { items, reset, key } => {
+                        if key.is_some() {
+                            chat_key.clone_from(&key);
+                        }
+                        resume.add(&items, reset);
+                        listener.chat(items, reset, key, resume.from());
+                    }
+                    Event::State { status, choices, activity, question, form } => listener.state(status, choices, activity, question, form),
+                    Event::Meta { meta } => listener.meta(meta),
+                    Event::Gone => {
+                        listener.gone();
+                        return;
+                    }
+                    Event::Sessions { .. } | Event::Usage { .. } => {}
+                }
+            }
+        }
+        before_rewatch(&inner, live.generation).await;
+    }
+}
+
+/// Where to look for a host: `first`, then the other relays of the list, each once (by its
+/// address); ones that are not relay addresses are left out.
+fn candidates(first: Relay, others: Vec<Relay>) -> Vec<Relay> {
+    let mut out = vec![first];
+    for r in others {
+        let Ok(url) = relay_address(&r.url) else { continue };
+        let r = Relay { url: url.to_string(), token: r.token };
+        if !out.iter().any(|o| relay_address(&o.url).is_ok_and(|u| u == url)) {
+            out.push(r);
+        }
+    }
+    out
+}
+
+fn decode_key(hex: &str) -> Option<[u8; 32]> {
+    let hex = hex.trim();
+    if hex.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (i, chunk) in hex.as_bytes().chunks(2).enumerate() {
+        out[i] = u8::from_str_radix(std::str::from_utf8(chunk).ok()?, 16).ok()?;
+    }
+    Some(out)
+}
+
+fn rand_u32() -> u32 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u128(unix_nanos());
+    h.finish() as u32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::proto::{Role, Tool};
+
+    #[test]
+    fn an_agent_file_is_no_bigger_than_the_host_hands_out() {
+        assert!(agent_file_fits(AGENT_FILE_MAX).is_ok());
+        assert!(agent_file_fits(AGENT_FILE_MAX + 1).is_err());
+        assert!(agent_file_fits(u64::MAX).is_err());
+    }
+
+    struct Quiet;
+    impl Listener for Quiet {
+        fn connection(&self, _state: ConnState) {}
+        fn sessions(&self, _list: Vec<SessionInfo>) {}
+        fn usage(&self, _usage: Vec<AgentUsage>) {}
+        fn relay_moved(&self, _relay: Option<Relay>) {}
+    }
+
+    fn inner() -> Inner {
+        let (host, secret, relay) = parse_ticket("mau1:ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6").unwrap();
+        Inner::new(host, secret, vec![relay], None, None, None, Arc::new(Quiet))
+    }
+
+    fn relay(url: &str) -> Relay {
+        Relay { url: url.into(), token: None }
+    }
+
+    #[test]
+    fn the_host_is_looked_for_on_each_relay_once() {
+        let mine = relay("https://relay.example.com/");
+        let list = candidates(mine.clone(), vec![relay("relay.example.com"), relay("not a url"), default_relay(), relay("http://10.0.0.2:3340")]);
+        let urls: Vec<&str> = list.iter().map(|r| r.url.as_str()).collect();
+        assert_eq!(urls, [mine.url.as_str(), default_relay().url.as_str(), "http://10.0.0.2:3340/"]);
+    }
+
+    #[test]
+    fn where_the_host_is_found_comes_first_and_the_app_hears_of_it() {
+        struct Moves(Mutex<Vec<Option<Relay>>>);
+        impl Listener for Moves {
+            fn connection(&self, _state: ConnState) {}
+            fn sessions(&self, _list: Vec<SessionInfo>) {}
+            fn usage(&self, _usage: Vec<AgentUsage>) {}
+            fn relay_moved(&self, relay: Option<Relay>) {
+                self.0.lock().unwrap().push(relay);
+            }
+        }
+        let moves = Arc::new(Moves(Mutex::new(vec![])));
+        let (host, _, _) = parse_ticket("mau1:ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6").unwrap();
+        let mine = relay("https://relay.example.com/");
+        let inner = Inner::new(host, None, candidates(default_relay(), vec![mine.clone()]), None, None, None, moves.clone());
+        inner.found_on(default_relay());
+        assert!(moves.0.lock().unwrap().is_empty(), "already there");
+        inner.found_on(mine.clone());
+        inner.found_on(default_relay());
+        assert_eq!(*moves.0.lock().unwrap(), [Some(mine.clone()), None]);
+        assert_eq!(inner.relay_at(0), default_relay());
+        assert_eq!(inner.relay_at(1), mine);
+        assert_eq!(inner.relay_count(), 2);
+    }
+
+    #[test]
+    fn relays_added_later_are_looked_in_too() {
+        let (host, secret, ours) = parse_ticket("mau1:ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6").unwrap();
+        let mau = Mau { inner: Arc::new(Inner::new(host, secret, vec![ours.clone()], None, None, None, Arc::new(Quiet))) };
+        let mine = relay("https://relay.example.com/");
+        mau.set_relays(vec![mine.clone()]);
+        assert_eq!(*mau.inner.relays.lock().unwrap(), [ours.clone(), mine]);
+        // Where the host is stays, even taken out of the list.
+        mau.set_relays(vec![]);
+        assert_eq!(*mau.inner.relays.lock().unwrap(), [ours]);
+        mau.inner.stopped.send_replace(true);
+    }
+
+    fn send() -> Request {
+        Request::Send { id: "tmux:%1".into(), text: "hi".into(), submit: true, msg_id: "m".into(), age_ms: 1 }
+    }
+
+    fn item(idx: u64, running: bool) -> ChatItem {
+        let state = if running { ToolState::Running } else { ToolState::Done };
+        ChatItem { idx, role: Role::Tool, text: String::new(), detail: None, at_ms: 0, tool: Some(Tool { name: "Bash".into(), state, output: None, agent: None, files: vec![] }), clipped: false }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_send_without_connection_gives_up_at_its_deadline() {
+        let inner = inner();
+        let started = tokio::time::Instant::now();
+        let r = inner.request_retrying(send(), SEND_GIVE_UP).await;
+        assert!(matches!(r, Err(MauError::Unreachable)), "{r:?}");
+        assert_eq!(started.elapsed(), SEND_GIVE_UP);
+    }
+
+    #[tokio::test]
+    async fn a_stopped_connection_fails_requests_at_once() {
+        let inner = inner();
+        inner.unpaired.store(true, Ordering::Relaxed);
+        inner.stopped.send_replace(true);
+        let r = inner.request_retrying(send(), SEND_GIVE_UP).await;
+        assert!(matches!(r, Err(MauError::Unpaired)), "{r:?}");
+    }
+
+    #[test]
+    fn resume_goes_back_to_the_oldest_running_tool() {
+        let mut r = Resume::new(0);
+        r.add(&[item(0, false), item(1, true), item(2, true), item(3, false)], false);
+        assert_eq!(r.from(), 1);
+        r.add(&[item(1, false)], false);
+        assert_eq!(r.from(), 2);
+        r.add(&[item(2, false), item(4, false)], false);
+        assert_eq!(r.from(), 5);
+    }
+
+    #[test]
+    fn resume_forgets_tools_far_behind_and_starts_over_on_reset() {
+        let mut r = Resume::new(0);
+        r.add(&[item(0, true), item(400, false)], false);
+        assert_eq!(r.from(), 401);
+        r.add(&[item(0, false)], true);
+        assert_eq!(r.from(), 1);
+        assert_eq!(Resume::new(120).from(), 120);
+    }
+
+    #[test]
+    fn chat_cache_round_trips() {
+        let cache = ChatCache { key: Some("k".into()), items: vec![item(3, true)], resume: 3, attachments: vec![Attachment { idx: 3, images: vec!["a.jpg".into()] }] };
+        assert_eq!(decode_chat(encode_chat(cache.clone())), Some(cache));
+        assert_eq!(decode_chat(b"not json".to_vec()), None);
+    }
+
+    fn temp(name: &str) -> String {
+        let p = std::env::temp_dir().join(format!("mau-core-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        p.to_string_lossy().into()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_transfer_fails() {
+        use tokio::io::AsyncWriteExt;
+        let dest = temp("stall");
+        let (mut mac, mut phone) = tokio::io::duplex(1024);
+        mac.write_all(b"some bytes").await.unwrap();
+        // The Mac goes quiet without closing the stream.
+        let r = receive(&mut phone, &dest, 0, 1000, &NoProgress).await;
+        assert!(matches!(r, Err(MauError::TimedOut)), "{r:?}");
+        drop(mac);
+        let _ = std::fs::remove_file(dest);
+    }
+
+    #[tokio::test]
+    async fn a_transfer_stops_at_the_expected_size() {
+        use tokio::io::AsyncWriteExt;
+        let dest = temp("cap");
+        // Resuming at 3 drops what was past it, and the rest arrives.
+        std::fs::write(&dest, b"abcGARBAGE").unwrap();
+        let (mut mac, mut phone) = tokio::io::duplex(1024);
+        mac.write_all(b"def").await.unwrap();
+        drop(mac);
+        assert_eq!(receive(&mut phone, &dest, 3, 6, &NoProgress).await.unwrap(), 6);
+        assert_eq!(std::fs::read(&dest).unwrap(), b"abcdef");
+        // One byte more than the file has is refused.
+        let (mut mac, mut phone) = tokio::io::duplex(1024);
+        mac.write_all(b"1234567").await.unwrap();
+        drop(mac);
+        assert!(receive(&mut phone, &dest, 0, 6, &NoProgress).await.is_err());
+        // A resume past what the phone has cannot be right.
+        let (_mac, mut phone) = tokio::io::duplex(1024);
+        assert!(receive(&mut phone, &dest, 100, 200, &NoProgress).await.is_err());
+        let _ = std::fs::remove_file(dest);
+    }
+
+    #[test]
+    fn keys_are_64_hex_characters() {
+        assert!(decode_key(&"ab".repeat(32)).is_some());
+        assert!(decode_key("abc").is_none());
+        assert!(decode_key(&"zz".repeat(32)).is_none());
+    }
+}

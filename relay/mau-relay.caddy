@@ -1,0 +1,37 @@
+@DOMAIN@ {
+	@push path /mau-push/*
+	handle @push {
+		reverse_proxy 127.0.0.1:3350
+	}
+	# The host's download moved to GitHub's releases (scripts/release-host): the old install
+	# line, and an old install.sh still running, are sent on to the same files in the latest
+	# release (relay/caddy-site fills in the repository, install.sh's REPO). Nothing else is
+	# served under /mau/.
+	@dl path /mau/install.sh /mau/mau-host.tar.gz /mau/mau-host.tar.gz.sha256 /mau/mau-host-linux-x86_64.tar.gz /mau/mau-host-linux-x86_64.tar.gz.sha256 /mau/mau-host-linux-x86_64.tar.gz.sig /mau/mau-host-linux-aarch64.tar.gz /mau/mau-host-linux-aarch64.tar.gz.sha256 /mau/mau-host-linux-aarch64.tar.gz.sig
+	handle @dl {
+		redir https://github.com/@REPO@/releases/latest/download/{file} 302
+	}
+	handle /mau/* {
+		respond 404
+	}
+	# Relay clients come over HTTP/1.1, one per (upgraded) connection. A tunnel over HTTP/2 or
+	# 3 (extended CONNECT) could carry many on one connection, past the per-address limit in
+	# mau-relay.nft: Caddy 2.11 does not offer one, and this keeps it so should a later one.
+	@tunnel method CONNECT
+	handle @tunnel {
+		respond 405
+	}
+	handle {
+		reverse_proxy https://127.0.0.1:3443 {
+			transport http {
+				tls_server_name @DOMAIN@
+				# iroh-relay 1.4.1 enforces no connection limits of its own: this caps how
+				# many relay clients (each holds one connection) it has at once. Over it, a
+				# new client waits for a free one instead of the relay running out of files.
+				# No one address can take them all: mau-relay.nft lets each IPv4 address and
+				# IPv6 /64 have at most 64 connections to 443 at once.
+				max_conns_per_host 4096
+			}
+		}
+	}
+}

@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Mau Privacy Policy</title>
+<link rel="alternate" hreflang="ru" href="privacy-ru.html">
+<style>
+  :root { --text: #1d1d1f; --muted: #6e6e73; --line: #e5e5ea; --bg: #ffffff; --accent: #2f62e6; --code: #f2f2f5; }
+  @media (prefers-color-scheme: dark) {
+    :root { --text: #f5f5f7; --muted: #a1a1a6; --line: #2c2c2e; --bg: #111113; --accent: #7ea2ff; --code: #1d1d20; }
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; }
+  main { max-width: 680px; margin: 0 auto; padding: 56px 16px 96px; overflow-wrap: break-word; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 40px; }
+  .brand { display: flex; align-items: center; gap: 12px; color: var(--text); text-decoration: none;
+           font-weight: 600; font-size: 18px; }
+  .mark { width: 36px; height: 36px; border-radius: 9px; background: #5485ff; color: #fff;
+          display: flex; align-items: center; justify-content: center; font: 700 15px/1 -apple-system, sans-serif; }
+  .lang { font-size: 14px; color: var(--muted); text-decoration: none; }
+  h1 { font-size: 28px; line-height: 1.2; margin: 0 0 8px; }
+  h2 { font-size: 18px; margin: 36px 0 6px; }
+  h3 { font-size: 16px; margin: 20px 0 4px; }
+  .muted { color: var(--muted); font-size: 14px; }
+  ul { padding-left: 20px; }
+  li { margin: 4px 0; }
+  a { color: var(--accent); }
+  code { font: 14px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--code);
+         padding: 1px 5px; border-radius: 5px; }
+  .table { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; }
+  th, td { text-align: left; vertical-align: top; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+  th { font-weight: 600; }
+  nav { margin-top: 56px; display: flex; flex-wrap: wrap; gap: 20px; font-size: 14px; }
+  nav a { color: var(--muted); text-decoration: none; }
+</style>
+</head>
+<body>
+<main>
+<header>
+  <a class="brand" href="./"><span class="mark">M</span>Mau</a>
+  <a class="lang" href="privacy-ru.html" hreflang="ru" lang="ru">По-русски</a>
+</header>
+
+<h1>Privacy Policy</h1>
+<p class="muted">Effective November 29, 2026</p>
+
+<p>Mau is an iPhone and Apple Watch app that shows and controls the coding agents running on your
+Mac, together with <code>mau-host</code>, its companion program for the Mac. Mau has no accounts
+and no ads, and it does not sell or share data with anyone. This page lists everything that
+leaves your iPhone or your Mac, where it goes, and why. <code>mau-host</code> also runs on Linux;
+wherever this page says “your Mac”, the same holds for a Linux machine.</p>
+
+<p>“We” means Nikolai Kubarov, the author of Mau, who publishes the app and runs the relay and push server
+described below. Mau is open source; you can check every statement here in
+<a href="https://github.com/relsett/mau">its source code</a>.</p>
+
+<h2>What stays on your iPhone and your Mac</h2>
+<p>Your agents’ chats and transcripts, the messages you send, your code, session titles,
+folder and file paths, images you attach, and your recordings and their transcripts stay on
+your devices. They travel only between your iPhone and your Mac, end-to-end encrypted, and
+never reach us, with the exceptions you turn on yourself (OpenRouter, below).</p>
+
+<h2>The connection between your iPhone and your Mac</h2>
+<p>Your iPhone and your Mac talk over <a href="https://github.com/n0-computer/iroh">iroh</a>:
+QUIC connections encrypted end to end with keys that only your two devices hold. Every
+connection starts at our relay server: that is where your two devices find each other, and
+they have no other way to find each other. Once they are connected, the traffic moves to a direct
+path between them when the network allows one, and otherwise stays on the relay. The relay forwards encrypted packets that it cannot read and does not
+store them. To do its job it sees the IP addresses of your devices, their public keys (which
+identify the devices to each other, not to a person), and how much data passes and when. Its
+service logs, which can hold IP addresses, are kept for up to 14 days.</p>
+<p>Our relay is free for 14 days from a device’s first connection; after that, Mau connects
+through it only with the lifetime license (an in-app purchase). To know where each device stands, our server keeps its
+public key with the times of its first and last connection and, once you buy the license, the
+App Store’s transaction number and which of your devices (by public key) it covers. It never
+learns your name or Apple ID. A device without a license that hasn’t connected for 90 days is
+forgotten; a licensed one leaves its license after 365 days without a connection. If a purchase
+is refunded, its transaction number is kept, so that the refund holds. A relay of your own is
+free and never asks our server.</p>
+<p>You can use a relay of your own instead (in the app, Settings → Relays). Then this traffic does not
+reach our relay at all, and what that relay sees is up to whoever runs it. Its address and
+token stay on your phone and your host.</p>
+<p>If a VPN is on and the phone can't reach your Mac through it, or reaches it only through the
+relay, Mau also tries the phone's own Wi-Fi or cellular connection, outside the VPN. Then the relay and your Mac see
+the phone's real IP address, not the VPN's. Mau traffic is still encrypted end to end.</p>
+
+<h2>Notifications and Live Activities</h2>
+<p>When an agent finishes or asks you something, your Mac seals the notification (AES-256-GCM)
+with a key that only your iPhone holds, and sends it to our push server, which passes it to
+Apple’s Push Notification service (APNs). Your iPhone opens it. Neither our push server nor
+Apple can read the title or text.</p>
+<p>The push server does see: your iPhone’s push token (a random token Apple issues for this
+app), an identifier of the Mac that sends, the time, and the Mac’s IP address. For Live
+Activities it also sees each update’s state (for example, working or waiting) and its
+timestamps, which Apple needs in the clear to show them; the titles in them are sealed. The push
+server uses IP addresses and push tokens to limit abuse (rate limiting), and keeps them in its
+logs for up to <strong>14</strong> days. It also keeps each Mac’s public key (the identifier it
+signs with) with the times it was first and last seen, and the Live Activity channels it made;
+a Mac not seen for 180 days is forgotten.</p>
+<p>If you don’t allow notifications, nothing is sent through the push server.</p>
+
+<h2>Anonymous usage statistics</h2>
+<p>Unless you turn it off, the app sends anonymous usage events to
+<a href="https://aptabase.com">Aptabase</a>, an analytics service hosted in the European Union.
+They help us see which features are used and what fails. Events carry no message, transcript,
+title, path, name of your Mac, key, or any user or device identifier. Each event has:</p>
+<ul>
+  <li>its name and a few properties, each from a short fixed list or a range (see the table);</li>
+  <li>the app version and build, the iOS version, the iPhone model (such as “iPhone17,1”), the
+    language of your iPhone, and whether it is a development build;</li>
+  <li>a random session number that changes after an hour without use, so events cannot be linked
+    across sessions.</li>
+</ul>
+<p>To count active users without an identifier, the app sends an <code>active_day</code> event at
+most once a day, with how long ago the app was installed, in ranges (0, 1, 2–7, 8–30, 30+ days).
+Aptabase receives the IP address of each request, as any server does; it does not
+store it.</p>
+
+<div class="table">
+<table>
+<tr><th>Event</th><th>Properties</th></tr>
+<tr><td><code>app_started</code></td><td>paired or not; dictation engine (on iPhone / OpenRouter); a watch paired or not; notifications allowed or not</td></tr>
+<tr><td><code>active_day</code></td><td>days since installation, in ranges</td></tr>
+<tr><td><code>pair_started</code>, <code>pair_succeeded</code>, <code>pair_failed</code></td><td>QR code or pasted code; time taken, in ranges; failure reason (a fixed list)</td></tr>
+<tr><td><code>mac_forgotten</code></td><td>none</td></tr>
+<tr><td><code>session_opened</code>, <code>session_created</code>, <code>session_closed</code></td><td>where it was opened from; its state (working, waiting, idle); the agent (Claude, Codex, Oh My Pi, Gemini, OpenCode, or “other”); resumed or new; with a first message or not</td></tr>
+<tr><td><code>message_sent</code>, <code>message_retried</code>, <code>message_failed</code></td><td>typed, dictated or with the run button of a command the agent suggested; from the iPhone or the watch; number of images (0, 1, 2+); the agent; failure reason (a fixed list)</td></tr>
+<tr><td><code>question_answered</code></td><td>a choice or a form; from the app, the watch or a notification</td></tr>
+<tr><td><code>agent_stopped</code>, <code>mode_changed</code></td><td>the agent’s mode (Claude Code’s modes, or “other”)</td></tr>
+<tr><td><code>notifications_permission</code>, <code>notification_reply</code>, <code>live_activity_started</code></td><td>permission granted or not</td></tr>
+<tr><td><code>watch_used</code></td><td>what was done on the watch (browse, reply, answer)</td></tr>
+<tr><td><code>dictation_completed</code>, <code>dictation_failed</code></td><td>engine; length of the recording, in ranges (&lt;5, 5–15, 15–60, 60+ seconds); from the iPhone or the watch; failure reason (a fixed list)</td></tr>
+<tr><td><code>local_model_download</code></td><td>done, cancelled or failed; failure reason (a fixed list)</td></tr>
+<tr><td><code>voice_settings_opened</code></td><td>none</td></tr>
+</table>
+</div>
+<p><strong>To turn it off:</strong> in the app, tap “…” on the sessions screen and switch off
+“Share anonymous statistics”. Events that have not been sent yet are discarded.</p>
+
+<h2>Dictation</h2>
+<p>You choose how speech becomes text, in the app’s Voice settings:</p>
+<ul>
+  <li><strong>On iPhone.</strong> Whisper runs on your iPhone; audio and text stay on it. The
+    speech model is downloaded once by your Mac from Hugging Face and copied to your iPhone over
+    the Mau connection; that download carries nothing about you or your recordings, though
+    Hugging Face sees your Mac’s IP address.</li>
+  <li><strong>OpenRouter</strong> (only if you turn it on and enter your own OpenRouter API key).
+    Your recording goes from your iPhone straight to <a href="https://openrouter.ai">OpenRouter</a>
+    and the model provider you pick, under your OpenRouter account and its policies. We never see
+    it.</li>
+</ul>
+
+<h2>Apple</h2>
+<p>Apple delivers notifications and Live Activity updates (APNs) and handles the App Store
+purchase. We receive no personal information about you from the purchase. Apple’s own privacy
+policy applies to those services.</p>
+
+<h2>Data on your devices</h2>
+<ul>
+  <li><strong>iPhone:</strong> the keys that identify your iPhone to your Mac and seal your
+    notifications, and your OpenRouter key if you enter one, are stored in the iOS Keychain. Chats,
+    images and the connection log are cached in the app’s storage so it opens fast; recordings
+    are kept only if you turn on “Keep recordings”. Deleting the app deletes them.</li>
+  <li><strong>Mac:</strong> <code>mau-host</code> keeps its key, the list of paired iPhones and
+    their push tokens, and the images you send from the iPhone in <code>~/.config/mau</code>, and
+    the speech model if you download it.
+    “Forget this computer” in the app (Settings → Computers), or <code>mau forget</code> on the Mac, removes a pairing.</li>
+</ul>
+
+<h2>Permissions</h2>
+<ul>
+  <li><strong>Camera:</strong> only to scan the pairing code; no image is kept.</li>
+  <li><strong>Microphone:</strong> only while you dictate.</li>
+  <li><strong>Local network:</strong> to move the connection to a direct path when your Mac is on the same network.</li>
+  <li><strong>Notifications:</strong> to tell you when an agent finishes or needs you.</li>
+</ul>
+
+<h2>Your choices and rights</h2>
+<p>We hold no account or profile for you, and nothing that names you. What our servers keep
+is listed above: the public keys of your devices with their connection times and license, a
+push token and each Mac’s key. These records are deleted on their own when a device stops
+connecting (after 90 days, or 365 with a license; a Mac after 180 days), and the logs after
+14 days. To have them deleted sooner, or to ask what we hold, write to
+<a href="mailto:mvrd.kz@gmail.com">mvrd.kz@gmail.com</a>; we will ask for what lets us find your devices’ records
+(for example, when you bought the license) and answer within 30 days.</p>
+<p>You can turn off statistics and notifications at any time, and deleting the app and
+<code>mau-host</code> removes everything Mau stored on your devices.</p>
+
+<h2>Builds you make yourself</h2>
+<p>This policy covers the official Mau app and our relay and push server. If you build Mau
+from source with your own relay and push server, ours are not involved.</p>
+
+<h2>Children</h2>
+<p>Mau is a tool for software developers. It is not directed at children and we do not
+knowingly collect information from children.</p>
+
+<h2>Changes</h2>
+<p>If this policy changes, the new version will be published on this page with a new effective
+date, and the history is kept in the <a href="https://github.com/relsett/mau/commits/main/docs/privacy.html">repository</a>.</p>
+
+<h2>Contact</h2>
+<p>Nikolai Kubarov: <a href="mailto:mvrd.kz@gmail.com">mvrd.kz@gmail.com</a>. Questions about the code can also go to
+<a href="https://github.com/relsett/mau/issues">GitHub Issues</a>, and security problems to a
+<a href="https://github.com/relsett/mau/security/advisories/new">private report</a> on GitHub.</p>
+
+<nav><a href="./">Home</a><a href="privacy.html">Privacy</a><a href="privacy-ru.html" hreflang="ru">Конфиденциальность</a><a href="https://github.com/relsett/mau">GitHub</a></nav>
+</main>
+</body>
+</html>

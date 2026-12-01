@@ -1,0 +1,28 @@
+# iroh-relay for Mau. Caddy terminates public TLS on 443 and proxies here;
+# the QUIC address-discovery port (7842/udp) is public and uses Caddy's certificate.
+enable_relay = true
+http_bind_addr = "127.0.0.1:3340"
+enable_quic_addr_discovery = true
+metrics_bind_addr = "127.0.0.1:9391"
+
+[tls]
+https_bind_addr = "127.0.0.1:3443"
+quic_bind_addr = "0.0.0.0:7842"
+cert_mode = "Manual"
+manual_cert_path = "/run/credentials/mau-relay.service/cert"
+manual_key_path = "/run/credentials/mau-relay.service/key"
+
+# The real token comes from IROH_RELAY_ACCESS_TOKEN in /opt/mau-relay/env.
+[access]
+shared_token = ["overridden-by-env"]
+
+# The access token ships inside every Mau binary, so it keeps out only the casual: this bounds
+# what anyone holding it can take. Per client 4 MB/s steady (a speech model still copies in a
+# few minutes when hole punching fails), bursts up to 16 MB. iroh-relay 1.4.1 parses
+# limits.accept_conn_* but does not enforce them, so they are left out: how many clients it
+# holds at once is capped by Caddy (max_conns_per_host in mau-relay.caddy), how many of them
+# one address can hold by nftables (64 per IPv4 address or IPv6 /64, mau-relay.nft), and its
+# files, tasks and memory by systemd (mau-relay.service).
+[limits.client.rx]
+bytes_per_second = 4194304
+max_burst_bytes = 16777216

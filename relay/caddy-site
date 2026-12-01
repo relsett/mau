@@ -1,0 +1,14 @@
+#!/bin/bash -e
+# Prints relay/mau-relay.caddy as relay/deploy and push/deploy put it on the server: the domain
+# ($1) and the repository whose releases /mau/ redirects to (REPO in scripts/install.sh) filled in.
+#   relay/caddy-site relay.example.com
+# Stops if that repository has no host release anyone can download: the new site would send the
+# old install line to a 404 (the server's old /mau/ files stop being served with the old site).
+# MAU_SKIP_RELEASE_CHECK=1 skips that, for a relay of your own that serves no downloads.
+cd "$(dirname "$0")"
+REPO=$(sed -n "s/^REPO='\(.*\)'$/\1/p" ../scripts/install.sh)
+[[ -n $1 && -n $REPO ]] || { echo "usage: relay/caddy-site DOMAIN (with REPO in scripts/install.sh)" >&2; exit 1; }
+url=https://github.com/$REPO/releases/latest/download/install.sh
+[[ -n $MAU_SKIP_RELEASE_CHECK ]] || curl --proto '=https' --tlsv1.2 -fsSL -o /dev/null "$url" \
+  || { echo "$url does not download: publish the host first (UPLOAD=1 scripts/release-host, the repository public), or set MAU_SKIP_RELEASE_CHECK=1" >&2; exit 1; }
+sed "s|@DOMAIN@|$1|g; s|@REPO@|$REPO|g" mau-relay.caddy

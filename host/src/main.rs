@@ -1,0 +1,762 @@
+//! mau-host — the Mac side. `install` also links it as `mau`, the name people type.
+//!
+//!   mau-host             serve the phone (and show the pairing QR in a terminal)
+//!   mau claude|codex …    start the agent in tmux (or right here inside tmux/Herdr)
+//!   mau pair              print the pairing QR and code (good for one phone)
+//!   mau phones            list the paired phones
+//!   mau forget ID         forget a phone (ID: the start of its id, or "all")
+//!   mau relay [set URL [--token [-]] | reset] show or change the relay (ours by default)
+//!   mau install           run at login (launchd), then show the QR
+//!   mau uninstall         stop running at login
+//!   mau-host hook        (run by Claude Code's hooks: the session's state on stdin)
+
+mod agent;
+mod agent_models;
+mod complete;
+mod files;
+mod herdr;
+mod hooks;
+mod launch;
+mod meta;
+mod models;
+mod pairing;
+mod paths;
+mod push;
+mod relay;
+mod seal;
+mod screen;
+mod server;
+mod service;
+mod sessions;
+mod tmux;
+mod transcript;
+
+use std::{path::PathBuf, time::Duration};
+
+use anyhow::{Context, Result};
+use iroh::{Endpoint, SecretKey, protocol::Router};
+use mau_core::Relay;
+use qrcode::{QrCode, render::unicode};
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    // RUST_LOG=iroh=debug shows hole punching; off by default.
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "off".into()))
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .init();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let typed = std::env::args().next().is_some_and(|a| a.rsplit('/').next() == Some("mau"));
+    match args.as_slice() {
+        [] if typed => anyhow::bail!(USAGE),
+        [] => serve().await,
+        [agent, rest @ ..] if agent == "claude" || agent == "codex" => launch::run(agent, rest),
+        [cmd] if cmd == "pair" => pair(),
+        [cmd] if cmd == "phones" => phones(),
+        [cmd, id] if cmd == "forget" => forget(id),
+        [cmd, rest @ ..] if cmd == "relay" => relay_command(rest).await,
+        [cmd, agent @ ..] if cmd == "hook" => {
+            use std::io::Read;
+            let mut input = Vec::new();
+            let _ = std::io::stdin().take(1 << 20).read_to_end(&mut input);
+            let agent = if agent.first().is_some_and(|a| a == "codex") { hooks::Agent::Codex } else { hooks::Agent::Claude };
+            if let Some(out) = hooks::record(&input, agent) {
+                println!("{out}");
+            }
+            Ok(())
+        }
+        [cmd] if cmd == "install" => install(),
+        [cmd] if cmd == "uninstall" => uninstall(),
+        [cmd] if cmd == "list" => list().await,
+        [cmd] if cmd == "test-push" => test_push().await,
+        [cmd, id] if cmd == "chat" => chat(id).await,
+        _ => anyhow::bail!(USAGE),
+    }
+}
+
+const USAGE: &str = "usage: mau [claude|codex …] | pair | phones | forget ID|all | relay [set URL [--token [-]] | reset] | install | uninstall";
+const RELAY_USAGE: &str = "usage: mau relay [set URL [--token [-]] | reset]
+  --token alone asks for the token (or reads it from stdin: `… --token - < file`), as does
+  MAU_RELAY_TOKEN_INPUT in the environment; `--token T` works too, but shows T to `ps`.";
+
+/// `MAU_CONFIG_DIR` gives a second host its own identity (tests).
+fn key_path() -> PathBuf {
+    paths::config_dir().join("host.key")
+}
+
+/// The Mac's identity: kept across restarts so the QR stays valid.
+fn load_or_create_key() -> Result<SecretKey> {
+    let path = key_path();
+    if let Ok(hex) = std::fs::read_to_string(&path) {
+        let bytes: [u8; 32] = decode_hex(hex.trim()).context("bad host key")?;
+        return Ok(SecretKey::from_bytes(&bytes));
+    }
+    let mut bytes = [0u8; 32];
+    getrandom(&mut bytes)?;
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    write_private(&path, hex.as_bytes())?;
+    Ok(SecretKey::from_bytes(&bytes))
+}
+
+fn getrandom(buf: &mut [u8]) -> Result<()> {
+    use std::io::Read;
+    std::fs::File::open("/dev/urandom")?.read_exact(buf)?;
+    Ok(())
+}
+
+pub use paths::write_private;
+
+/// This process's user id.
+pub fn uid() -> u32 {
+    // SAFETY: getuid has no preconditions and cannot fail.
+    unsafe { libc::getuid() }
+}
+
+fn decode_hex(s: &str) -> Option<[u8; 32]> {
+    let mut out = [0u8; 32];
+    if s.len() != 64 {
+        return None;
+    }
+    for (i, chunk) in s.as_bytes().chunks(2).enumerate() {
+        out[i] = u8::from_str_radix(std::str::from_utf8(chunk).ok()?, 16).ok()?;
+    }
+    Some(out)
+}
+
+/// Prints the QR (terminal + SVG file) for the phone to scan.
+/// The code to scan: the ticket, then `#` and this computer's name, which the app shows for a
+/// computer paired besides the first (apps from before read only the ticket).
+fn qr_text(ticket: &str, hostname: &str) -> String {
+    let name: String = hostname.split('.').next().unwrap_or("").chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(40).collect();
+    if name.is_empty() { ticket.to_string() } else { format!("{ticket}#{name}") }
+}
+
+fn show_qr(ticket: &str) -> Result<()> {
+    let text = qr_text(ticket, &sessions::hostname());
+    let ticket = text.as_str();
+    let code = QrCode::new(ticket.as_bytes())?;
+    // In a terminal, in colors of its own: block characters in the terminal's colors came out
+    // inverted on a dark theme and split by line spacing, and phones did not read them.
+    let qr = if unsafe { libc::isatty(1) } == 1 { qr_ansi(&code) } else { code.render::<unicode::Dense1x2>().quiet_zone(true).build() };
+    println!("{qr}\n{ticket}\n");
+    eprintln!("Or copy the line under the code and use Paste on the phone.");
+    // Also as an SVG to open on screen: the terminal QR is not always scannable.
+    let svg = QrCode::new(ticket.as_bytes())?
+        .render::<qrcode::render::svg::Color>()
+        .min_dimensions(480, 480)
+        .quiet_zone(true)
+        .build();
+    let svg_path = paths::config_dir().join("pair.svg");
+    // It carries the live pairing secret.
+    write_private(&svg_path, svg.as_bytes())?;
+    eprintln!("QR: {} (valid {} minutes, for one phone)", svg_path.display(), pairing::SECRET_TTL.as_secs() / 60);
+    Ok(())
+}
+
+/// The code for a terminal, as `qrencode -t ANSIUTF8` draws it: two rows of modules per line,
+/// "▀" with the upper module as its color and the lower one as the background's, every cell's
+/// colors set (black on white, whatever the theme) and a white margin of four modules. A
+/// cell's background fills its whole height, line spacing included, so rows stay joined.
+fn qr_ansi(code: &QrCode) -> String {
+    const MARGIN: usize = 4;
+    let w = code.width();
+    let colors = code.to_colors();
+    let n = w + 2 * MARGIN;
+    let dark = |x: usize, y: usize| {
+        x >= MARGIN && y >= MARGIN && x < w + MARGIN && y < w + MARGIN && colors[(y - MARGIN) * w + (x - MARGIN)] == qrcode::Color::Dark
+    };
+    let mut out = String::new();
+    for y in (0..n).step_by(2) {
+        for x in 0..n {
+            let fg = if dark(x, y) { 30 } else { 97 };
+            let bg = if dark(x, y + 1) { 40 } else { 107 };
+            out.push_str(&format!("\x1b[{fg};{bg}m▀"));
+        }
+        out.push_str("\x1b[0m\n");
+    }
+    out
+}
+
+/// A QR with a fresh secret: the full lifetime ahead of it. In a terminal, waits for the
+/// phone and says which one paired.
+fn pair() -> Result<()> {
+    let key = load_or_create_key()?;
+    let dir = paths::config_dir();
+    let pairing = pairing::Pairing::new(dir.clone());
+    tell_new_phones(&pairing);
+    let before: std::collections::HashSet<String> = pairing.phones().into_iter().map(|p| p.id).collect();
+    show_qr(&mau_core::ticket(key.public(), &pairing.renew()?, relay::load(&dir).as_ref()))?;
+    if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+        wait_for_phone(&pairing, &before);
+    }
+    Ok(())
+}
+
+/// Until a phone pairs or the code expires: whoever scans it, you see it here. New is what was
+/// not paired `before` (a host from before keeps no `seen`).
+fn wait_for_phone(pairing: &pairing::Pairing, before: &std::collections::HashSet<String>) {
+    eprintln!("Waiting for the phone… (Ctrl-C stops waiting; the code stays valid)");
+    let until = std::time::Instant::now() + pairing::SECRET_TTL;
+    while std::time::Instant::now() < until {
+        std::thread::sleep(Duration::from_secs(1));
+        let new: Vec<String> = pairing.phones().into_iter().map(|p| p.id).filter(|id| !before.contains(id)).collect();
+        if !new.is_empty() {
+            if let Err(e) = pairing.take_unseen() {
+                eprintln!("pairing: {e:#}");
+            }
+            for id in new {
+                println!("Paired: {} (`mau forget {}` if it isn't yours)", short_id(&id), short_id(&id));
+            }
+            return;
+        }
+    }
+    eprintln!("The code expired: `mau pair` makes a new one.");
+}
+
+/// Phones paired since `mau` last said so (through the host's own QR, say): one you don't know
+/// means someone else had the code.
+fn tell_new_phones(pairing: &pairing::Pairing) {
+    for p in pairing.take_unseen().unwrap_or_default() {
+        eprintln!("A phone paired since you last looked: {} ({}). Not yours? `mau forget {}`", short_id(&p.id), ago(p.paired_ms), short_id(&p.id));
+    }
+}
+
+fn short_id(id: &str) -> &str {
+    &id[..id.len().min(12)]
+}
+
+fn ago(ms: i64) -> String {
+    let days = (sessions::now_ms() - ms) / 86_400_000;
+    if days == 0 { "today".into() } else { format!("{days} d ago") }
+}
+
+/// A last-seen time, kept to within the hour (`pairing::SEEN_STEP`): one connected now may be
+/// kept as an hour ago, so anything under two hours is recent.
+fn seen_ago(ms: i64) -> String {
+    let hours = (sessions::now_ms() - ms) / 3_600_000;
+    match hours {
+        ..=1 => "within 2 h".into(),
+        2..=47 => format!("{hours} h ago"),
+        _ => format!("{} d ago", hours / 24),
+    }
+}
+
+/// The relay `mau relay set|reset …` names (None: ours). Its token comes from the command line
+/// (where `ps` shows it: kept for scripts from before), from `read` when `--token` has `-` or
+/// nothing after it, or from `env` (MAU_RELAY_TOKEN_INPUT).
+fn relay_target(args: &[String], env: Option<String>, read: impl FnOnce() -> Result<String>) -> Result<Option<Relay>> {
+    let env = env.filter(|t| !t.trim().is_empty()).map(|t| t.trim().to_string());
+    let token = match args {
+        [cmd] if cmd == "reset" => return Ok(None),
+        [cmd, _] if cmd == "set" => {
+            if env.is_some() {
+                eprintln!("with the token in MAU_RELAY_TOKEN_INPUT");
+            }
+            env
+        }
+        [cmd, _, flag] if cmd == "set" && flag == "--token" => Some(read()?),
+        [cmd, _, flag, t] if cmd == "set" && flag == "--token" && t == "-" => Some(read()?),
+        [cmd, _, flag, t] if cmd == "set" && flag == "--token" => Some(t.clone()),
+        _ => anyhow::bail!(RELAY_USAGE),
+    };
+    Ok(Some(Relay { url: args[1].clone(), token }))
+}
+
+/// The terminal's settings while `read_token` hides what you type, for Ctrl-C to put back.
+static TERMINAL: std::sync::OnceLock<libc::termios> = std::sync::OnceLock::new();
+
+extern "C" fn restore_terminal(_: libc::c_int) {
+    // SAFETY: tcsetattr and _exit are async-signal-safe; the settings were stored before the
+    // handler was set.
+    unsafe {
+        if let Some(t) = TERMINAL.get() {
+            libc::tcsetattr(0, libc::TCSANOW, t);
+        }
+        libc::_exit(130);
+    }
+}
+
+/// A token from stdin: asked for without echo in a terminal, else its first line.
+fn read_token() -> Result<String> {
+    use std::io::{BufRead, IsTerminal};
+    let mut saved = None;
+    if std::io::stdin().is_terminal() {
+        eprint!("Relay token: ");
+        // SAFETY: termios is plain data; tcgetattr fills it, tcsetattr only reads it. The
+        // handler puts the echo back if Ctrl-C ends the prompt.
+        unsafe {
+            let mut t: libc::termios = std::mem::zeroed();
+            if libc::tcgetattr(0, &mut t) == 0 {
+                saved = Some(t);
+                let _ = TERMINAL.set(t);
+                libc::signal(libc::SIGINT, restore_terminal as *const () as libc::sighandler_t);
+                t.c_lflag &= !libc::ECHO;
+                libc::tcsetattr(0, libc::TCSANOW, &t);
+            }
+        }
+    }
+    let mut line = String::new();
+    let read = std::io::stdin().lock().read_line(&mut line);
+    if let Some(t) = saved {
+        // SAFETY: as above.
+        unsafe { libc::tcsetattr(0, libc::TCSANOW, &t) };
+        eprintln!();
+    }
+    read?;
+    let token = line.trim().to_string();
+    anyhow::ensure!(!token.is_empty(), "no token given");
+    Ok(token)
+}
+
+/// `mau relay`: which relay the host listens on; `set` checks one and moves the host to it
+/// (the running host follows within seconds), `reset` moves it back to ours.
+async fn relay_command(args: &[String]) -> Result<()> {
+    let dir = paths::config_dir();
+    if args.is_empty() {
+        tell_new_phones(&pairing::Pairing::new(dir.clone()));
+        println!("{}", relay::describe(&relay::current(&dir)));
+        return Ok(());
+    }
+    let new = relay_target(args, std::env::var("MAU_RELAY_TOKEN_INPUT").ok(), read_token)?;
+    let target = match &new {
+        Some(r) => Relay { url: mau_core::relay_address(&r.url)?.to_string(), token: r.token.clone() },
+        None => mau_core::default_relay(),
+    };
+    eprintln!("checking {}…", target.url);
+    mau_core::check_relay(&target, mau_core::RELAY_CHECK).await?;
+    relay::save(&dir, new.as_ref())?;
+    println!("The host now listens on {}.", relay::describe(&target));
+    println!(
+        "Phones paired before find it there if the relay is in their list (Settings → Relays in the app); otherwise scan this code again. Apps from before relays cannot use another relay."
+    );
+    pair()
+}
+
+fn phones() -> Result<()> {
+    let pairing = pairing::Pairing::new(paths::config_dir());
+    // Marked as told first: one paired after it is listed and still told of next time.
+    let new: Vec<String> = pairing.take_unseen().unwrap_or_default().into_iter().map(|p| p.id).collect();
+    let list = pairing.phones();
+    if list.is_empty() {
+        println!("No phones paired. Run `mau pair` and scan the code.");
+    }
+    for p in list {
+        let seen = p.last_ms.map_or(String::new(), |t| format!(", last seen {}", seen_ago(t)));
+        println!("{}  paired {}{seen}{}", short_id(&p.id), ago(p.paired_ms), if new.contains(&p.id) { "  (new since you last looked)" } else { "" });
+    }
+    Ok(())
+}
+
+fn forget(id: &str) -> Result<()> {
+    let dir = paths::config_dir();
+    let pairing = pairing::Pairing::new(dir.clone());
+    let gone = pairing.forget(id)?;
+    anyhow::ensure!(!gone.is_empty(), "no phone {id}; see `mau phones`");
+    // A forgotten (lost, stolen) phone gets no more pushes.
+    let left: Vec<String> = pairing.phones().into_iter().map(|p| p.id).collect();
+    let dropped = push::forget_phones(&dir.join("devices.json"), &left)?;
+    for p in gone {
+        println!("forgot {}", &p.id[..12]);
+    }
+    if dropped > 0 {
+        println!("dropped {dropped} push registration(s)");
+    }
+    Ok(())
+}
+
+/// Runs a long-lived task, starting it again if it panics.
+fn supervise<F, Fut>(name: &'static str, make: F)
+where
+    F: Fn() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
+    tokio::spawn(async move {
+        loop {
+            match tokio::spawn(make()).await {
+                Err(e) if e.is_panic() => eprintln!("{name} panicked, restarting: {e}"),
+                _ => eprintln!("{name} stopped, restarting"),
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    });
+}
+
+/// A running host: its phone protocol on the current relay. Moved to another relay (by a
+/// phone, or `mau relay set`), it hangs up and listens there with the same identity.
+pub struct Host {
+    router: std::sync::Arc<tokio::sync::Mutex<Router>>,
+    stopped: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Host {
+    /// Its endpoint now (a new one after a move).
+    pub async fn endpoint(&self) -> Endpoint {
+        self.router.lock().await.endpoint().clone()
+    }
+
+    pub async fn shutdown(&self) -> Result<()> {
+        self.stopped.store(true, std::sync::atomic::Ordering::Relaxed);
+        Ok(self.router.lock().await.shutdown().await?)
+    }
+}
+
+/// What every incarnation of the phone protocol shares, whichever relay it listens on.
+#[derive(Clone)]
+struct Shared {
+    secret: SecretKey,
+    bind_ip: Option<std::net::Ipv4Addr>,
+    reg: std::sync::Arc<sessions::Registry>,
+    push: std::sync::Arc<push::Push>,
+    pairing: std::sync::Arc<pairing::Pairing>,
+    config: PathBuf,
+    relay: std::sync::Arc<tokio::sync::watch::Sender<Relay>>,
+    kept: server::Kept,
+}
+
+/// The phone protocol on `relay`.
+async fn listen(shared: &Shared, relay: Relay) -> Result<Router> {
+    let alpns = vec![mau_core::proto::ALPN.to_vec()];
+    let endpoint = mau_core::bind(Some(shared.secret.clone()), alpns, shared.bind_ip, &relay).await?;
+    let server = server::Server::new(endpoint.clone(), shared.reg.clone(), shared.push.clone(), shared.pairing.clone(), relay, shared.relay.clone(), shared.config.clone(), shared.kept.clone());
+    let handler = server::Handler(server);
+    Ok(Router::builder(endpoint).accept(mau_core::proto::ALPN, handler).spawn())
+}
+
+/// How often the host looks at `relay.json` for a change made with `mau relay set`.
+const RELAY_FILE_CHECK: Duration = Duration::from_secs(3);
+
+/// Starts serving: the phone protocol, the session registry and push notifications.
+pub async fn start(secret: SecretKey, bind_ip: Option<std::net::Ipv4Addr>, backends: sessions::Backends, config: PathBuf) -> Result<Host> {
+    let push_file = config.join("devices.json");
+    let pairing = std::sync::Arc::new(pairing::Pairing::new(config.clone()));
+    // The host's key also signs what it asks of the push server.
+    let push_key = secret.clone();
+    let reg = sessions::Registry::new(backends);
+    let push = push::Push::load(push_file, pairing.clone(), reg.transcripts.clone(), Some(push_key));
+    let first = relay::current(&config);
+    relay::warn_if_tokenless(&first);
+    let shared = Shared {
+        secret,
+        bind_ip,
+        reg: reg.clone(),
+        push: push.clone(),
+        pairing,
+        config: config.clone(),
+        relay: std::sync::Arc::new(tokio::sync::watch::channel(first.clone()).0),
+        kept: Default::default(),
+    };
+    let router = std::sync::Arc::new(tokio::sync::Mutex::new(listen(&shared, first).await?));
+    let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    {
+        let (push, reg) = (push.clone(), reg.clone());
+        supervise("registry", move || {
+            let push = push.clone();
+            reg.clone().run(move |s, from| push.transition(s, from))
+        });
+    }
+    {
+        let (push, reg) = (push.clone(), reg.clone());
+        supervise("push", move || {
+            let (push, reg) = (push.clone(), reg.clone());
+            async move {
+                loop {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    let list = reg.list.borrow().clone();
+                    push.tick(&list);
+                }
+            }
+        });
+    }
+    // Uploads are for the agent to read once: kept a month, looked over twice a day.
+    supervise("uploads", || async {
+        loop {
+            let gone = tokio::task::spawn_blocking(|| paths::sweep_uploads(&paths::uploads_dir(), paths::UPLOADS_KEPT)).await.unwrap_or(0);
+            if gone > 0 {
+                eprintln!("uploads: removed {gone} older than {} days", paths::UPLOADS_KEPT.as_secs() / 86_400);
+            }
+            tokio::time::sleep(Duration::from_secs(12 * 3600)).await;
+        }
+    });
+    // `mau relay set` changed the file: the same as a phone asking.
+    {
+        let (shared, stopped) = (shared.clone(), stopped.clone());
+        tokio::spawn(async move {
+            while !stopped.load(std::sync::atomic::Ordering::Relaxed) {
+                tokio::time::sleep(RELAY_FILE_CHECK).await;
+                let now = relay::current(&shared.config);
+                shared.relay.send_if_modified(|r| if *r != now { *r = now; true } else { false });
+            }
+        });
+    }
+    // Moved to another relay: hang up, and listen there.
+    {
+        let (router, stopped) = (router.clone(), stopped.clone());
+        let mut moved = shared.relay.subscribe();
+        tokio::spawn(async move {
+            while moved.changed().await.is_ok() {
+                // The phone that asked gets its answer first.
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                let relay = moved.borrow_and_update().clone();
+                let stop = || stopped.load(std::sync::atomic::Ordering::Relaxed);
+                if stop() {
+                    break;
+                }
+                eprintln!("moving to the relay {}", relay::describe(&relay));
+                relay::warn_if_tokenless(&relay);
+                let _ = router.lock().await.shutdown().await;
+                // Not holding the lock while it retries: shutting down must not wait for it.
+                let new = loop {
+                    if stop() {
+                        break None;
+                    }
+                    match listen(&shared, relay.clone()).await {
+                        Ok(r) => break Some(r),
+                        Err(e) => {
+                            eprintln!("cannot listen on {}: {e:#}; trying again", relay.url);
+                            tokio::time::sleep(Duration::from_secs(5)).await;
+                        }
+                    }
+                };
+                let Some(new) = new else { break };
+                let mut current = router.lock().await;
+                if stop() {
+                    let _ = new.shutdown().await;
+                    break;
+                }
+                *current = new;
+            }
+        });
+    }
+    Ok(Host { router, stopped })
+}
+
+async fn serve() -> Result<()> {
+    paths::tighten_existing();
+    if !files::full_disk_access() {
+        eprintln!("no Full Disk Access: files in Documents, Desktop and Downloads won't open on the phone ({FULL_DISK_ACCESS}, add {})", files::exe());
+    }
+    let bind_ip = physical_ipv4();
+    let any = if cfg!(target_os = "macos") { "0.0.0.0 (no physical interface found)" } else { "0.0.0.0 (all interfaces)" };
+    eprintln!("UDP bound to {}", bind_ip.map_or(any.into(), |ip| ip.to_string()));
+    // MAU_TMUX_SOCKET / MAU_NO_HERDR: a host that sees only a private tmux server (tests).
+    let backends = local_backends();
+    let dir = paths::config_dir();
+    let host = start(load_or_create_key()?, bind_ip, backends, dir.clone()).await?;
+    let endpoint = host.endpoint().await;
+    eprintln!("waiting for the relay {}…", relay::describe(&relay::current(&dir)));
+    tokio::time::timeout(Duration::from_secs(20), endpoint.online())
+        .await
+        .context("relay not reachable within 20 s (`mau relay reset` goes back to ours)")?;
+    // The QR is a key to this host: only on a screen, never into the launchd log.
+    if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+        show_qr(&mau_core::ticket(endpoint.id(), &pairing::Pairing::new(dir.clone()).renew()?, relay::load(&dir).as_ref()))?;
+    }
+    eprintln!("serving; Ctrl-C to stop");
+    tokio::signal::ctrl_c().await?;
+    host.shutdown().await?;
+    Ok(())
+}
+
+fn local_backends() -> sessions::Backends {
+    sessions::Backends {
+        tmux: tmux::Tmux { socket: std::env::var("MAU_TMUX_SOCKET").ok() },
+        herdr: std::env::var("MAU_NO_HERDR").is_err().then(herdr::Herdr::default),
+    }
+}
+
+/// Sends a sealed test notification to the registered phones.
+async fn test_push() -> Result<()> {
+    let dir = paths::config_dir();
+    let push = push::Push::load(dir.join("devices.json"), std::sync::Arc::new(pairing::Pairing::new(dir)), Default::default(), Some(load_or_create_key()?));
+    push.send_all("Mau · test", "Sealed on the host, opened on the iPhone", "Done", "test", "", serde_json::json!({})).await;
+    Ok(())
+}
+
+/// Prints the sessions the phone would see.
+async fn list() -> Result<()> {
+    let reg = sessions::Registry::new(local_backends());
+    let list = reg.scan(&mut Default::default()).await;
+    for s in list {
+        let i = &s.info;
+        let ago = |ms: i64| if ms > 0 { format!("{}m", (sessions::now_ms() - ms) / 60_000) } else { "-".into() };
+        println!(
+            "{:<16} {:<7} {:<8} {:?} msg={} reply={} seen={} chat={} {}  [{}]",
+            i.id,
+            i.backend,
+            i.agent,
+            i.status,
+            ago(i.last_message_ms),
+            ago(i.last_reply_ms),
+            ago(i.seen_ms),
+            s.transcript.as_ref().map_or("-".into(), |(p, _)| p.file_name().unwrap().to_string_lossy().chars().take(12).collect::<String>()),
+            i.title,
+            sessions::folder(&i.cwd)
+        );
+    }
+    Ok(())
+}
+
+/// Prints the last chat items of a session.
+async fn chat(id: &str) -> Result<()> {
+    let reg = sessions::Registry::new(local_backends());
+    let list = reg.scan(&mut Default::default()).await;
+    let s = list.iter().find(|s| s.info.id == id).context("no such session")?;
+    let (path, kind) = s.transcript.clone().context("no transcript")?;
+    let mut tail = transcript::Tail::new(path, kind, false);
+    tail.advance();
+    let items = tail.since(0, 0);
+    for i in items.iter().rev().take(12).rev() {
+        let t: String = i.text.chars().take(150).collect();
+        println!("#{} {:?}: {}", i.idx, i.role, t.replace('\n', " / "));
+    }
+    let mut states = std::collections::BTreeMap::new();
+    for t in items.iter().filter_map(|i| i.tool.as_ref()) {
+        *states.entry(format!("{:?}", t.state)).or_insert(0) += 1;
+    }
+    println!("({} items, tools {states:?})", items.len());
+    Ok(())
+}
+
+/// Where macOS lets the host into Documents, Desktop and Downloads (see `files::open_error`).
+const FULL_DISK_ACCESS: &str = "System Settings → Privacy & Security → Full Disk Access";
+
+/// Runs the host now and at login (launchd on the Mac, systemd on Linux), adds the agents'
+/// hooks and the `mau` command, then shows the pairing code.
+fn install() -> Result<()> {
+    let exe = std::env::current_exe()?.canonicalize()?;
+    let home = std::env::var("HOME")?;
+    let log = service::install(&exe)?;
+    eprintln!("Mau runs at login now (log: {log}).");
+    // Without them the status comes off the screen, as before: not worth failing over.
+    match hooks::install(&exe, hooks::Agent::Claude) {
+        Ok(_) => eprintln!("Claude Code tells Mau what it is doing (hooks in ~/.claude/settings.json)."),
+        Err(e) => eprintln!("Claude Code hooks not added: {e:#}"),
+    }
+    match hooks::install(&exe, hooks::Agent::Codex) {
+        Ok(true) => eprintln!("So does Codex once you trust Mau's hooks: in Codex, open /hooks (hooks in ~/.codex/hooks.json)."),
+        Ok(false) => {}
+        Err(e) => eprintln!("Codex hooks not added: {e:#}"),
+    }
+    link_mau(&exe, &home);
+    // From a terminal this process can't tell whether launchd's host has it: always said.
+    if cfg!(target_os = "macos") {
+        eprintln!("For the phone to open files in Documents, Desktop and Downloads: {FULL_DISK_ACCESS}, add {}.", exe.display());
+    }
+    if launch::find("tmux").is_none() && launch::find("herdr").is_none() {
+        let how = if cfg!(target_os = "macos") { "brew install tmux" } else { "install tmux or Herdr" };
+        eprintln!("Mau sees agents in tmux and Herdr: {how}");
+    }
+    pair()
+}
+
+/// `mau` next to the binary's usual home, so `mau claude` works from any terminal.
+fn link_mau(exe: &std::path::Path, home: &str) {
+    let bin = PathBuf::from(home).join(".local/bin");
+    let link = bin.join("mau");
+    let _ = std::fs::create_dir_all(&bin);
+    if std::fs::read_link(&link).ok().as_deref() != Some(exe) {
+        let _ = std::fs::remove_file(&link);
+        if let Err(e) = std::os::unix::fs::symlink(exe, &link) {
+            eprintln!("{}: {e}", link.display());
+            return;
+        }
+    }
+    let on_path = std::env::var("PATH").unwrap_or_default().split(':').any(|d| std::path::Path::new(d) == bin);
+    if !on_path {
+        let rc = if cfg!(target_os = "macos") { "~/.zshrc" } else { "~/.profile" };
+        eprintln!("Add ~/.local/bin to PATH to type `mau`: echo 'export PATH=\"$HOME/.local/bin:$PATH\"' >> {rc}");
+    }
+}
+
+fn uninstall() -> Result<()> {
+    service::uninstall()?;
+    eprintln!("Mau no longer runs at login.");
+    for (agent, name) in [(hooks::Agent::Claude, "Claude Code"), (hooks::Agent::Codex, "Codex")] {
+        if let Err(e) = hooks::uninstall(agent) {
+            eprintln!("{name} hooks not removed: {e:#}");
+        }
+    }
+    Ok(())
+}
+
+/// IPv4 of the interface that carries the default route, skipping VPN tunnels (utun*).
+/// `MAU_BIND_IP` overrides; `MAU_BIND_IP=any` keeps the old 0.0.0.0 behaviour.
+fn physical_ipv4() -> Option<std::net::Ipv4Addr> {
+    match std::env::var("MAU_BIND_IP").ok().as_deref() {
+        Some("any") => return None,
+        Some(ip) => return ip.parse().ok(),
+        None => {}
+    }
+    // A Linux server has no Wi-Fi to tell from a VPN: all its interfaces will do.
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let out = std::process::Command::new("/sbin/route").args(["-n", "get", "default"]).output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let iface = text.lines().find_map(|l| l.trim().strip_prefix("interface: "))?.trim().to_string();
+    if iface.starts_with("utun") {
+        return None;
+    }
+    let out = std::process::Command::new("/usr/sbin/ipconfig").args(["getifaddr", &iface]).output().ok()?;
+    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+}
+
+
+#[cfg(test)]
+mod e2e;
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn last_seen_reads_as_a_rough_time() {
+        use super::{seen_ago, sessions};
+        let ago = |h: i64| seen_ago(sessions::now_ms() - h * 3_600_000 - 60_000);
+        assert_eq!(ago(0), "within 2 h");
+        assert_eq!(ago(1), "within 2 h", "a phone connected now may be kept as an hour ago");
+        assert_eq!(ago(2), "2 h ago");
+        assert_eq!(ago(47), "47 h ago");
+        assert_eq!(ago(48), "2 d ago");
+        assert_eq!(seen_ago(sessions::now_ms() + 3_600_000), "within 2 h", "a clock set back");
+    }
+
+    #[test]
+    fn the_terminal_code_has_its_own_colors() {
+        let code = qrcode::QrCode::new(b"mau1:ab-cd#x").unwrap();
+        let out = super::qr_ansi(&code);
+        let lines: Vec<&str> = out.lines().collect();
+        // Two module rows a line, with a margin of four modules all around.
+        assert_eq!(lines.len(), (code.width() + 8).div_ceil(2));
+        // The margin is white on white; every line ends by resetting the colors.
+        assert!(lines[0].starts_with("\x1b[97;107m▀"));
+        assert!(lines.iter().all(|l| l.ends_with("\x1b[0m")));
+        // Dark modules are there, drawn black.
+        assert!(out.contains("\x1b[30;"));
+    }
+
+    #[test]
+    fn the_relay_token_need_not_be_on_the_command_line() {
+        use super::relay_target;
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let asked = || Ok("asked".to_string());
+        let never = || -> anyhow::Result<String> { panic!("not asked for") };
+        let token = |r: anyhow::Result<Option<mau_core::Relay>>| r.unwrap().unwrap().token;
+        assert_eq!(token(relay_target(&args(&["set", "r.example", "--token", "T"]), None, never)).as_deref(), Some("T"), "as before");
+        assert_eq!(token(relay_target(&args(&["set", "r.example", "--token", "-"]), None, asked)).as_deref(), Some("asked"));
+        assert_eq!(token(relay_target(&args(&["set", "r.example", "--token"]), None, asked)).as_deref(), Some("asked"));
+        assert_eq!(token(relay_target(&args(&["set", "r.example"]), Some(" E\n".into()), never)).as_deref(), Some("E"));
+        assert_eq!(token(relay_target(&args(&["set", "r.example"]), Some("".into()), never)), None);
+        assert_eq!(token(relay_target(&args(&["set", "r.example"]), None, never)), None, "a relay without a token");
+        assert!(relay_target(&args(&["reset"]), Some("E".into()), never).unwrap().is_none());
+        assert!(relay_target(&args(&["set"]), None, never).is_err());
+        assert!(relay_target(&args(&["set", "r", "--tok", "T"]), None, never).is_err());
+    }
+
+    #[test]
+    fn the_code_names_the_computer() {
+        assert_eq!(super::qr_text("mau1:ab-cd", "my-server"), "mau1:ab-cd#my-server");
+        assert_eq!(super::qr_text("mau1:ab-cd", "My-MacBook-Pro.local"), "mau1:ab-cd#My-MacBook-Pro");
+        assert_eq!(super::qr_text("mau1:ab-cd", ""), "mau1:ab-cd");
+        assert_eq!(super::qr_text("mau1:ab-cd", "a b#c"), "mau1:ab-cd#abc");
+    }
+}

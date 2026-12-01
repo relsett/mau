@@ -1,0 +1,65 @@
+---
+name: deploy
+description: Deploy Mau's server side and Mac host: the iroh relay, the APNs push server, the mau-host release on GitHub, and the local host this Mac's phone uses. Use when the user asks to deploy, release the host, or update the relay or push server; and to know what has to go out, and in which order, for a change.
+---
+
+# Deploying
+
+Only when the user asks. Deploy from main, after the change is merged and the full
+regression (the `regression` skill) passed on main. Settings (`MAU_DEPLOY_HOST`, signing, notarization keys) come from
+`~/.config/mau/release.env`; source it first. If `MAU_DEPLOY_HOST` isn't set there, ask the
+user for the server (the relay and push server need it; the host release does not).
+
+## What goes where
+
+| Changed | Deploy | Who runs it |
+|---|---|---|
+| `relay/` | `relay/deploy` | every phone and Mac |
+| `push/` | `push/deploy` (`DRY_RUN=1` first) | every Mac's alerts |
+| `host/` | `UPLOAD=1 scripts/release-host` (version bumped first) | everyone who runs the install line |
+| `host/` (this Mac) | `scripts/local-host` | the user's own phone |
+| `ios/`, `core/` | the `testflight` skill | TestFlight testers |
+
+## Order
+
+Server first, then host, then app: relay → push server → host → app. A newer side must
+keep working with an older other side, since users update the app and the host at
+different times. If a change can't, stop and tell the user before deploying anything.
+
+## Steps
+
+```sh
+source ~/.config/mau/release.env
+relay/deploy                          # when relay/ changed
+DRY_RUN=1 push/deploy && push/deploy  # when push/ changed; keeps the APNs key on the server
+UPLOAD=1 scripts/release-host         # build, sign, notarize, publish the GitHub release host-v<version>
+scripts/local-host                    # put main's host back on this Mac (release-host rewrites dist/)
+```
+
+The host's download is the GitHub release `host-v<version>` of this repository (`version` in
+`host/Cargo.toml`), marked latest, with the archives, their `.sha256` and `.sig`, and
+`install.sh` pinned to that release; people run
+`curl --proto '=https' --tlsv1.2 -fsSL https://github.com/relsett/mau/releases/latest/download/install.sh | sh`.
+`release-host` needs `gh` signed in, a clean checkout of a commit in main, and a version
+whose tag does not exist yet: bump `version` in `host/Cargo.toml` in a pull request first.
+Without `UPLOAD=1` it builds `dist/` and publishes nothing. It touches no server; the old
+address (`/mau/` on the relay's domain) only redirects to the latest release
+(`relay/mau-relay.caddy`, put on the server by `relay/deploy` and `push/deploy` through
+`relay/caddy-site`, which stops them while the latest release cannot be downloaded). Downloads
+work only while the repository is public. The first time, the order is: the repository
+public, then the release, then `relay/deploy` (until then the server's old `/mau/` files keep
+serving the old install line). Keep GitHub's immutable releases on for the repository
+(Settings → General → Releases), so nobody can swap a published release's `install.sh` or
+archives.
+
+`scripts/release-host` signs the Linux archives with `~/.config/mau/host-signing-key`
+(`MAU_HOST_SIGNING_KEY` for another path) and stops if that key is not the one `install.sh`
+carries (`SIGNER`). The key is not in the repo: without it, ask the user for their backup;
+a new key means a new `SIGNER` in `install.sh`, merged first.
+
+Each script says in its header what it touches on the server; read it before the first run.
+The relay and push scripts end with a health check ("OK https://…"); a failure prints the
+service's log. After that, check the real path: the phone connects to the Mac and gets a
+notification.
+
+Tell the user in one line what went out and whether the check passed.

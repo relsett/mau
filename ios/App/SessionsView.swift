@@ -1,0 +1,805 @@
+import SwiftUI
+
+struct SessionsView: View {
+    @Environment(AppModel.self) private var model
+    @State private var creating: NewSessionView.Preset?
+    @State private var confirmForget = false
+    @State private var renaming: SessionToRename?
+    @State private var newName = ""
+    @State private var closing: SessionInfo?
+    @State private var failure: Failure?
+    @State private var query = ""
+    @State private var showSettings = false
+    /// What Settings asked for as it closed (the pairing sheet can't open over it).
+    @State private var afterSettings: (() -> Void)?
+    /// Sessions of one host only: "" every host, "mac" the Mac's, else a host's 16 hex digits.
+    @AppStorage("hostFilter") private var hostFilter = ""
+    @State private var relayOffer = false
+    /// The trial whose last-day line was closed (its end, unix): not shown again.
+    @AppStorage("trialBannerClosed") private var trialBannerClosed = 0.0
+    /// The offer once the trial is over: once a launch.
+    @State private var offered = false
+
+    @State private var link: LinkState = .fine
+    /// Groups folded to their header, by `Group.key`, one per line.
+    @AppStorage("foldedGroups") private var foldedRaw = ""
+    /// Groups showing all their sessions, not only the latest few.
+    @State private var unfolded: Set<String> = []
+    /// One list of what ran lately (first), or sessions by space. A new key: Recent became the
+    /// default, and a choice of Workspaces made while it was the default should not keep it.
+    @AppStorage("sessionsTab2") private var tab: Tab = .recent
+    /// The highlight that slides from one tab to the other.
+    @Namespace private var tabHighlight
+
+    /// Once the trial is over and the relay keeps the phone out: the offer, once a launch,
+    /// when no other sheet is up (it would not show).
+    private func offerIfOver() {
+        guard RelayLicense.shared.shutOut, model.usesOurRelay, !offered, !relayOffer,
+              !showSettings, creating == nil else { return }
+        relayOffer = true
+    }
+
+    /// The trial's last day on our relay, unless its line was closed.
+    private var showsTrialBanner: Bool {
+        let license = RelayLicense.shared
+        guard license.phase == .lastDay, license.standing?.enforced == true, model.usesOurRelay else { return false }
+        return license.standing?.trialEnds?.timeIntervalSince1970 != trialBannerClosed
+    }
+
+    var body: some View {
+        content
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if model.leaveDemo != nil {
+                    VStack(spacing: 0) {
+                        demoCard
+                        if showsOfflineCard { offlineCard }
+                    }
+                } else if model.unpaired { unpairedCard } else if showsOfflineCard { offlineCard } else if showsTrialBanner {
+                    RelayTrialBanner(open: { relayOffer = true }, close: {
+                        trialBannerClosed = RelayLicense.shared.standing?.trialEnds?.timeIntervalSince1970 ?? 0
+                    })
+                }
+            }
+            .onChange(of: RelayLicense.shared.shutOut, initial: true) { offerIfOver() }
+            // Another sheet was up when the trial ended: offer once it is gone.
+            .onChange(of: showSettings) { offerIfOver() }
+            .onChange(of: creating == nil) { offerIfOver() }
+            .sheet(isPresented: $relayOffer) { RelayOfferView(shown: { offered = true }) }
+            .navigationTitle("Sessions")
+            .searchable(text: $query, prompt: Text("Search"))
+            .modifier(LinkWatch(shown: $link))
+            .modifier(LinkSubtitle(state: showsOfflineCard ? .fine : link))
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { showSettings = true } label: {
+                        Image(systemName: "gearshape")
+                            .frame(minWidth: 44, minHeight: 44)
+                    }
+                    .accessibilityLabel("Settings")
+                    .accessibilityIdentifier("menu")
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button { creating = NewSessionView.Preset(host: chosenHost == "" || chosenHost == "mac" ? nil : chosenHost) } label: {
+                        Image(systemName: "plus")
+                            .frame(minWidth: 44, minHeight: 44)
+                    }
+                    .accessibilityLabel("New session")
+                    .accessibilityIdentifier("new-session")
+                }
+            }
+            .confirmationDialog("Forget this computer?", isPresented: $confirmForget, titleVisibility: .visible) {
+                Button("Forget", role: .destructive) { model.forget() }
+            }
+            .sheet(isPresented: $showSettings, onDismiss: {
+                let then = afterSettings
+                afterSettings = nil
+                then?()
+            }) {
+                SettingsView { then in
+                    afterSettings = then
+                    showSettings = false
+                }
+            }
+            // An empty name gives back the agent's own (the prompt says so).
+            .alert("Rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+                TextField("Name", text: $newName, prompt: Text("The agent's name"))
+                    .accessibilityIdentifier("rename-field")
+                Button("Cancel", role: .cancel) { renaming = nil }
+                Button("Save") {
+                    if let s = renaming {
+                        let title = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+                        Task {
+                            do { try await model.rename(s.id, to: title) } catch { failure = Failure("Couldn't rename the session", error) }
+                        }
+                    }
+                    renaming = nil
+                }
+            }
+            .failureAlert($failure)
+            .sheet(item: $creating) { preset in
+                NewSessionView(preset: preset) { id in
+                    creating = nil
+                    model.path.append(id)
+                }
+            }
+    }
+
+    @ViewBuilder private var content: some View {
+        if model.sessions.isEmpty {
+            if model.sessionsLoaded {
+                emptyState
+            } else {
+                Loader(size: 30)
+            }
+        } else {
+            let shown = model.sessions.filter { matches($0) && onChosenHost($0) }
+            let _ = model.settleTick
+            // On top until you have dealt with them: a question, a reply you have not read,
+            // a turn still running. Read and quiet, a session goes back to its space.
+            let blocked = shown.filter { model.steadyStatus($0) == .blocked }
+            let working = shown.filter { model.steadyStatus($0) == .working }
+            let quiet = shown.filter { model.steadyStatus($0) != .blocked && model.steadyStatus($0) != .working }
+            let unread = quiet.filter { model.isUnread($0) }
+            let read = quiet.filter { !model.isUnread($0) }
+            // Untouched for days: out of the spaces, into one folded section at the bottom.
+            // A search looks everywhere.
+            let old = query.isEmpty ? read.filter(Self.isOld) : []
+            let oldIds = Set(old.map(\.id))
+            let groups = Self.groups(read.filter { !oldIds.contains($0.id) })
+            List {
+                tabPicker
+                hostRow
+                // The limits are the Mac's: not over another host's sessions alone.
+                if query.isEmpty, chosenHost == "" || chosenHost == "mac", LimitsLine.shows(model.usage) {
+                    LimitsLine(usage: model.usage)
+                        .listRowInsets(EdgeInsets(top: 2, leading: 20, bottom: 6, trailing: 20))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                }
+                if shown.isEmpty, query.isEmpty, let name = chosenHostName {
+                    // One host picked, and nothing runs there yet.
+                    ContentUnavailableView {
+                        Label("No agents on \(name) yet", systemImage: "terminal")
+                    }
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    .accessibilityIdentifier("host-empty")
+                } else if shown.isEmpty {
+                    ContentUnavailableView.search(text: query)
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                }
+                if tab == .recent {
+                    recent(shown)
+                } else {
+                    // What needs you and what is running, from every space, above the spaces.
+                    top("Waiting for you", blocked)
+                    top("New replies", unread)
+                    top("Working", working)
+                    ForEach(groups, id: \.key) { group($0) }
+                    if !old.isEmpty { older(old) }
+                }
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .background(Palette.page)
+            // Rows under the search field fade out instead of peeking out beside it (a blue
+            // "1" of "1 more" next to the field); the top keeps the large title's soft edge.
+            .solidEdges(.bottom)
+            .modifier(FreezeWhileScrolling())
+        }
+    }
+}
+
+extension SessionsView {
+    /// Paired, and nothing runs yet: how an agent shows up here, and the way to start one.
+    fileprivate var emptyState: some View {
+        ContentUnavailableView {
+            Label {
+                Text("No agents yet")
+            } icon: {
+                CatImage(cat: .thinking, size: 150)
+            }
+        } description: {
+            Text("Start Claude Code or Codex in Herdr or tmux on your computer, and it shows up here.")
+        } actions: {
+            // Only when the computer is there to start it.
+            if !model.unpaired, case .online = model.connection.state {
+                Button("Start agent") { creating = NewSessionView.Preset(host: chosenHost == "" || chosenHost == "mac" ? nil : chosenHost) }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Palette.fill)
+                    .accessibilityIdentifier("empty-start")
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("sessions-empty")
+    }
+
+    /// The demo says it is one, and how to leave it for pairing.
+    fileprivate var demoCard: some View {
+        HStack(spacing: 10) {
+            Text("Demo")
+                .font(.subheadline.weight(.semibold))
+            Spacer(minLength: 8)
+            Button { model.leaveDemo?() } label: {
+                Text("Connect a computer")
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 44)
+            }
+            .glassButton(prominent: true)
+            .accessibilityIdentifier("leave-demo")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .glassCard()
+        .padding(.horizontal, 12)
+        .padding(.bottom, 6)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("demo-banner")
+    }
+
+    /// The computer stopped answering for a while: the sleeping cat, and that what is here is
+    /// how it last was.
+    fileprivate var offlineCard: some View {
+        HStack(spacing: 12) {
+            CatImage(cat: .asleep, size: 60)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Can't reach the computer")
+                    .font(.subheadline.weight(.semibold))
+                Text("It may be asleep. Everything here is as it was when it last answered.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(12)
+        .glassCard()
+        .padding(.horizontal, 12)
+        .padding(.bottom, 6)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("offline-card")
+    }
+
+    /// The Mac no longer knows this iPhone: say so, keep everything, and offer a new code.
+    fileprivate var unpairedCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("The computer forgot this iPhone")
+                .font(.subheadline.weight(.semibold))
+            HStack(spacing: 10) {
+                Button { model.repairing = true } label: {
+                    Label("Scan again", systemImage: "qrcode.viewfinder")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .glassButton(prominent: true)
+                .accessibilityIdentifier("rescan")
+                Button("Forget", role: .destructive) { confirmForget = true }
+                    .frame(minHeight: 44)
+                    .padding(.horizontal, 8)
+            }
+        }
+        .padding(14)
+        .glassCard()
+        .padding(.horizontal, 12)
+        .padding(.bottom, 6)
+        .accessibilityIdentifier("unpaired")
+    }
+
+    /// Every word of the query is in the title, the folder path or the agent's name.
+    fileprivate func matches(_ s: SessionInfo) -> Bool {
+        let words = query.split(whereSeparator: \.isWhitespace)
+        guard !words.isEmpty else { return true }
+        let hay = [Format.title(s.title), s.cwd, Format.agent(s.agent)].joined(separator: " ")
+        return words.allSatisfy { hay.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
+    }
+
+    /// Sessions by their Herdr space, in Herdr's sidebar order; tmux sessions by folder after
+    /// them, the latest news first.
+    fileprivate struct Group {
+        let key: String
+        let name: String
+        let space: String?
+        let order: UInt32
+        var sessions: [SessionInfo]
+    }
+
+    fileprivate static func groups(_ list: [SessionInfo]) -> [Group] {
+        var out: [Group] = []
+        var at: [String: Int] = [:]
+        // The list comes newest first, so first seen is the order outside Herdr.
+        for s in list {
+            // Spaces and folders are each computer's own: "w1" or ~ on two of them are two groups.
+            let host = HostID.split(s.id).host.map { "\($0)/" } ?? ""
+            let key = host + (s.space.map { "space:\($0)" } ?? "folder:\(s.cwd.count > 1 && s.cwd.hasSuffix("/") ? String(s.cwd.dropLast()) : s.cwd)")
+            if let i = at[key] { out[i].sessions.append(s) } else {
+                at[key] = out.count
+                let name = s.group.isEmpty ? Format.folder(s.cwd) : s.group
+                out.append(Group(key: key, name: name, space: s.space, order: s.space == nil ? 0 : s.spaceOrder, sessions: [s]))
+            }
+        }
+        // The Mac's spaces in Herdr's order, then each other computer's.
+        let onMac = { (g: Group) in HostID.split(g.sessions[0].id).host == nil }
+        let spaces = out.filter { $0.space != nil }.sorted { (onMac($0) ? 0 : 1, $0.order) < (onMac($1) ? 0 : 1, $1.order) }
+        return spaces + out.filter { $0.space == nil }
+    }
+
+    /// No activity for three days. A new session with no transcript yet is not old.
+    fileprivate static func isOld(_ s: SessionInfo) -> Bool {
+        s.activityMs > 0 && Date().timeIntervalSince1970 * 1000 - Double(s.activityMs) > 3 * 86_400_000
+    }
+
+    enum Tab: String { case spaces, recent }
+
+    /// Recent or Workspaces: big and easy to hit (the system's segmented control stays small).
+    fileprivate var tabPicker: some View {
+        HStack(spacing: 4) {
+            tabButton("Recent", .recent, id: "tab-recent")
+            tabButton("Workspaces", .spaces, id: "tab-spaces")
+        }
+        // Only the highlight slides: the list itself changes at once, as it did.
+        .animation(.snappy, value: tab)
+        .padding(2)
+        .background(Palette.sunken, in: Capsule())
+        .accessibilityElement(children: .contain)
+        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 6, trailing: 16))
+        .listRowSeparator(.hidden)
+        .listRowBackground(Color.clear)
+        .accessibilityIdentifier("sessions-tab")
+    }
+
+    private func tabButton(_ title: LocalizedStringKey, _ value: Tab, id: String) -> some View {
+        let on = tab == value
+        return Button {
+            tab = value
+        } label: {
+            Text(title)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(on ? .primary : .secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background {
+                    if on {
+                        Capsule().fill(Palette.surface)
+                            .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
+                            .matchedGeometryEffect(id: "tab", in: tabHighlight)
+                    }
+                }
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(on ? .isSelected : [])
+        .accessibilityIdentifier(id)
+    }
+
+    /// A message in the last 24 hours (the time on its card), or a question or a turn still
+    /// open. Not the pane's output: a status line redrawn keeps that fresh in a quiet session.
+    fileprivate func isRecent(_ s: SessionInfo) -> Bool {
+        let status = model.steadyStatus(s)
+        if status == .blocked || status == .working { return true }
+        return Date().timeIntervalSince1970 * 1000 - Double(s.sortMs) < 86_400_000
+    }
+
+    /// The latest first, and a question above everything: asking is not a message, so a
+    /// waiting session's time can be older than a quiet one's.
+    static func recentOrder(_ list: [SessionInfo], status: (SessionInfo) -> Status) -> [SessionInfo] {
+        list.sorted {
+            let (a, b) = (status($0) == .blocked, status($1) == .blocked)
+            return a != b ? a : $0.sortMs > $1.sortMs
+        }
+    }
+
+    /// Every space's sessions from the last day in one list, the latest first. A search looks
+    /// everywhere.
+    @ViewBuilder fileprivate func recent(_ shown: [SessionInfo]) -> some View {
+        let list = Self.recentOrder(query.isEmpty ? shown.filter(isRecent) : shown, status: model.steadyStatus)
+        if list.isEmpty {
+            if !shown.isEmpty {
+                ContentUnavailableView("Nothing in the last 24 hours", systemImage: "clock")
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            }
+        } else {
+            Section {
+                ForEach(list, id: \.id) { row($0, place: place($0)) }
+            }
+        }
+    }
+
+    /// How many of a group's sessions show before "N more".
+    fileprivate static let latest = 3
+
+    private var folded: Set<String> {
+        get { Set(foldedRaw.split(separator: "\n").map(String.init)) }
+        nonmutating set { foldedRaw = newValue.sorted().joined(separator: "\n") }
+    }
+
+    /// Where a session is, for a card outside its group: its space, or its folder.
+    private func place(_ s: SessionInfo) -> String {
+        s.group.isEmpty ? Format.folder(s.cwd) : s.group
+    }
+
+    @ViewBuilder fileprivate func top(_ title: LocalizedStringKey, _ list: [SessionInfo]) -> some View {
+        if !list.isEmpty {
+            Section {
+                ForEach(list, id: \.id) { row($0, place: place($0)) }
+            } header: {
+                header(Text(title))
+                    .padding(.top, 6)
+                    .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                    .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 2, trailing: 16))
+            }
+        }
+    }
+
+    @ViewBuilder fileprivate func group(_ g: Group) -> some View {
+        let searching = !query.isEmpty
+        let isFolded = folded.contains(g.key) && !searching
+        let all = searching || unfolded.contains(g.key)
+        let visible = all ? g.sessions : Array(g.sessions.prefix(Self.latest))
+        Section {
+            if !isFolded {
+                ForEach(visible, id: \.id) { s in
+                    // A space can hold several folders: the card names its own.
+                    let folder = Format.folder(s.cwd)
+                    row(s, place: g.space != nil && folder.caseInsensitiveCompare(g.name) != .orderedSame ? folder : nil)
+                }
+                if visible.count < g.sessions.count {
+                    Button {
+                        withAnimation(.snappy) { _ = unfolded.insert(g.key) }
+                    } label: {
+                        Text("\(g.sessions.count - visible.count) more")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(Palette.accent)
+                            .padding(.leading, 4)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+                    .accessibilityIdentifier("more-sessions")
+                }
+            }
+        } header: {
+            foldHeader(Text(verbatim: g.name), count: g.sessions.count, folded: isFolded) {
+                if isFolded { folded.remove(g.key) } else {
+                    folded.insert(g.key)
+                    unfolded.remove(g.key)
+                }
+            }
+            .disabled(searching)
+            .contextMenu {
+                Button {
+                    creating = NewSessionView.Preset(folder: g.sessions.first?.cwd, space: g.space, name: g.name, host: HostID.split(g.sessions.first?.id ?? "").host)
+                } label: { Label("New session here", systemImage: "plus") }
+            }
+            .accessibilityIdentifier("project")
+        }
+    }
+
+    /// Sessions nobody touched for days, folded until asked for.
+    @ViewBuilder fileprivate func older(_ list: [SessionInfo]) -> some View {
+        let open = unfolded.contains(Self.olderKey)
+        Section {
+            if open {
+                ForEach(list, id: \.id) { row($0, place: place($0)) }
+            }
+        } header: {
+            foldHeader(Text("Inactive"), count: list.count, folded: !open) {
+                if open { unfolded.remove(Self.olderKey) } else { _ = unfolded.insert(Self.olderKey) }
+            }
+            .accessibilityIdentifier("older")
+        }
+    }
+
+    fileprivate static let olderKey = "older"
+
+    /// A section's header that folds it: its name, how many it holds, the chevron.
+    fileprivate func foldHeader(_ title: Text, count: Int, folded: Bool, toggle: @escaping () -> Void) -> some View {
+        Button {
+            withAnimation(.snappy, toggle)
+        } label: {
+            HStack(spacing: 8) {
+                header(title)
+                Spacer(minLength: 8)
+                Text(verbatim: "\(count)")
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                Image(systemName: "chevron.down")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .rotationEffect(.degrees(folded ? -90 : 0))
+            }
+            .padding(.trailing, 4)
+            .padding(.top, 6)
+            .frame(minHeight: 36)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 2, trailing: 16))
+        .accessibilityValue(Text(folded ? "Collapsed" : "Expanded"))
+    }
+
+    fileprivate func header(_ title: Text) -> some View {
+        title
+            .font(.subheadline.weight(.semibold))
+            // Explicit: a list header tints .primary down to grey.
+            .foregroundStyle(Color.primary)
+            .textCase(nil)
+            .lineLimit(1)
+            .padding(.leading, 4)
+    }
+
+    /// The hosts above the list, when there is more than the Mac: all of them, or one.
+    @ViewBuilder fileprivate var hostRow: some View {
+        if !model.extras.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    hostChip(String(localized: "All computers"), tag: "", online: nil)
+                    if model.ticket != nil { hostChip(model.primaryName, tag: "mac", online: model.reachesMac) }
+                    ForEach(model.extras) { h in hostChip(h.name, tag: h.host, online: model.reaches(host: h.host)) }
+                }
+                .padding(.horizontal, 16)
+            }
+            .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 6, trailing: 0))
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
+            .accessibilityIdentifier("host-filter")
+        }
+    }
+
+    private func hostChip(_ name: String, tag: String, online: Bool?) -> some View {
+        let on = chosenHost == tag
+        return Button { withAnimation(.snappy) { hostFilter = tag } } label: {
+            HStack(spacing: 6) {
+                if let online {
+                    Circle()
+                        .fill(online ? Palette.added : Color.secondary.opacity(0.5))
+                        .frame(width: 7, height: 7)
+                        .accessibilityHidden(true)
+                }
+                Text(verbatim: name)
+                    .font(.subheadline.weight(on ? .semibold : .regular))
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 12)
+            .frame(minHeight: 34)
+            .background(Capsule().fill(on ? Palette.accent.opacity(0.22) : Color.secondary.opacity(0.12)))
+            .overlay(Capsule().strokeBorder(on ? Palette.accent : .clear, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(on ? .isSelected : [])
+        .accessibilityIdentifier("host-chip")
+    }
+
+    /// The filter as it applies: a host since forgotten shows every host again.
+    /// The primary computer stopped answering, its sessions are in the list, and the phone itself
+    /// is online (else it is the phone that is cut off, not the computer asleep).
+    fileprivate var showsOfflineCard: Bool {
+        guard link == .lost, chosenHost == "" || chosenHost == "mac" else { return false }
+        if case .offline = model.connection.state { return false }
+        return true
+    }
+
+    fileprivate var chosenHost: String {
+        if hostFilter == "mac", model.ticket != nil, !model.extras.isEmpty { return "mac" }
+        if model.extras.contains(where: { $0.host == hostFilter }) { return hostFilter }
+        return ""
+    }
+
+    /// The name of the host picked above the list (nil: all of them).
+    fileprivate var chosenHostName: String? {
+        switch chosenHost {
+        case "": nil
+        case "mac": model.primaryName
+        case let h: model.extras.first { $0.host == h }?.name
+        }
+    }
+
+    /// The session is on the host the row above the list picked.
+    fileprivate func onChosenHost(_ s: SessionInfo) -> Bool {
+        switch chosenHost {
+        case "": true
+        case "mac": HostID.split(s.id).host == nil
+        case let h: HostID.split(s.id).host == h
+        }
+    }
+
+    fileprivate func row(_ s: SessionInfo, place: String?) -> some View {
+        // Asked of the Mac: offered only while it answers.
+        let live = model.reaches(s.id)
+        return SessionCard(session: s, unread: model.isUnread(s), place: place)
+            // A link drawn under the card: a visible one would add List's chevron.
+            .overlay { NavigationLink(value: s.id) { EmptyView() }.opacity(0).accessibilityHidden(true) }
+            .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
+            // VoiceOver opens it itself: the hidden link is not something it can activate.
+            .accessibilityAction { model.path.append(s.id) }
+            .accessibilityActions {
+                if live {
+                    Button("Rename") { rename(s) }
+                    Button("Close session") { closing = s }
+                }
+            }
+            .accessibilityIdentifier("session-row")
+            .modifier(TestID(id: s.id))
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                Button { closing = s } label: { Label("Close", systemImage: "xmark") }
+                    .tint(Palette.danger)
+                    .disabled(!live)
+                Button { rename(s) } label: { Label("Rename", systemImage: "pencil") }
+                    .tint(Palette.fill)
+                    .disabled(!live)
+            }
+            .contextMenu {
+                Button { rename(s) } label: { Label("Rename", systemImage: "pencil") }
+                    .disabled(!live)
+                Button(role: .destructive) { closing = s } label: { Label("Close session", systemImage: "xmark") }
+                    .disabled(!live)
+            }
+            // On the row, not the list: iOS 26 shows the dialog next to the view that owns it.
+            .confirmationDialog(Text(verbatim: Format.title(s.title)),
+                                isPresented: Binding(get: { closing?.id == s.id },
+                                                     set: { if !$0, closing?.id == s.id { closing = nil } }),
+                                titleVisibility: .visible) {
+                Button("Close session", role: .destructive) {
+                    closing = nil
+                    Task {
+                        do { try await model.close(s.id) } catch { failure = Failure("Couldn't close the session", error) }
+                    }
+                }
+            }
+    }
+
+    private func rename(_ s: SessionInfo) {
+        newName = Format.title(s.title)
+        renaming = SessionToRename(id: s.id, title: newName)
+    }
+}
+
+/// A session in the list: its card says what it is; one sign at the edge says how it stands
+/// (the waiting cat: waiting for you; the reading cat: working; the dozing cat: a reply to read).
+struct SessionCard: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let session: SessionInfo
+    var unread = false
+    /// Where it is (its space or folder) when the section around it does not say.
+    var place: String?
+
+    var body: some View {
+        let big = typeSize.isAccessibilitySize
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                if unread {
+                    Circle().fill(Palette.accent).frame(width: 9, height: 9)
+                        .accessibilityLabel(Text("Unread"))
+                        .accessibilityIdentifier("unread")
+                }
+                Text(verbatim: Format.title(session.title))
+                    .font(.body.weight(unread ? .bold : .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(big ? 4 : 2)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if !big { age }
+            }
+            HStack(spacing: 6) {
+                if waiting {
+                    Text("Waiting for an answer")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Palette.attention)
+                        .lineLimit(1)
+                        .layoutPriority(1)
+                    Text(verbatim: "·").font(.footnote)
+                }
+                Text(verbatim: [place, Format.agent(session.agent)].compactMap { $0 }.joined(separator: " · "))
+                    .font(.footnote)
+                    .lineLimit(big ? 2 : 1)
+                if big { Text(verbatim: "·").font(.footnote); age }
+                Spacer(minLength: 8)
+                // Without the Mac the status is only the last one known.
+                StatusSign(status: model.steadyStatus(session), stale: model.lost(session.id), unread: unread,
+                           phase: Self.phase(session.id))
+                    .opacity(model.lost(session.id) ? 0.35 : 1)
+                    .saturation(model.lost(session.id) ? 0 : 1)
+            }
+            .foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 14)
+        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity, minHeight: 70, alignment: .leading)
+        // Waiting for you: the one warm card in the list (the tint under the words, the edge over).
+        .background(waiting ? Palette.attention.opacity(0.10) : .clear, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
+        .background(Palette.surface, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
+        .overlay {
+            if waiting {
+                RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
+                    .strokeBorder(Palette.attention.opacity(0.8), lineWidth: 1.5)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+        .contentShape(RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
+    }
+
+    /// The same for a session every launch, spread over 0…1.
+    static func phase(_ id: String) -> Double {
+        Double(id.utf8.reduce(UInt32(2166136261)) { ($0 ^ UInt32($1)) &* 16777619 } % 1000) / 1000
+    }
+
+    /// A question for you, and the Mac still there to take the answer.
+    private var waiting: Bool { model.steadyStatus(session) == .blocked && !model.lost(session.id) }
+
+    private var age: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { ctx in
+            Text(verbatim: Format.age(session.sortMs, now: ctx.date))
+                .font(.footnote.monospacedDigit())
+                .foregroundStyle(Color.secondary)
+                .lineLimit(1)
+                .fixedSize()
+        }
+    }
+}
+
+/// One sign per state, the same in the list and on the lock screen.
+struct StatusSign: View {
+    let status: Status
+    /// Only what the Mac last said: the cat does not read on.
+    var stale = false
+    /// Done, with a reply you have not read: the cat that waited dozes off. Read, the card has
+    /// no cat.
+    var unread = false
+    /// Where its dozing starts, so cats side by side don't nod in step.
+    var phase = 0.0
+
+    var body: some View {
+        switch status {
+        case .blocked:
+            CatImage(cat: .waiting, size: 48, label: Text("Waiting for you"))
+        case .working:
+            MovingCat(moment: .reading, size: 48, still: stale, label: Text("Working"))
+        case .idle, .unknown:
+            if unread {
+                MovingCat(moment: .dozing, size: 48, still: stale, phase: phase, label: Text("Finished"))
+            }
+        }
+    }
+}
+
+/// UI tests tell sessions with the same title apart by their id.
+private struct TestID: ViewModifier {
+    let id: String
+    func body(content: Content) -> some View {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["MAU_TICKET"] != nil {
+            content.accessibilityValue(Text(verbatim: id))
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
+    }
+}
+
+/// Holds the sessions list still while it is scrolled (iOS 18 reports the scroll phase).
+private struct FreezeWhileScrolling: ViewModifier {
+    @Environment(AppModel.self) private var model
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.onScrollPhaseChange { _, phase in
+                model.freezeList(phase != .idle)
+            }
+        } else {
+            content
+        }
+    }
+}

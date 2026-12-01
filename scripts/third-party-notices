@@ -1,0 +1,354 @@
+#!/usr/bin/env python3
+"""Writes THIRD_PARTY_NOTICES: what the iPhone app and the Mac host ship that others wrote.
+
+    scripts/third-party-notices            regenerate THIRD_PARTY_NOTICES at the repo root
+    scripts/third-party-notices --check    fail if the committed file is out of date
+
+Covers every Rust crate in the iOS core (mau-core for aarch64-apple-ios) and the host
+(mau-host for aarch64-apple-darwin), normal dependencies only (build scripts and dev
+dependencies do not ship), with the license files each crate publishes, read from
+~/.cargo/registry or vendor/; the WhisperKit Swift package (its LICENSE and NOTICES, from
+Xcode's SourcePackages checkout of the version pinned in ios/project.yml); the Whisper model;
+and the Tailscale notice in vendor/iroh. Identical license texts are printed once, with the
+crates that carry them. Needs cargo and an Xcode package resolve of the Mau project (any build
+of it, or `xcodebuild -resolvePackageDependencies` in ios/).
+"""
+
+import glob
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+OUT = os.path.join(ROOT, "THIRD_PARTY_NOTICES")
+BUILDS = [  # (who ships it, package, target)
+    ("iPhone app", "mau-core", "aarch64-apple-ios"),
+    ("Mac host", "mau-host", "aarch64-apple-darwin"),
+]
+WORKSPACE = {"mau-core", "mau-host"}
+LICENSE_FILE = re.compile(r"^(licen[cs]e|copying|notice|copyright|unlicense|authors-licen)", re.I)
+RULE = "=" * 78
+THIN = "-" * 78
+
+
+def run(*args):
+    env = dict(os.environ)
+    env["PATH"] = os.path.expanduser("~/.cargo/bin") + os.pathsep + env.get("PATH", "")
+    return subprocess.run(args, cwd=ROOT, env=env, check=True, capture_output=True, text=True).stdout
+
+
+def crates():
+    """{(name, version): set of who ships it}."""
+    shipped = {}
+    for who, package, target in BUILDS:
+        tree = run("cargo", "tree", "--locked", "-q", "-p", package, "--target", target,
+                   "-e", "normal", "--prefix", "none", "-f", "{p}")
+        for line in tree.splitlines():
+            parts = line.split()
+            if len(parts) < 2 or parts[0] in WORKSPACE:
+                continue
+            shipped.setdefault((parts[0], parts[1].lstrip("v")), set()).add(who)
+    return shipped
+
+
+def packages():
+    meta = json.loads(run("cargo", "metadata", "--locked", "--format-version", "1"))
+    return {(p["name"], p["version"]): p for p in meta["packages"]}
+
+
+def license_files(pkg):
+    """[(file name, text)] of the license files in a crate's directory (and a LICENSES/ dir)."""
+    root = os.path.dirname(pkg["manifest_path"])
+    found = []
+    names = sorted(os.listdir(root))
+    for name in names:
+        path = os.path.join(root, name)
+        if os.path.isfile(path) and LICENSE_FILE.match(name):
+            found.append((name, path))
+        elif os.path.isdir(path) and name.lower() in ("licenses", "license"):
+            for sub in sorted(os.listdir(path)):
+                if os.path.isfile(os.path.join(path, sub)):
+                    found.append((f"{name}/{sub}", os.path.join(path, sub)))
+    declared = pkg.get("license_file")
+    if declared:
+        path = os.path.normpath(os.path.join(root, declared))
+        if os.path.isfile(path) and all(p != path for _, p in found):
+            found.append((declared, path))
+    texts = []
+    for name, path in found:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            texts.append((name, f.read().strip("\n")))
+    return texts
+
+
+def fingerprint(text):
+    return hashlib.sha256(" ".join(text.split()).encode()).hexdigest()
+
+
+def letters(text):
+    return re.sub(r"[^a-z0-9]", "", text.lower().replace("https://", "http://"))
+
+
+APACHE_START = re.compile(r"^\W*Apache License\W*$", re.M)
+APACHE_END = re.compile(r"END OF TERMS AND CONDITIONS\W*$", re.M)
+PLACEHOLDER = re.compile(r"\[yyyy\]|\{yyyy\}|\[name of copyright owner\]|\{name of copyright owner\}", re.I)
+
+
+def apache_parts(text):
+    """(terms, copyright lines) if the text is the Apache License 2.0 terms, else None. The
+    terms are the same in every crate; what differs is a copyright line before them or in a
+    filled-in appendix, and that is what has to be kept."""
+    start, end = APACHE_START.search(text), APACHE_END.search(text)
+    if not start or not end or "Version 2.0, January 2004" not in text:
+        return None
+    terms = text[start.start():end.end()]
+    rest = text[:start.start()] + "\n" + text[end.end():]
+    notices = [line.strip() for line in rest.splitlines()
+               if re.search(r"copyright", line, re.I) and not PLACEHOLDER.search(line)
+               and "copyright notice" not in line.lower() and "copyright owner" not in line.lower()]
+    # Anything more than the usual appendix and copyright lines (aws-lc-sys appends the
+    # OpenSSL and other licenses) keeps the file whole.
+    other = "\n".join(line for line in rest.splitlines() if line.strip() not in notices)
+    other = re.sub(r"APPENDIX: How to apply.*limitations under the License\.", "", other, flags=re.S | re.I)
+    if len(letters(other)) > 200:
+        return None
+    return terms, notices
+
+
+def whisperkit():
+    """(version, checkout dir) of the WhisperKit package pinned in ios/project.yml."""
+    with open(os.path.join(ROOT, "ios/project.yml")) as f:
+        spec = f.read()
+    url = re.search(r"WhisperKit:\s*\n\s*url:\s*(\S+)\s*\n\s*exactVersion:\s*(\S+)", spec)
+    if not url:
+        sys.exit("ios/project.yml: no WhisperKit package with an exactVersion")
+    repo, version = url.group(1), url.group(2)
+    candidates = glob.glob(os.path.expanduser(
+        "~/Library/Developer/Xcode/DerivedData/*/SourcePackages/workspace-state.json"))
+    candidates += glob.glob(os.path.join(ROOT, "ios/build/**/SourcePackages/workspace-state.json"), recursive=True)
+    if os.environ.get("DERIVED_DATA"):  # an -derivedDataPath of your own
+        candidates += glob.glob(os.path.join(os.environ["DERIVED_DATA"], "SourcePackages/workspace-state.json"))
+    for state_path in sorted(candidates, key=os.path.getmtime, reverse=True):
+        try:
+            with open(state_path) as f:
+                state = json.load(f)
+        except (OSError, ValueError):
+            continue
+        for dep in state.get("object", {}).get("dependencies", []):
+            ref = dep.get("packageRef", {})
+            if ref.get("location", "").rstrip("/").removesuffix(".git") != repo.removesuffix(".git"):
+                continue
+            if dep.get("state", {}).get("checkoutState", {}).get("version") != version:
+                continue
+            checkout = os.path.join(os.path.dirname(state_path), "checkouts", dep.get("subpath", ""))
+            if os.path.isfile(os.path.join(checkout, "LICENSE")):
+                return repo, version, checkout
+    sys.exit(f"No Xcode checkout of {repo} {version}: build the Mau scheme once "
+             "(or `cd ios && xcodegen generate && xcodebuild -resolvePackageDependencies`)")
+
+
+def read(path):
+    with open(path, encoding="utf-8") as f:
+        return f.read().strip("\n")
+
+
+WHISPER_MIT = """MIT License
+
+Copyright (c) 2022 OpenAI
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE."""
+
+
+def render():
+    shipped = crates()
+    meta = packages()
+    repo, wk_version, wk_dir = whisperkit()
+    out = []
+    w = out.append
+
+    w("THIRD-PARTY NOTICES")
+    w("")
+    w("Mau (the iPhone and Apple Watch app, and mau-host, its companion for the Mac) is")
+    w("licensed under the GNU AGPL v3 or later; see LICENSE and APP-STORE-PERMISSION.md at")
+    w("https://github.com/relsett/mau. It includes the third-party software listed below,")
+    w("each under its own license. This file is generated by scripts/third-party-notices.")
+    w("")
+    w(RULE)
+    w("CONTENTS")
+    w(RULE)
+    w("")
+    w("1. Swift packages (iPhone app)")
+    w("2. Speech model (downloaded on request, not part of the app binary)")
+    w("3. Rust crates (iPhone app and Mac host)")
+    w("4. Notices: Tailscale, MPL-2.0 source availability, modified crates")
+    w("5. License texts of the Rust crates")
+    w("")
+
+    w(RULE)
+    w("1. SWIFT PACKAGES")
+    w(RULE)
+    w("")
+    w(f"WhisperKit {wk_version} (Argmax OSS), MIT License")
+    w(repo)
+    w("On-device speech recognition. Ships in the iPhone app (the WhisperKit and ArgmaxCore")
+    w("modules).")
+    w("")
+    w(THIN)
+    w(read(os.path.join(wk_dir, "LICENSE")))
+    w(THIN)
+    notices = os.path.join(wk_dir, "NOTICES")
+    if os.path.isfile(notices):
+        w("WhisperKit NOTICES:")
+        w("")
+        w(read(notices))
+        w(THIN)
+    w("")
+
+    w(RULE)
+    w("2. SPEECH MODEL")
+    w(RULE)
+    w("")
+    w("Whisper large-v3 turbo (openai_whisper-large-v3-v20240930_626MB), by OpenAI, in the")
+    w("Core ML conversion by Argmax (https://huggingface.co/argmaxinc/whisperkit-coreml, MIT).")
+    w("The model is not part of the app: when you turn on on-device dictation, your Mac")
+    w("downloads it from Hugging Face and copies it to your iPhone.")
+    w("Whisper: https://github.com/openai/whisper")
+    w("")
+    w(THIN)
+    w(WHISPER_MIT)
+    w(THIN)
+    w("")
+
+    w(RULE)
+    w("3. RUST CRATES")
+    w(RULE)
+    w("")
+    w("Name, version, license (as the crate declares it), and where it ships:")
+    w("A = the iPhone app (mau-core), H = the Mac host (mau-host).")
+    w("")
+    rows = []
+    texts = {}  # fingerprint -> {"text", "names", "crates"}
+    missing = []
+    # The Apache License 2.0 terms are printed once, with each crate's own copyright lines.
+    apache_terms = apache_parts(read(os.path.join(ROOT, "vendor/iroh/LICENSE-APACHE")))[0]
+    apache_users, apache_notices = set(), {}
+    for (name, version) in sorted(shipped, key=lambda k: (k[0].lower(), k[1])):
+        pkg = meta.get((name, version))
+        if pkg is None:
+            sys.exit(f"cargo metadata has no {name} {version}")
+        where = ("A" if "iPhone app" in shipped[(name, version)] else " ") + \
+                ("H" if "Mac host" in shipped[(name, version)] else " ")
+        license = pkg.get("license") or "(see license file)"
+        rows.append((name, version, license, where))
+        files = license_files(pkg)
+        if not files:
+            missing.append((name, version, license, pkg.get("repository") or ""))
+        for file_name, text in files:
+            parts = apache_parts(text)
+            if parts and letters(parts[0]) == letters(apache_terms):
+                apache_users.add(f"{name} {version}")
+                for notice in parts[1]:
+                    apache_notices.setdefault(f"{name} {version}", [])
+                    if notice not in apache_notices[f"{name} {version}"]:
+                        apache_notices[f"{name} {version}"].append(notice)
+                continue
+            entry = texts.setdefault(fingerprint(text), {"text": text, "names": set(), "crates": []})
+            entry["names"].add(file_name)
+            entry["crates"].append(f"{name} {version}")
+    width = max(len(f"{n} {v}") for n, v, _, _ in rows)
+    for name, version, license, where in rows:
+        w(f"  {where}  {f'{name} {version}':<{width}}  {license}")
+    w("")
+    if missing:
+        w("These crates publish no license file; their terms are those named in their")
+        w("Cargo.toml, whose standard texts appear in section 5 under other crates:")
+        for name, version, license, repository in missing:
+            w(f"  {name} {version}: {license}" + (f" ({repository})" if repository else ""))
+        w("")
+
+    w(RULE)
+    w("4. NOTICES")
+    w(RULE)
+    w("")
+    w("iroh (vendor/iroh) includes code derived from Tailscale:")
+    w("")
+    w(THIN)
+    w(read(os.path.join(ROOT, "vendor/iroh/LICENSE-BSD3")))
+    w(THIN)
+    w("")
+    mpl = [(n, v, meta[(n, v)].get("repository") or "") for n, v, l, _ in rows if "MPL" in l]
+    if mpl:
+        w("The following crates are licensed under the Mozilla Public License 2.0. Mau uses")
+        w("them unmodified. Their Source Code Form is available from crates.io")
+        w("(https://crates.io/crates/<name>/<version>) and from their repositories:")
+        for name, version, repository in mpl:
+            w(f"  {name} {version}: https://crates.io/crates/{name}/{version}"
+              + (f", {repository}" if repository else ""))
+        w("")
+    w("Modified crates: iroh 1.4.1 (vendor/iroh) and netdev 0.46.3 (vendor/netdev) are")
+    w("modified copies; vendor/*/MODIFIED.md in the Mau repository lists the changes.")
+    w("")
+
+    w(RULE)
+    w("5. LICENSE TEXTS OF THE RUST CRATES")
+    w(RULE)
+    w("")
+    w("Each text below is reproduced once, after the crates whose packages carry it.")
+    w("")
+    w(THIN)
+    w(f"Apache License 2.0. Used by: {', '.join(sorted(apache_users, key=str.lower))}")
+    if apache_notices:
+        w("")
+        w("Copyright notices in these crates' Apache-2.0 license files:")
+        for crate in sorted(apache_notices, key=str.lower):
+            for notice in apache_notices[crate]:
+                w(f"  {crate}: {notice}")
+    w(THIN)
+    w("")
+    w(apache_terms)
+    w("")
+    ordered = sorted(texts.values(), key=lambda e: (sorted(e["names"])[0].lower(), e["crates"][0]))
+    for entry in ordered:
+        w(THIN)
+        w(f"Used by: {', '.join(sorted(set(entry['crates'])))}")
+        w(f"(file: {', '.join(sorted(entry['names']))})")
+        w(THIN)
+        w("")
+        w(entry["text"])
+        w("")
+    return "\n".join(out).rstrip("\n") + "\n"
+
+
+def main():
+    text = render()
+    if "--check" in sys.argv[1:]:
+        current = open(OUT, encoding="utf-8").read() if os.path.exists(OUT) else ""
+        if current != text:
+            sys.exit("THIRD_PARTY_NOTICES is out of date: run scripts/third-party-notices")
+        return
+    with open(OUT, "w", encoding="utf-8") as f:
+        f.write(text)
+    print(f"THIRD_PARTY_NOTICES: {text.count(chr(10))} lines, {len(text) // 1024} KB")
+
+
+if __name__ == "__main__":
+    main()

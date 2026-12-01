@@ -1,0 +1,384 @@
+# Feature map
+
+What Mau does, where each feature lives and what tests it. Read it before starting a feature;
+update it in the same PR that adds, changes or removes one.
+
+What other branches are changing right now is not kept here (a branch's edits to this file are
+invisible to the others until it merges): run `scripts/in-flight` to list them and their overlap
+with yours. The hot spots below are where parallel branches collide most.
+
+## Shared hot spots
+- `core/src/proto.rs` — every new request/reply/event is a variant here; parallel additions conflict and change the wire format for both sides.
+- `core/src/client.rs` — the phone's `Mau` object: one UniFFI method per request, reconnect and resend logic (and which relay it looks for the host on).
+- `core/src/lib.rs` — `bind`, tickets and relays: both sides bind through it.
+- `host/src/server.rs` — the request `match` in one function; every protocol change lands here (most-changed host file).
+- `ios/App/AppModel.swift` — what every screen calls; one method per user action (most-changed app file).
+- `ios/App/Backend.swift` + `ios/App/Demo.swift` — each new request needs `Backend`, `LiveBackend` and `DemoBackend` (the demo also drives UI tests).
+- `ios/App/Localizable.xcstrings` — one JSON file for every UI string; merges conflict often. Plural forms live here too.
+- `ios/project.yml` — targets, build number, Info.plist keys, shared files per target (XcodeGen).
+- `ios/App/SessionView.swift` — the session screen: composer and every card above it (question, plan, status, changes).
+- `ios/App/ChatView.swift` / `ChatRows.swift` — every new kind of chat row.
+- `ios/App/SessionsView.swift` — list, menu, toolbar, tabs, context menus.
+- `host/src/sessions.rs` — the once-a-second scan; status, transcript and push triggers.
+- `host/src/push.rs` — alerts and Live Activity content; anything that should notify.
+- `host/src/agent.rs` — per-agent differences (Claude/Codex/Oh My Pi); a new agent behaviour goes here.
+- `host/src/e2e.rs`, `scripts/fake-agent/claude`, `ios/UITests/MauUITests.swift` — the fake agent and the tests that script it; new behaviours usually extend all three.
+- `ios/UITests/MauPhoneTour.swift` — one long ordered tour on the real phone.
+
+## Pairing & connection
+
+### Pairing by QR
+`mau pair` shows a QR with a one-time secret, good for 3 minutes (`SECRET_TTL`); the phone scans or pastes it once, then the Mac knows it by key. In a terminal the QR has colors of its own (black on white, `qr_ansi`), so a dark theme or line spacing does not break it, and `mau pair` waits for the phone and prints "Paired: <id>". A phone paired without anyone looking (the host's own QR) is told of on the next `mau pair`, `mau phones` or `mau relay` (`Phone::seen`, `take_unseen`). Handshakes: a paired phone's skip the shared places; a caller the Mac doesn't know takes one of 16, at most 2 at once, and has 5 s for its `Hello` (`Gate`). A forgotten phone gets no further request (checked per request, `is_paired` reads `phones.json` again only when it was replaced) and its open streams close within a second. `mau phones` says when each phone was last connected (`Phone::last_ms`, written by `touch` only when it is an hour off, so a phone connected all day costs a write an hour; hosts from before ignore it).
+- Code: `host/src/pairing.rs`, `host/src/main.rs` (pair/phones/forget), `core/src/lib.rs` (ticket), `ios/App/RootView.swift` (`PairingView`), `ios/App/QRScanner.swift`, `ios/App/AppModel.swift` (`pair`)
+- Protocol: `Hello { secret }` → `Ok` / `Unpaired`
+- Words: the screens say "computer", not Mac or host (Linux works too). Before the first connection the pairing screen says the trial in two sentences: 14 days, then Mau stops connecting through our relay until a one-time purchase (with the App Store's price once StoreKit gives it), or a relay of one's own for free (`PairingView.trialNote`); only while the trial has not started (`saysTrial`), so adding a computer later does not repeat it.
+- Tests: main.rs `the_terminal_code_has_its_own_colors`; pairing.rs `one_time_secret`, `secret_expires`, `phones_from_before_count_as_told`, `another_process_waits_for_the_lock`, `last_seen_is_written_once_an_hour`; server.rs `strangers_cannot_keep_a_paired_phone_out`, `the_first_frame_is_small`; lib.rs `parses_a_ticket_*`, `ticket_round_trips`; UI `MauDemoTests.testTryTheDemoFromPairing`
+
+### Several hosts
+Besides the Mac, more hosts (a Linux server with mau-host) are added from Settings → Computers → Add computer: scan or paste the code `mau-host pair` shows. The sheet says it is connecting, then "Connected to <host>" with Show sessions; a code turned away or a host that does not answer says why. Computers → each one (the Mac too, by the name its code gives): Rename, Forget. Their sessions join the one list, grouped as "<host> · <group>"; the row above the list (All computers, the Mac, each host, with a dot for online) shows one host at a time, with its own empty state. Their ids carry the host (`~<16 hex>~<id>`, `HostID`), so stores, drafts, notifications and the watch tell them apart and every request goes to the right host. Each has its own link, phone key and push key; a notification it sends opens with its key and routes back to it; forgetting one asks it to forget the phone (`Request::Leave`). Adding a host whose identity an earlier install of the app left in the keychain (deleted without forgetting it) starts a new identity and push key towards it: the app's defaults remember which identities this install made or used (`Connection.markOwn`, `ExtraHost.dropStale`). New Session asks which host. The Live Activity and the speech model stay the Mac's. The pairing code names its host after `#` (`mau1:…#my-server`). Paste is the system's Paste button (no permission prompt).
+- Code: `ios/Crypt/HostID.swift`, `ios/App/Hosts.swift` (`ExtraHost`), `ios/App/AppModel.swift` (`publish`, `attach`, `addHost`, `waitFor`, `settle`, `forgetHost`, `primaryName`, `lost`, `reaches`), `ios/App/Backend.swift` (`LiveBackend` routing), `ios/Crypt/PushKey.swift` (other hosts' keys, `openFrom`), `ios/App/Connection.swift` (`keyAccount`), `ios/App/NewSessionView.swift` (host picker), `ios/App/SessionsView.swift` (`hosts`, `hostRow`, `chosenHost`), `ios/App/RootView.swift` (`PairingView`: connecting, `connected`), `host/src/main.rs` (`qr_text`), `host/src/server.rs` (`Leave`)
+- Flag: `MAU_TICKET2`, `MAU_TICKET2_NAME`, `MAU_TEST_CODE` (tests, Debug), `MAU_TEST_REPAIR=1` (the pairing screen over the paired Mac); `SECOND=1 scripts/test-ios`
+- Tests: `HostsTests` (all); main.rs `the_code_names_the_computer`; UI `test39_addHostByPaste`, `test40_secondComputer`; phone `MauPhoneLinuxPrimary` (a Linux server as the only host: list, menu, New Session, a real Claude), `MauPhoneHosts` (`testServerSessionNextToTheMacs`, `testAddHostByPaste`: the Mac plus the real Linux server)
+
+### Link to the Mac (iroh, reconnect)
+One QUIC connection, direct or via our relay, kept alive across network changes and suspension; watches resume where they stopped. Connecting/Updating/No connection to the host said only when it lasts.
+- Code: `core/src/client.rs`, `core/src/lib.rs` (relay URL, pinned IP, debug log), `core/build.rs` (relay token), `ios/App/Connection.swift`, `ios/Shared/PhysicalIP.swift`, `ios/App/RootView.swift` (`LinkWatch`, `LinkLabel`, `LinkSubtitle`)
+- Protocol: `Ping`, ALPN `mau/1`
+- Flag: `MAU_RELAY_URL` (run time), `MAU_RELAY_TOKEN` (build; optional, without it the build cannot use our relay), `MAU_DEMO_LOST=1` (demo)
+- Tests: client.rs `a_stopped_connection_fails_requests_at_once`, `a_stalled_transfer_fails`, `a_transfer_stops_at_the_expected_size`; lib.rs `fake_ips_are_not_the_relay`; UI `testN7_reconnect`, `test35_backFromHomeIsNotUpdatingForever`
+
+### Relays: ours or your own
+Settings → Relays lists the relays the phone knows: ours ("Mau relay") and the person's own. Add a relay checks from the phone that it gets in (address, optional token) before listing it; a swipe removes one, ours too ("Put the Mau relay back"). Under Hosts each host shows the relay it listens on; picking another (confirmed) asks that host to move (`Request::SetRelay`): it checks it can reach the relay, keeps it in `relay.json`, hangs up and listens there with the same identity, and the phone follows (`Mau::move_host`). Before asking, the phone checks it can get into the relay itself. `http://` is taken only for a relay on the local network. Its other phones lose it on the old relay and look on the other relays of their list (a relay added meanwhile too, `set_relays`), two failed connects per relay and way of binding (`run`); where they find it goes into their ticket (`Listener::relay_moved`). A host on its own relay puts it in its code (`mau1:<id>-<secret>?relay=<url>&token=<t>#name`); scanning it uses that relay for that host only (it does not join the list, where every host would be looked for: a code from anyone could otherwise send all the links there). Kept codes hold no token: it is in the keychain (`TicketTokens`), and codes saved with one by versions before move it there at launch. On the host, `mau relay` shows it, `mau relay set URL [--token [-]]` / `mau relay reset` change it (the running host notices within seconds); `--token` alone prompts for the token (or reads stdin), as does `MAU_RELAY_TOKEN_INPUT`, so it stays out of `ps` (`relay_target`; `--token T` still works). Pushes stay on our push server (`PUSH_URL`), which sees only sealed alerts. A host from before answers nothing to `SetRelay`: the app says to update it (`MauError::Outdated`); an app from before reads only `mau1:<id>-<secret>` from a code and cannot reach a host on another relay.
+- Code: `core/src/lib.rs` (`Relay`, `default_relay`, `relay_address`, `check_relay`, `ticket`, `split_ticket`, `ticket_with_relay`, `bind`), `core/src/client.rs` (`candidates`, `run`, `found_on`, `move_host`, `set_relays`, `check_relay`), `core/src/proto.rs` (`Relay`, `SetRelay`), `host/src/relay.rs`, `host/src/main.rs` (`Host`, `start`, `listen`, `relay_command`), `host/src/server.rs` (`set_relay`), `ios/App/Relays.swift` (`RelayList`, `TicketTokens`, `RelaysView`, `AddRelayView`), `ios/App/Connection.swift` (`relayMoved`, `onTicket`), `ios/App/AppModel.swift` (`hostRefs`, `moveHost`, `ticketPattern`), `ios/App/Hosts.swift`
+- Protocol: `SetRelay { relay }` → `Ok` / `Err`
+- Tests: lib.rs `a_ticket_carries_its_own_relay`, `a_ticket_moves_to_another_relay`, `relay_addresses`; client.rs `the_host_is_looked_for_on_each_relay_once`, `where_the_host_is_found_comes_first_and_the_app_hears_of_it`, `relays_added_later_are_looked_in_too`; relay.rs (all); e2e `a_phone_moves_the_host_to_another_relay` (two local `iroh-relay`s; skipped without the binary); `RelaysTests` (all); phone `MauPhoneTour/testR2_relays` (`RELAY_LOCAL=http://<Mac>:<port>`), `MauPhoneRelay` (moves a test host to a relay on the Mac and back)
+
+### Forget host & per-host storage
+Drafts, unsent messages, read marks and cached chats are kept per Mac, pruned when sessions end, wiped on Forget. Forgetting the Mac asks it to forget the phone first (`Request::Leave`, a few seconds at most; out of reach, it is forgotten all the same) and drops the phone's identity towards it and the Mac's push key: the next Mac (that one too) is paired under a new identity, so a Mac that never heard the phone leave cannot let it back in on the old one, even with an old code, and what it still seals opens nowhere. A first pairing with no Mac to go back to (after Forget, or after the app was deleted: the keychain outlives it) takes a new identity too. Another Mac's code taken as the primary pairs under a new identity kept apart (`phone-key.next`, `useNextIdentity`) while the old Mac stays linked; once the new Mac lets the phone in, it becomes the identity (`adoptNextIdentity`) and the old Mac is sent `Leave`; turned away, the old one comes back (`dropNextIdentity`). Forget during a switch tells both Macs. Every identity thrown away (Forget, a switch, a host forgotten, a stale one) leaves the relay license (`RelayLicense.release`) when its link was on our relay. Tests (MAU_TICKET) pair under an identity of their own (`phone-key.test`), so forgetting a test host on the real phone leaves the owner's Mac pairing alone. Drafts, unsent messages, the session list and the chats are files readable only while the phone is unlocked and left out of backups (`MacStorage`; versions before kept the first three in the defaults, moved at launch); one that can't be read (a locked phone woken by the watch) is neither written over nor pruned: an outbox written meanwhile goes into a file beside it, merged once it can be read.
+- Code: `ios/App/MacStorage.swift`, `ios/App/PrivateFolder.swift`, `ios/App/Keychain.swift`, `ios/App/AppModel.swift` (`forget`, `pair`), `ios/App/Connection.swift` (`detach`, `connectHandingOver`, `forgetIdentity`, `useNextIdentity`, `adoptNextIdentity`), `ios/Crypt/PushKey.swift` (`forgetPrimary`)
+- Tests: `MacStorageTests` (all, `testWhatYouTypedIsKeptInProtectedFiles`, `testDefaultsFromBeforeMoveIntoFiles`), `OutboxTests.testAWipedMacTakesNoLateWrites`, `HostsTests.testForgettingTheMacTakesItsIdentityAndPushKey`, `testSwitchingMacsTakesANewIdentity`, `testAStaleIdentityTowardsAHostGoes`; UI `test99_forgetTheMacRevokesThePhone` (its old code is turned away after Forget); phone `MauPhoneForget` (a test host as the only one, Debug; `testSwitchingHostsTellsTheOldOne` with a second test host, `MAU_TEST_REPAIR=1`, runs on the simulator too)
+
+## Sessions list
+
+### Workspaces tab: grouped list
+Sessions grouped by Herdr workspace (sidebar order; the app says "workspace", as Herdr does) or tmux folder; waiting ones on top, their card tinted orange and saying "Waiting for an answer"; untouched 3 days fold into "Inactive"; project groups fold; search over all sessions. Paired with nothing running yet: "No agents yet", how one appears (start Claude Code or Codex in Herdr or tmux), and Start agent, which opens the New session sheet.
+- Code: `ios/App/SessionsView.swift`, `ios/App/SessionList.swift`, `host/src/sessions.rs`
+- Protocol: `WatchSessions` → `Event::Sessions` (`SessionInfo.group/space/space_order`)
+- Flag: `MAU_DEMO_EMPTY=1` (debug): the demo with no sessions, for the empty state
+- Tests: UI `test1_listOpensSessionInChat`, `test15_search`, `test31_projectFolds`, `MauDemoTests.testEmptyListAfterPairing` (EN and RU), `MauDemoShots.testOlder`, `MauPhoneTour.testA_list`
+
+### Recent tab
+Sessions sorted by last message, with the time on the card; a session with a question waits on top. The first tab, on the left, and the one the app opens with (Workspaces is on the right); the two tabs are a large switch of the app's own, not the system's small segmented control.
+- Code: `ios/App/SessionsView.swift` (`Tab.recent`, `isRecent`, `recentOrder`, `tabPicker`)
+- Protocol: `SessionInfo.last_message_ms`
+- Tests: unit `testRecentPutsQuestionsOnTop`; UI `MauDemoTests.testRecentAndWorkspaces`
+
+### Unread
+A mark on sessions with agent replies newer than your last look, here or at the Mac.
+- Code: `ios/App/SessionList.swift`, `ios/App/SessionsView.swift` (`SessionCard`), `host/src/sessions.rs` (`seen_ms`)
+- Protocol: `SessionInfo.last_reply_ms`, `seen_ms`
+- Tests: UI `test10_unreadMark`
+
+### Account limits line
+Subscription limits (5h/7d) at the top of the list once one passes 75%, in words: "Codex has used 88% of the weekly limit · resets Mon 9:02 PM" (`LimitName.phrase`).
+- Code: `ios/App/UsageViews.swift` (`LimitsLine`, `Meter`), `ios/LiveShared/LimitName.swift`, `host/src/meta.rs`
+- Protocol: `Event::Usage`, `AgentUsage`, `Limit`
+- Tests: meta.rs `model_names`; UI `test11_planAndMeta`
+
+### Session actions: rename, close
+From the list's context menu or settings; offered only while the host answers, failures said.
+- Code: `ios/App/SessionActions.swift`, `ios/App/SessionsView.swift`, `host/src/server.rs` (`rename`), `host/src/sessions.rs`, `host/src/herdr.rs`, `host/src/tmux.rs`
+- Protocol: `Rename`, `Close`
+- Tests: UI `test12_renameAndClose`, `MauDemoShots.testCloseDialog`
+
+## Chat
+
+### Live chat from transcripts
+The agent's transcript as chat items, streamed and resumable; cached on the phone; full item on demand.
+- Code: `host/src/transcript/{mod,tail,discovery,claude,codex,omp}.rs`, `host/src/server.rs` (`watch`, `full_item`), `core/src/client.rs` (chat cache), `ios/App/SessionStore.swift`
+- Protocol: `Watch { chat_from, chat_key }` → `Event::Chat/State/Meta/Gone`; `Item`
+- Tests: tail.rs `claude_tail_incremental`, `tool_results_update_in_place`; claude.rs `claude_harness_messages`, `queued_messages_are_the_users`; codex.rs `codex_items_parse`, `codex_injected_turns`; omp.rs `omp_items_parse`; client.rs `resume_*`, `chat_cache_round_trips`; `SessionStoreTests.testMergeReplacesByIndexKeepsOrderAndStartsOverOnReset`; UI `test25_burstComesOneByOne`
+
+### Chat rendering
+Markdown prose in SF, code monospaced, tables, diffs, long text clipped with "Show all", day rows and a time per message; links ask before opening (other schemes only copy).
+- Code: `ios/App/ChatView.swift`, `ios/App/ChatRows.swift`, `ios/App/ChatMarkdown.swift`, `ios/App/SafeLinks.swift`, `ios/App/Format.swift`
+- Tests: `ChatMarkdownTests` (all); screen.rs `table_rules_stay`; UI `test9_noTimeUnderEachMessage` (may be stale since per-message times)
+
+### Run a command the agent suggests
+A command Claude asks you to run (`! command`, in a code span or block) gets a ▶ button that sends it as your message (a block that is only the command shows as the button alone); Claude runs it in its shell mode (queued while it works). Sent once; again only after asking. Templates (`! <command>`, `...`, `YOUR_…`), clipped messages and blocks still open get none. Claude sessions only.
+- Code: `ios/App/ChatMarkdown.swift` (`RunCommand`, `RunCommands`, `MDBlock.run`), `ios/App/ChatRows.swift` (`RunButton`), `ios/App/ChatView.swift` (`runs`, `commands`), `ios/App/SessionStore.swift` (`ran`), `ios/App/AppModel.swift` (`send`, input `.run`)
+- Protocol: `Send` (no change)
+- Tests: `ChatMarkdownTests.testCommandsToRunAreTheBangOnes`, `testMessagesFindTheirCommands`, `testACutMessageOffersNoCommandFromItsOpenBlock`; UI `MauDemoTests.testRunCommandAndCopy`, `MauPhoneTour.testR_runCommand`
+
+### Copy a message
+A long press on any message (yours or the agent's) copies all of it as it reads (Markdown without its marks), or opens it to select a part; in place of selecting a paragraph at a time.
+- Code: `ios/App/ChatRows.swift` (`MessageMenu`, `SelectTextSheet`), `ios/App/ChatMarkdown.swift` (`Markdown.plain`, `selectsText`)
+- Tests: `ChatMarkdownTests.testCopiedMessagesReadAsShown`; UI `MauDemoTests.testRunCommandAndCopy`, `MauPhoneTour.testR_runCommand`
+
+### Scroll behaviour
+Opens at the end, follows news only while at the end, keeps place while reading with a "new" pill, jump button.
+- Code: `ios/App/ChatScroll.swift`, `ios/App/ChatView.swift`
+- Flag: `MAU_DEMO_LONG`, `MAU_DEMO_ITEMS*`, `MAU_TRACE=1` (`ios/App/Trace.swift`)
+- Tests: UI `test8_opensAtBottomAndJumps`, `test22`–`test24`, `test32`–`test34`, `testZ_down`, `testZ_sideways`, `testZ_walk`; `MauDemoShots.testScrollWalk`; `MauPhoneTests.testRealChats`
+
+### Tool steps
+Tool calls as steps with state, command descriptions and clipped output; consecutive steps fold into blocks.
+- Code: `ios/App/ChatRows.swift`, `ios/App/SessionStore.swift` (`Block`), `host/src/transcript/*`
+- Protocol: `ChatItem.tool`, `Tool`, `ToolState`, `Item`
+- Tests: `SessionStoreTests.testBlocksFoldStepsAndAreMadeOncePerChange`; transcript/mod.rs `edit_detail_is_a_diff`
+
+### Subagents
+A card in the chat opens the subagent's own chat (Claude and Codex).
+- Code: `ios/App/ChatRows.swift`, `ios/App/ChatView.swift`, `host/src/server.rs` (`<id>#<agent>` watch)
+- Protocol: `Tool.agent`, `Watch { id: "<session>#<agent>" }`
+- Tests: tail.rs `codex_subagent`; UI `test17_subagent`
+
+### Recap
+Claude's "while you were away" recap shown as its own row.
+- Code: `ios/App/ChatRows.swift`, `host/src/transcript/claude.rs`
+- Protocol: `Role::Recap`
+- Tests: claude.rs `claude_recap`; UI `test18_recap`
+
+### Pictures the agent mentions
+Images at absolute paths in messages shown under them; tap for full screen. The first 8 of a message load by themselves; the rest show "Tap to load" (a copy from before shows anyway).
+- Code: `ios/App/RemoteImages.swift`, `host/src/server.rs` (`image_roots`, `image_path`)
+- Protocol: `Image { path }`
+- Tests: server.rs `pictures_only_from_where_agents_work`, `mentions_across_reads`; `HardeningTests.testOnlyTheFirstPicturesLoadByThemselves`; UI `test19_remoteImage`
+
+### Header & session settings
+Title with model, Claude's mode and context %. The title is the session's menu (a chevron, as in Notes): Show files, Session settings; the settings sheet switches Claude's permission mode and the model mid-session: Claude's four by `/model`, Codex's list by `/model <slug>`, Oh My Pi's catalog by `/switch <selector>`, the lists from the session's own computer; the effort for all three (`/effort`, Codex's `/model --reasoning=`; Oh My Pi says in its terminal when its model lacks a level); Codex's and Oh My Pi's not while the agent works. A long title ends in "…" before the back button.
+- Code: `ios/App/SessionHeader.swift` (`ClaudeMode`), `ios/App/SessionSettings.swift`, `ios/App/ModelList.swift`, `ios/App/AppModel.swift` (`agentModels(for:)`), `host/src/meta.rs`, `host/src/server.rs` (`set_mode`), `host/src/agent_models.rs`, `host/src/agent.rs` (`OMP` commands)
+- Protocol: `Event::Meta` (`Meta.model/context_pct/mode`), `SetMode`
+- Tests: codex.rs `codex_meta`; UI `test11_planAndMeta`, `test28_mode`, `MauDemoTests.testWorkingSaysItsOwnWordsAndTheTitleFits`, `MauDemoTests.testSessionModelCodex`, `SessionModelTests` (with `testEffortCommand`), `MauPhoneTour.testE_sandboxCodex`, `testI_omp`
+
+### Plan card
+The agent's plan/todos above the composer; tap for all steps. While the agent works the plan is part of the working line (its step under "Working…", the steps on a tap), not a card of its own.
+- Code: `ios/App/PlanCard.swift`, `host/src/transcript/claude.rs`, `host/src/transcript/codex.rs`
+- Protocol: `Meta.plan`, `PlanStep`
+- Tests: claude.rs `claude_todos_and_tasks`; UI `test11_planAndMeta`, `MauDemoTests.testWaitingCardAndThePlanInTheWorkingLine`
+
+### Status card: working, Stop, background tasks
+"Working…" in our own words (the agent's status line, English and changing every second, is not shown; the watch says the same), the one Stop button, background commands/watchers with live output. Send, an answer and Stop give a light tap you feel (`ios/App/Haptic.swift`).
+- Code: `ios/App/StatusCard.swift`, `ios/App/TaskOutputView.swift`, `ios/App/Loader.swift`, `host/src/meta.rs`, `host/src/screen.rs` (activity)
+- Protocol: `Event::State.activity`, `Meta.background`, `BgTask`, `TaskOutput`, `Key { "Escape" }`
+- Tests: claude.rs `claude_background_tasks`; meta.rs `task_output_only_claudes_own`; screen.rs `working`, `activity_line`; UI `test7_stopInterrupts`, `test20_background`, `MauDemoTests.testWorkingSaysItsOwnWordsAndTheTitleFits`, `MauPhoneTour.testN4_stopClaude`
+
+### Changed files this turn
+"N files changed" card above the composer; tap lists files with diffs.
+- Code: `ios/App/ChangesView.swift`
+- Protocol: `Tool.files`
+- Tests: claude.rs `edits_name_their_file`; codex.rs `codex_new_file_reads_as_added_lines`; UI `test29_changes`
+
+## Composer & sending
+
+### Outbox: messages never lost
+A sent message shows at once, retries until the Mac confirms, fails with Retry; refused if older than 5 min. "Send now" pushes a message queued while Claude works. A message belongs to its session, not just to its id: Herdr gives a closed pane's id to the next pane, so each message notes the session's `instance` (Herdr's terminal id, kept across a Herdr restart for the same conversation; the pane's process in tmux), and what an earlier session left unsent goes when another session shows up under the id, or when the phone starts a new one there (a list still showing the one before is ignored). Messages not yet marked become the listed session's.
+- Code: `ios/App/SessionStore.swift` (`Outgoing`, `belongs`, `startedAnew`), `ios/App/SessionList.swift` (`set`, `store`), `ios/App/AppModel.swift` (`send`, `sendNow`, `newSession`), `core/src/client.rs`, `host/src/server.rs` (`Attempts`, `once`), `host/src/sessions.rs` (`herdr_instance`)
+- Protocol: `Send { msg_id, age_ms }`, `SEND_MAX_AGE_MS`, `Key { "SendNow" }`, `SessionInfo.instance` (optional)
+- Tests: `OutboxTests` (all, `testAnEarlierSessionsOutboxStaysOutOfANewOne`, `testANewSessionFromThePhoneIgnoresTheListOfTheOneBefore`), proto.rs `session_instance_is_optional_both_ways`, sessions.rs `a_herdr_session_keeps_its_instance_across_a_herdr_restart`, `SessionStoreTests.testMessage*`, `testQueuedMessagesTakeTheirOwnPlaces`; client.rs `a_send_without_connection_gives_up_at_its_deadline`; server.rs `a_retry_waits_for_the_first_try_and_redoes_a_failed_one`; UI `test2_sendEchoes`, `test5_sentMessageStaysVisible`, `test6_queuedWhileWorking`, `test21_sendNow`
+
+### Composer suggestions (/ and @)
+"/" lists the agent's commands and skills, "@" the project's files.
+- Code: `host/src/complete.rs`, `ios/App/SessionView.swift`, `ios/App/AppModel.swift` (`complete`)
+- Protocol: `Complete` → `Completions`
+- Tests: complete.rs `slash_and_files`, `the_walk_does_not_follow_links`, `the_walk_stops_somewhere`, `one_listing_at_a_time`; UI `test27_suggestions`
+
+### Photo & file attachments
+Paperclip attaches photos/files; the Mac saves them under its uploads folder and the message names the path.
+- Code: `ios/App/Uploads.swift`, `ios/App/SessionView.swift`, `host/src/server.rs` (`upload`), `host/src/paths.rs`
+- Protocol: `Upload` → `Uploaded`, `MAX_UPLOAD`
+- Flag: `MAU_TEST_PHOTO`, `MAU_UPLOADS_DIR`
+- Tests: server.rs `uploads_never_share_a_name`; paths.rs `old_uploads_go`; `OutboxTests.testPhotosOfUnsentMessagesAreKept`; UI `test13_photo`, `test16_attachMenu`, `MauPhoneTour.testN1_photo`
+
+## Answering agents
+
+### Numbered choices & approvals
+Questions read off the screen (or hooks) show as a card with the agent's options (a "No…" in red, without a fill; the change asked about one code line to a line, wider ones scroll sideways, removed and added lines shaded); a stale answer is ignored. Where Claude's hooks run, only they, a permission prompt whose hook still waits (`asks_waiting`) or the transcript's question make it "blocked": other choices on its screen are a command's output, not a question (`hooks::status`); Codex's and hookless sessions' screens still count. Claude's permission prompts are answered through its waiting PreToolUse hook, not keys.
+- Code: `host/src/screen.rs`, `host/src/hooks.rs`, `host/src/server.rs`, `ios/App/SessionView.swift`, `ios/App/AppModel.swift` (`answer`)
+- Protocol: `Event::State { choices, question }`, `Answer { key, question }`
+- Tests: screen.rs `claude_permission_dialog*`, `codex_approval`, `trust_dialog_is_a_question`, `numbered_list_without_cursor_is_not_a_question`, `choice_keys`; hooks.rs `the_phone_answers_a_permission_prompt_through_its_waiting_hook`, `decisions_claude_reads`, `hooks_decide_unless_codex_shows_a_prompt`; server.rs `the_cursor_walks_only_to_a_row_there_is`; UI `test3_choicesAnswer`, `MauPhoneTour.testN5_askedWhileAway`
+
+### Question forms (Claude, Codex, Oh My Pi)
+Multi-question forms with single/multiple picks or own text, one question at a time.
+- Code: `ios/App/FormCard.swift`, `host/src/agent.rs` (form answering per agent), `host/src/transcript/{claude,codex,omp}.rs`
+- Protocol: `Event::State.form`, `QuestionForm`, `AnswerForm`
+- Flag: `MAU_DEMO_FORM=1`
+- Tests: claude.rs `question_form_pending_until_answered`; codex.rs `codex_async_question`; omp.rs `omp_ask_is_a_form_until_answered`; UI `test14_questionForm`, `MauPhoneTour.testO_answerForm`, `testF_form`, `testH_codexEditAndAsk`, `testI_omp`
+
+## New session
+
+### New session sheet
+Pick agent, any folder on the Mac, Herdr space, model and a first prompt; retries never start two. Folders, models, spaces and past conversations load side by side, each section filling as it arrives. Under Herdr the host watches the agent come to the front of its pane (`pane.process_info`): a shell that asked something as it started takes the first letter Herdr types (oh-my-zsh's update question, which the agent's pane is opened without) and says "command not found: odex", so the command is typed again, quoted for that shell; one that still does not run closes its pane and is an error with what the shell said, kept for the request's retries, not a session.
+- Code: `ios/App/NewSessionView.swift`, `ios/App/ModelList.swift`, `ios/App/AppModel.swift` (`newSession`), `host/src/server.rs`, `host/src/agent_models.rs`, `host/src/herdr.rs` (`start_in`, `launched`, `shell_env`), `host/src/tmux.rs`, `host/src/transcript/discovery.rs`
+- Protocol: `NewSession { token, space, model }` → `Created`; `Folders`, `Dir`, `Spaces`, `AgentModels`
+- Tests: server.rs `prompts_are_never_options`, `dir_lists_visible_folders_only`; herdr.rs (all); agent_models.rs (all); discovery.rs `omp_new_session_does_not_take_an_old_one`; UI `test4_newSessionListsFolders`, `test4b_newSessionOtherFolder`, `test26_newSessionShowsFirstMessage`, `test36_chooseOtherFolder`, `MauDemoTests.testNewSessionSpace`, `testNewSessionLoadsAtOnce`, `testNewSessionModel`, `MauLiveTests.testNewSessionFirstMessage`, `MauPhoneTour.testB_newSessionSheet`, `testB2_chooseFolder`, `testE_sandboxCodex`, `testG_codexDeep`
+
+### Continue a past conversation
+Resume a Claude or Codex conversation no pane runs now.
+- Code: `ios/App/NewSessionView.swift`, `host/src/server.rs` (`recent`), `host/src/agent.rs`
+- Protocol: `Recent` → `PastSession`; `NewSession { resume }`
+- Tests: agent.rs `only_a_session_id_resumes`; UI `test30_resume`, `MauPhoneTour.testN3_continue`
+
+## Files
+
+### Files the agents made
+Reports, pages, PDFs an agent wrote or named open on the phone (Markdown, web, text, Quick Look), share out. A web page runs its scripts but loads nothing from the web (a content rule list lets only `file:`, `data:`, `blob:`, `about:` through; WebRTC is taken out of its frames; DNS prefetch hints are not covered) until the globe button asks for it, and goes by itself (a script, a form, a refresh, a frame) only to files in its own folder; a tapped link asks first.
+- Code: `ios/App/AgentFiles.swift` (`FileCards`, `SessionFilesView`), `ios/App/FileViewer.swift`, `host/src/files.rs`, `core/src/client.rs` (`fetch_agent_file`: no more than `AGENT_FILE_MAX`, the host's `files::MAX`)
+- Protocol: `FileInfo`, `File { have }` → `RemoteFile`
+- Tests: `AgentFilesTests` (all), `HardeningTests.testAWebPageStaysInItsFolder`, `testTheRuleAgainstTheWebCompiles`; files.rs `only_files_the_agent_named_and_no_secrets`; client.rs `an_agent_file_is_no_bigger_than_the_host_hands_out`; UI `MauDemoTests.testAgentFiles`, `MauPhoneTour.testP_agentFiles`
+
+## Notifications & Live Activity
+
+### Sealed push notifications
+"Done"/"needs you" alerts, only for turns started from the phone (questions always); sealed with a per-Mac key so relay and Apple see ciphertext.
+- Code: `host/src/push.rs`, `host/src/seal.rs`, `ios/Crypt/PushKey.swift`, `ios/Notify/NotificationService.swift`, `ios/App/Connection.swift`, `ios/App/Backend.swift` (`PushEnvironment`)
+- Protocol: `RegisterPush { token, env, key }`
+- Tests: push.rs `alerts_are_sealed`, `only_turns_from_the_phone_notify`, `the_same_question_notifies_once`, `forgetting_*`, `a_forgotten_phone_gets_no_push`, `requests_are_signed`; seal.rs `round_trip`; `NotificationRoutingTests` (all)
+
+### Answer & reply from a notification
+Question notifications carry the agent's choices as buttons; "done" takes a text reply. Both ask for the phone to be unlocked first (`.authenticationRequired`): nobody answers an agent from a locked phone.
+- Code: `ios/Notify/NotificationService.swift`, `ios/App/MauApp.swift` (`AppDelegate`), `ios/App/AppModel.swift` (`answerFromNotification`, `replyFromNotification`)
+- Protocol: `Answer { question }`, `Send`
+- Tests: UI `MauPhoneTour.testN6_replyFromNotification`
+
+### Live Activity
+Lock Screen / Dynamic Island / watch Smart Stack: who works, who waits, limits; driven by push via a per-phone broadcast channel; tap opens the session.
+- Code: `host/src/push.rs` (`Row`), `ios/Live/MauLive.swift`, `ios/LiveShared/{LiveViews,MauAttributes,LiveLink,Palette}.swift`, `ios/App/LiveTokens.swift`
+- Protocol: `RegisterLive { start }`
+- Flag: `MAU_DEMO_LIVE=1`, `MAU_DEMO_LIVE_VIEW`
+- Tests: push.rs `live_*`, `a_token_from_the_other_environment_still_gets_through`; `LiveLinkTests`; `NotificationRoutingTests.testLiveActivityShowsNoPlainText`; UI `MauPhoneTour.testL_liveActivity`, `testL2_liveWhileAway`
+
+## Watch
+
+### Watch app
+Sessions (waiting first), their chats with every message whole (the newest that fit in 48 KB), limits; answer a question, reply by voice (a small button under the chat; the take goes straight away, tried again for a minute, with a file as a backup at once: "Open Mau on iPhone" only after 15 s); Double Tap presses each screen's main action. Opens on the list the phone left (application context), then asks; one line says how the phone and its host stand (connecting, iPhone away after two misses, no Mac, not paired) and how old the list is when it may be behind; a choice shows a spinner and locks the others until it lands; a chat the phone is still loading shows a spinner (only while its news can come: the phone waits up to 3 s for it, the watch asks every second for 15 s).
+- Code: `ios/Watch/MauWatchApp.swift` (`StatusLine`), `ios/Watch/WatchModel.swift` (the spoken reply), `ios/Watch/DemoPhone.swift` (Debug), `ios/WatchShared/WatchBrowser.swift` (list, chats, answers), `ios/WatchShared/WatchPhone.swift` + `ios/Watch/ConnectivityPhone.swift` (the phone, faked in tests), `ios/WatchShared/TakeDelivery.swift` (a take to the phone), `ios/WatchShared/WatchMessage.swift`, `ios/WatchShared/WatchReach.swift`, `ios/App/WatchLink.swift` (`list`, `macLink`, `respond`, `startPublishing`)
+- Protocol: WatchConnectivity (`WatchMessage`, `WatchSessions` with optional `link`/`at`, `WatchChat`; the list also as the application context); phone side uses `Send`/`Answer`
+- Flag: `MAU_DEMO_PHONE=fine|away|unpaired|lost` (Debug: a demo phone), `MAU_DEMO_OPEN=<session>`
+- Tests: `WatchMessageTests` (`testAnAnswerCarriesItsQuestionAndAReplyItsSession`, `testAListFromAnOlderPhoneStillReadsAndANewLinkDoesNotBreakIt`, `testTheWatchSaysThePhoneIsAwayOnlyAfterItMissedTwice`, `testWhatThePhoneSaysAndAMissingAppShowAtOnce`, `testThePhonesLinkToTheMacIsSaidWhenItIsNotFine`, `testThePhoneReportsItsLinkAsItsOwnListDoes`, `testAChatFromAnOlderPhoneReadsAndOneStillLoadingSaysSo`, `testAChatIsLoadingOnlyWhileItsNewsCanCome`); `WatchBrowserTests` (the watch's model against `FakePhone`: the list left, two misses, superseded asks, answers locked, late and failed); `WatchLinkTests` (the phone's answers with `FakeBackend`, long messages whole); `TakeDeliveryTests` (straight away and a file, tries again, waiting said once); UI `MauWatchUITests` (`scripts/test-watch`, against `DemoPhone`: list, phone away, unpaired, Mac lost, a chat loading, an answer, a long message whole)
+
+## Voice
+
+### Dictation
+Record in the composer; transcribe with Whisper on the phone (WhisperKit) or OpenRouter with your key; sends at once by default. One recording at a time (one microphone), but a take transcribes in the background: leave the session and dictate in another, and the first one's text is sent to its own session when it is ready (or left in its draft when dictations wait for edits). Leaving a session while still recording drops that recording. Whisper on the phone takes the takes one after another, OpenRouter side by side. Opt-in "Keep recordings" sends takes and text to the Mac for training. OpenRouter says under its settings that recordings go to OpenRouter and the model's provider, never to Mau's servers, and choosing it the first time asks first (Cancel keeps Whisper; a phone that already had a key counts as agreed).
+- Code: `ios/App/Voice.swift` (`Dictation`: `jobs`, `transcribe`, `deliver`; `VoiceSettings`, `OpenRouter`, `KeptDictations`), `ios/App/AppModel.swift` (`dictated`), `ios/App/VoiceSettingsView.swift`, `ios/App/SessionView.swift` (`Composer`, `RecordingBar`), `host/src/server.rs` (`keep_dictation`)
+- Protocol: `Dictation` (kept recordings)
+- Flag: `MAU_DEMO_DICTATION`, `MAU_FAKE_DICTATION` (UI tests: no microphone, a set text), `MAU_TRANSCRIBE_FILE`, `MAU_DICTATIONS_DIR`, `MAU_VOICE_FRESH=1` (Debug: OpenRouter never agreed to)
+- Tests: `DictationTests` (all); UI `MauDemoTests.testDictationGoesOnInAnotherSession`, `testVoiceAsksBeforeOpenRouter`, `MauDemoShots.testDictationShots`, `MauPhoneTour.testR3_storeNotes`
+
+### Speech model via the Mac
+The Mac downloads the Whisper model and the phone copies it over the Mau link with resume. The files come from a pinned commit of the Hugging Face repo, each checked against its SHA-256 written in `models.rs` (files already on the Mac are checked once per host start, before the phone may copy any; a wrong one is deleted and fetched again; a failure is reported to the phone once, and its next ask tries again). Core ML compiles each part of the model again for each new build of the app, beside the old copy, and keeps every copy in Caches. After a load, the older copies beside one this build made go (a part without one of this build's copies may be using an old one, and stays), and so does an old iOS's folder once this one's has a copy; copies a compile cut short left (`.tmp`) go before each load too (`CompiledCache`).
+- Code: `host/src/models.rs` (`REVISION`, `VARIANTS`), `host/src/server.rs` (`send_file`), `core/src/client.rs`, `ios/App/Voice.swift` (`CompiledCache`, `runPreparation`)
+- Protocol: `Model` → `ModelInfo`, `ModelFile`
+- Tests: models.rs (all); `CompiledCacheTests` (all); e2e.rs `model_over_link` (ignored: the real download); UI `MauLiveTests.testVoiceDownload`
+
+## App shell
+
+### Guide
+The first launch opens on three pages before the pairing screen, one action each: what Mau is, the install command (Copy, Share to send it to the computer), Scan the code (straight to the scanner over the pairing screen). Skip on every page; "Try the demo" on the first and the last (App Review reaches the demo from the first screen). Shown once (`guideSeen` in the defaults), however it closes; a phone that had a host when the guide came counts as having seen it, so an update or a later Forget never brings it. Again from Settings → How it works, where it only shows and closes. The pairing screen after it has one button (Scan QR code), the demo and the relay's price; pasting a code is in the scanner (the system's Paste button). The words on every screen follow CONTRIBUTING.md ("Words on screen").
+- Code: `ios/App/GuideView.swift`, `ios/App/AppModel.swift` (`showingGuide`, `guideAtLaunch`, `closeGuide`, `scanOnPairing`), `ios/App/RootView.swift`, `ios/App/SessionsView.swift` (menu)
+- Flag: `MAU_SHOW_GUIDE=1` or `0` (Debug: the guide whether or not it was seen)
+- Tests: `GuideTests` (all); UI `MauDemoTests.testGuideOnFirstLaunch`, `testGuideFromTheMenu`, `testTryTheDemoFromPairing`; `MauPhoneTour.testR4_guide`
+
+### The cat
+The app icon's cat (with whiskers since 2026-11) shows how things stand: on the first page of the guide and the pairing screen; in the list and above a question while a session waits for you (listening); reading, animated, in the list and the working line while it works; dozing off, animated, on a finished card whose reply you have not read (it nods, its ears droop, it wakes with a start; cats side by side start at different points); thinking when the list is empty; asleep on the card that says the computer stopped answering; annoyed beside a message that did not go. Light mode has its own pictures (the white parts greyer). Each moving cat is one sheet of frames per appearance (reading 144, dozing 168, 24 a second), played as a layer animation that is put back when missing (no SwiftUI body per frame), still with Reduce Motion. The dozing cat is cut-out animation of the waiting cat's own layers. The pictures were made with ImageGen by editing the icon; the sources are outside the repo.
+- Code: `ios/App/Cat.swift` (`Cat`, `CatImage`, `MovingCat`, `CatFrames`), `ios/App/Assets.xcassets/Cat*.imageset`, `ios/App/Assets.xcassets/AppIcon.appiconset`, `ios/Watch/Assets.xcassets/AppIcon.appiconset`, `ios/Icon/icon-1024.png`; used in `GuideView.swift`, `RootView.swift` (pairing), `SessionsView.swift` (`StatusSign`, `emptyState`, `offlineCard`), `SessionView.swift` (`QuestionCard`), `StatusCard.swift`, `ChatRows.swift` (`OutgoingBubble`)
+- Flag: `MAU_DEMO_LOST=1` (the offline card)
+- Tests: UI `MauDemoTests.testOfflineCardWhenTheComputerStopsAnswering`, `MauDemoTests.testWaitingCardAndThePlanInTheWorkingLine` (waiting, reading, dozing for VoiceOver)
+
+### Demo mode
+"Try the demo" on the guide's first page and the pairing screen plays a host on the phone (Claude, Codex and Oh My Pi sessions; its sample text in English or Russian, as the app runs); also drives UI tests and screenshots.
+- Code: `ios/App/Demo.swift` (`DemoBackend`), `ios/App/RootView.swift`, `ios/App/SessionsView.swift` (demo banner)
+- Flag: `MAU_DEMO=1` and `MAU_DEMO_*` (Debug); `MAU_DEMO_CLOCK=9:38` (the messages' time), `MAU_DEMO_PRICE=9.99` (the relay's price without the App Store)
+- Tests: `MauDemoTests`, `MauDemoShots`
+- App Store screenshots: `MauStoreShots` on the 6.9" simulator (1320×2868), `TEST_RUNNER_SHOT_DIR=<folder>`, `TEST_RUNNER_SHOT_LANG=ru` for Russian
+
+### Anonymous telemetry
+Typed, enumerated Aptabase events, active days, toggle in Settings; nothing personal leaves the phone.
+- Code: `ios/App/Telemetry.swift`, `ios/App/SettingsView.swift` (toggle)
+- Tests: `TelemetryTests`, `TelemetryActiveDayTests`
+
+### Settings, logs & debug trace
+The gear over the sessions opens Settings, an inset-grouped list: Leave the demo (in the demo), Connection (Computers, Relays), Voice, Privacy (statistics, privacy policy), Help (How it works, Send log, Verbose log), About (Licenses, version). Computers, Relays, Voice and Licenses are pages in it (`SheetOrPage`; Voice is also its own sheet from dictation). Licenses screen (bundled THIRD_PARTY_NOTICES), the privacy policy (relsett.github.io/mau, the Russian page when the app runs in Russian), share the core's log, verbose connection logging; Debug trace of events/taps to Documents/trace.txt. The app and both extensions (MauNotify, MauLive) carry a privacy manifest (`PrivacyInfo.xcprivacy`): the extensions declare the standard UserDefaults that `Crypt/PushKey.swift` reads (CA92.1).
+- Code: `ios/App/SettingsView.swift` (`SettingsView`, `HostsSettings`, `SheetOrPage`), `ios/App/LicensesView.swift` (`privacyPolicyURL`), `ios/App/SessionsView.swift`, `ios/App/PrivacyInfo.xcprivacy`, `ios/Notify/PrivacyInfo.xcprivacy`, `ios/Live/PrivacyInfo.xcprivacy`, `ios/App/AppModel.swift` (`logFile`), `core/src/lib.rs` (`debug_log`, `set_debug_logging`), `ios/App/Trace.swift`, `scripts/third-party-notices`
+- Flag: `MAU_TRACE=1`
+- Tests: UI `MauDemoTests.testTryTheDemoFromPairing`, `MauPhoneTour.testR3_storeNotes` (the privacy item); trace used by `MauPhoneTests.testRealChats`
+
+
+## Host: agents & discovery
+
+### Session scan (tmux & Herdr)
+Every second: find agent panes in tmux and Herdr, their transcripts, statuses and groups. A Herdr tab's own label (its number, "Shell", "New thread") is not a name; a label you gave the tab is.
+- Code: `host/src/sessions.rs`, `host/src/tmux.rs`, `host/src/herdr.rs`, `host/src/screen.rs`, `host/src/transcript/discovery.rs`
+- Flag: `MAU_NO_HERDR`, `MAU_TMUX_SOCKET`
+- Tests: sessions.rs `agent_names`, `titles`, `herdr_labels`, `headless_helpers_by_their_arguments_not_the_prompt`, `hook_session_ids`; screen.rs (all); e2e.rs `e2e_tmux_fake_agent`
+
+### Agent hooks (Claude, Codex)
+Status from the agents' own hooks; `mau install` adds them without touching others'. In Herdr, which reads Claude's state itself, the hooks still say when Claude only compacts its context while it waits for you (`PreCompact` after its turn ended or after you stopped it): not working, though Herdr sees the spinner. Starting over after a compaction (`SessionStart` from `compact`) changes no state. A host update brings the new hook once `mau install` runs again.
+- Code: `host/src/hooks.rs` (`herdr_status`), `host/src/sessions.rs` (`add_transcripts`), `host/src/main.rs` (`hook` subcommand)
+- Flag: `MAU_CLAUDE_HOOKS`
+- Tests: hooks.rs `events_become_states`, `compacting_while_waiting_is_not_working`, `codex_reports_its_state_and_its_prompts_stay_keys`, `install_keeps_other_hooks_and_replaces_ours`
+
+### Per-agent behaviour
+One place for how Claude, Codex and Oh My Pi differ (answers, resume, turn end, "/" commands); a new agent is a new `Kind`.
+- Code: `host/src/agent.rs`, `host/src/transcript/{claude,codex,omp}.rs`
+- Tests: agent.rs `only_a_session_id_resumes`; codex.rs `a_turn_that_ends_says_when`
+
+### Model, context & limits
+Read from transcripts and Claude's status-line capture.
+- Code: `host/src/meta.rs`
+- Flag: `MAU_CLAUDE_STATUS`
+- Tests: meta.rs `model_names`, `task_output_only_claudes_own`; codex.rs `codex_meta`
+
+### mau CLI
+`mau claude|codex` starts the agent in tmux (or in place); `pair`, `phones`, `forget`, `relay` (see Relays), `install`/`uninstall` (launchd on the Mac, a systemd user unit on Linux).
+- Code: `host/src/main.rs`, `host/src/launch.rs`, `host/src/pairing.rs`, `host/src/service.rs`
+- Tests: launch.rs `names`; service.rs `unit_runs_the_binary_with_the_agents_path`
+
+### Linux host
+mau-host on a Linux server (agents that keep running while the Mac sleeps): systemd user unit, models under the XDG data folder, open files from /proc, nobody "in front" of a session, alerts' language from `MAU_LANG`, which `install` sets from the locale it runs in, no Full Disk Access or Wi-Fi binding. Cross-built on the Mac with cargo-zigbuild (glibc 2.31+); `scripts/release-host` packs x86_64 and arm64 next to the Mac's, and `scripts/install.sh` installs the right one (signature-checked, lingering on).
+- Code: `scripts/install.sh`, `scripts/release-host`, `host/src/service.rs`, `host/src/sessions.rs` (`user_active`, `open_files`), `host/src/paths.rs` (`models_dir`), `host/src/push.rs` (`prefers_russian`), `host/src/meta.rs` (`claude_tmp`), `host/src/launch.rs` (`login_shell`), `host/src/files.rs` (`full_disk_access`), `host/src/main.rs` (`physical_ipv4`)
+- Flag: `MAU_LANG`
+- Tests: service.rs `unit_runs_the_binary_with_the_agents_path`, `unit_paths_stay_one_value`; sessions.rs `codex_thread_is_its_oldest_open_rollout`; the host's unit tests pass on Linux too (`cargo test -p mau-host -- --skip e2e::` there)
+
+### Config folder & privacy
+Everything under ~/.config/mau, 0700/0600, cross-process lock on phones.json.
+- Code: `host/src/paths.rs`, `host/src/pairing.rs`
+- Flag: `MAU_CONFIG_DIR`
+- Tests: paths.rs `private_files_and_folders`; pairing.rs `another_process_waits_for_the_lock`; server.rs `the_first_frame_is_small`
+
+## Infra
+
+### Relay license: 14 free days, then lifetime
+Our relay is free for 14 days from a device's first connection (`trialLength`; the app, the listing and the privacy policy must say the same), then takes a one-time in-app purchase; your own relay is always free. The relay asks mau-push about each device (iroh-relay `access.http`); the phone sends its App Store transaction (verified up to Apple's root) and names its hosts, which join its license (at most 20 devices; one unseen for a month makes way, a year drops off). A key the phone throws away (Forget, another Mac, a host forgotten) asks to leave its license, signed by that key (`"release": true`), so the next key has its place. Sandbox purchases (TestFlight, App Review) last 30 days; a refunded transaction ends its license for good (the purchase is kept as refunded, so its earlier transaction cannot bring it back); a transaction signed after the refund without a revocation (Apple took it back) licenses again; refunds are learnt only from a phone that sends the revoked transaction. New devices are noted at most `newEndpointsMinute` (20) a minute at the relay and one that cannot be noted is refused (when enforced), so fresh keys never ride free; a phone's license request notes it and the hosts it names on a budget per address (`notedPerAddressHour`), so a flood at the relay does not keep them out; a full store forgets unlicensed devices past their trial, seen least lately first (20 a minute for 14 days stays under `maxEndpoints`, `TestEndpointLimitsFit`). Not enforced yet (`MAU_RELAY_ENFORCE=0`), and the relay does not ask yet: both flip once the app with the purchase is out, the relay's question first and enforcement after the active devices are noted (at 20 a minute, plus the license requests), or they are refused until then.
+In the app: Relays has a "Mau relay" part (where the phone stands, buy, restore, and "Use your own relay for free"); the trial's last day puts one closable line above the list; once the trial is over and enforced, a sheet offers the three ways on, the free one first, once a launch. Nothing shows for a phone whose hosts are all on relays of their own. The pairing screen says it before the first connection (see Pairing by QR). A purchase or restore the App Store verified shows "Bought" at once, with no error, even when the server can't be asked (the demo, App Review, no host on our relay yet, no answer): its signed transaction is kept (`unsent`) and goes with the next ask that has a key. At launch the App Store's entitlement shows as bought until the server answers. This is display only: the relay lets a phone through on the server's word. The demo's relay screen says the trial has not started ("Free for 14 days").
+- Code: `push/license.go`, `push/state.go` (`admit`, `note`, `roomLocked`, `bind`, `release`, `standing`), `push/apple-root-ca-g3.pem`, `push/mau-push.service`; `ios/App/RelayLicense.swift` (StoreKit 2, signed requests, `Phase`, `take`, `unsent`, `bought`), `ios/App/RelayLicenseViews.swift`, `ios/App/Relays.swift`, `ios/App/SessionsView.swift` (line, sheet), `ios/App/AppModel.swift` (`usesOurRelay`, `licenseIdentity`)
+- Protocol: `POST /mau-push/v1/license`, signed by the phone's key like a host's sends; product `com.relsett.mau.relay` (non-consumable)
+- Flag: `MAU_DEMO_LICENSE=trial|lastday|over|licensed`, `MAU_DEMO_FRESH=1` (debug)
+- Tests: `push/license_test.go` (`TestVerifyTransaction`, `TestRelayTrialThenLicense`, `TestLicenseRefusesWrongPurchases`, `TestLicenseCoversALimitedNumberOfDevices`, `TestARefundEndsTheLicense`, `TestNewRelayDevicesAreNotedSlowly`, `TestAFullStoreForgetsDevicesPastTheirTrial`, `TestALicenseRequestNotesThePhoneAndItsHosts`, `TestAReleasedKeyFreesItsPlace`, `TestEndpointLimitsFit`, …); `RelayLicenseTests` (signing matches the server, phases, `testAReleaseIsSignedWithTheKeyThatGoes`); `RelayPurchaseTests` (bought with no one to ask, kept across launches, a purchase in the demo through StoreKit's test session `ios/Tests/Relay.storekit`, the demo's standing); UI `MauRelayLicenseTests` (offer, last-day line, licensed, `testDemoRelayScreen`), `MauDemoTests.testTryTheDemoFromPairing` (the price line, the demo's relay screen), `MauPhoneTour.testR3_storeNotes`
+
+### Push server (mau-push)
+Go server turning signed per-Mac requests into APNs alerts and Live Activity broadcasts; per-Mac/per-address limits (IPv6 by /64 and /48), counted before a request's nonce is kept; a full nonce store drops the oldest; requests dated before the process started are refused; a Live Activity's aps passes an allowlist (a row id of another shape goes out as a digest); only channels it made or found at Apple can be broadcast on; channels kept bounded. state.json is written from a snapshot, outside the lock. The units run with systemd's sandboxing (`push/mau-push.service`, `relay/mau-relay.service`).
+- Code: `push/main.go`, `push/state.go`, `push/deploy`, `push/mau-push.service`, `push/go.mod` (toolchain)
+- Tests: `push/main_test.go` (`TestSignature`, `TestRateLimit*`, `TestNonceFlood`, `TestReplaysDoNotUseTheBudget`, `TestRequestsFromBeforeStart`, `TestIPv6Slash48`, `TestLiveActivity`, `TestLiveAPSAllowlist`, `TestChannel*`, `TestBroadcast`, `TestRefusedBroadcastNotesNothing`, `TestGarbageCollection`, `TestSaveWritesASnapshot`, …)
+
+### iroh relay
+Our relay behind Caddy with an access token, per-client rate caps, at most 4096 clients, and at most 64 connections to 443 per IPv4 address or IPv6 /64 (nftables, `relay/mau-relay.nft`; Caddy refuses CONNECT tunnels to the relay). People can use their own instead (see Relays). A build without the token builds and runs, only not on our relay (the host says so at start). Relay, push and Caddy logs live in the journal namespace `mau`, kept 14 days (the privacy policy's promise).
+- Code: `relay/config.toml`, `relay/deploy`, `relay/mau-relay.*` (`.nft`, `.caddy`), `relay/journald-mau.conf`, `relay/caddy-logs.conf`, `vendor/iroh`, `core/build.rs`, `core/src/lib.rs` (`our_token`)
+- Tests: lib.rs `a_build_without_a_token_has_none_for_ours`; push.rs `requests_are_signed` (no bearer without a token); otherwise exercised by `host/src/e2e.rs`
+
+### Host release & install
+Signed, notarized `mau-host` for the Mac and Linux archives (x86_64, aarch64) with a detached `ssh-keygen -Y sign` signature each (`.tar.gz.sig`, namespace `mau-host`; the private key stays outside the repo, `~/.config/mau/host-signing-key`), published with install.sh as the GitHub release `host-v<version>` (`version` in `host/Cargo.toml`; a tag that exists stops it), marked latest: the install line takes `releases/latest/download/install.sh`, and the copy published names its own release (`TAG`), so it fetches that release's archives. The old address (`/mau/…` on our relay's domain) redirects to the latest release's files (`relay/mau-relay.caddy`). One-line installer (its body is a function called on the last line, so a download cut short runs nothing; HTTPS only, TLS 1.2+, redirects too). On Linux it refuses an archive whose signature is missing or does not check out against the public key written in it (`SIGNER`); on the Mac it checks the Developer ID. The host does not update itself: running the install line again updates it.
+- Code: `scripts/release-host` (`tag_taken`), `scripts/install.sh` (`fetch`, `verify`, `SIGNER`, `REPO`, `TAG`), `relay/mau-relay.caddy` (`@dl`), `relay/caddy-site` (fills in the repository; a deploy stops while it has no release)
+- Flag: `MAU_SIGN_IDENTITY`, `MAU_HOST_SIGNING_KEY`, `UPLOAD=1` (release-host); `MAU_RELEASES` (install.sh: another place laid out like GitHub's releases, for tests)
+- Tests: `scripts/test-install-linux` (install.sh in a Debian container against a GitHub-like layout: the install line through `latest/download`, a copy pinned to an older release, a changed archive, another key, no signature, no ssh-keygen, an old ssh-keygen)
+
+### Test harnesses & CI
+Fake agent, simulator UI tests against a real host, UI tests on the real phone, screenshot sheets; CI runs Rust (minus e2e) and Go tests.
+- Code: `scripts/fake-agent/claude`, `scripts/test-ios`, `scripts/phone-test`, `scripts/shots-sheet`, `scripts/summarize-run`, `.github/workflows/ci.yml`, `.github/workflows/cla.yml`
+- Tests: `MauUITests`, `MauLiveTests`, `MauPhoneTests`, `MauPhoneTour`, `e2e_tmux_fake_agent`
+
+### iOS build, website & assets
+Rust core xcframework + Swift bindings, XcodeGen project; landing page and privacy policy (GitHub Pages); license, CLA, SECURITY.md, notices; icon candidates from OpenRouter.
+- Code: `scripts/build-ios-core`, `ios/project.yml`, `core/uniffi-bindgen.rs`, `docs/`, `ios/AppStore/listing.md` (store texts EN/RU, privacy answers, review notes), `ios/App/PrivacyInfo.xcprivacy`, `LICENSE`, `CLA.md`, `SECURITY.md`, `THIRD_PARTY_NOTICES`, `scripts/icon-gen`
+- Tests: none

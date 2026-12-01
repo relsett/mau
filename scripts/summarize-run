@@ -1,0 +1,25 @@
+#!/usr/bin/env python3
+"""Summarise a UI-test run log (lines 'MAU <t> [step] <rtt>ms <path>' / 'MAU <t> EVENT ...')."""
+import re, sys
+steps, order = {}, []
+for line in open(sys.argv[1], errors="replace"):
+    if not line.startswith("MAU "): continue
+    m = re.match(r"MAU\s+([\d.]+)\s+EVENT step (\S+)", line)
+    if m:
+        name = m.group(2); order.append(name)
+        steps[name] = {"start": float(m.group(1)), "pings": [], "events": []}
+        continue
+    m = re.match(r"MAU\s+([\d.]+)\s+EVENT (.*)", line)
+    if m and order: steps[order[-1]]["events"].append(m.group(2).strip()); continue
+    m = re.match(r"MAU\s+([\d.]+)\s+\[(\S+)\]\s+(.*)", line)
+    if m and m.group(2) in steps: steps[m.group(2)]["pings"].append((float(m.group(1)), m.group(3)))
+print(f"{'step':14} {'events':34} {'first direct':>12} {'direct':>7} {'relay':>6} {'err':>4} {'max gap':>8}")
+for name in order:
+    s = steps[name]; p = s["pings"]
+    direct = [t for t, x in p if x.endswith("direct")]
+    relay = sum(1 for _, x in p if x.endswith("relay"))
+    err = sum(1 for _, x in p if "ERR" in x or "error" in x)
+    times = [s["start"]] + [t for t, _ in p]
+    gap = max((b - a for a, b in zip(times, times[1:])), default=0)
+    first = f"{direct[0]-s['start']:.1f}s" if direct else "never"
+    print(f"{name:14} {'; '.join(s['events'])[:34]:34} {first:>12} {len(direct):>7} {relay:>6} {err:>4} {gap:>7.1f}s")

@@ -1,0 +1,497 @@
+#!/usr/bin/env python3
+"""Stand-in for Claude Code in tests: named `claude` so the host detects it as one.
+
+Screen and transcript behave like Claude Code's. With MAU_CLAUDE_PROJECTS and
+MAU_CLAUDE_AGENTS_DIR set it writes a Claude-format transcript and registers itself the way
+`claude agents --json` would, so the host shows a chat for it.
+
+  any line    → user message, "ECHO: <line>" on screen and as the reply (also the prompt given
+                on the command line, as `claude "<prompt>"` takes it)
+  ask         → numbered question with a pending Edit; one key answers → "ANSWER: <key>"
+  work [N]    → a turn of N s (default 3) with a running Bash step and a spinner line
+                ("✻ Working… (Ns · ↓ 1 tokens)"); lines typed meanwhile are queued and
+                absorbed mid-turn (queued_command); Ctrl+X Ctrl+S takes them at once
+                ("NOW: <line>"); Escape interrupts
+  lines N     → prints N numbered lines (terminal history)
+  chat N [T]  → writes N user/reply pairs to the transcript at once (a long chat)
+  replay PATH → appends a real Claude transcript's messages to this one (a chat as it really
+                looks: long answers, code, tool calls)
+  plan        → makes a three-step plan (TaskCreate) and starts the first step (TaskUpdate)
+  agent       → runs a subagent ("Agent: Look around") with its own transcript: a Read step and
+                the reply "SUB DONE" (a second apart); then replies "AGENT DONE"
+  picture     → draws a PNG next to the transcript and replies with its absolute path
+  quietform   → a question form in the transcript while the screen looks like work (a spinner,
+                no options), as with Claude's multi-question form under Herdr; any key closes it
+  bg / bgdone → starts a background command ("Run the slow suite") / Claude Code's notice that
+                it completed
+  drip N [T]  → N replies "news 1 T".."news N T", one a second (news while you read)
+  busy N [T]  → a working turn like a real one: N tool steps, two a second, a paragraph of text
+                after every fifth, then "BUSY DONE T" (scrolling while the agent works)
+  past        → leaves another, finished conversation next to this one ("An old conversation")
+  edit        → an Edit of ./notes.txt (written for real), then "EDITED"
+  recap       → writes Claude's recap for someone coming back ("RECAP: …")
+  form        → Claude's question form (AskUserQuestion): "Which color?" (one of Red, Blue, or
+                your own text) and "Which sizes?" (any of S, M, L), driven by the same keys
+                as Claude's; replies "FORM: <answers>"
+"""
+import datetime
+import json
+import os
+import select
+import sys
+import termios
+import time
+import tty
+import uuid
+
+SID = str(uuid.uuid4())
+OUT = sys.stdout
+# The title after the spinner: a second host in the tests runs one of its own.
+NAME = os.environ.get("FAKE_TITLE", "Fake session")
+projects = os.environ.get("MAU_CLAUDE_PROJECTS")
+agents = os.environ.get("MAU_CLAUDE_AGENTS_DIR")
+transcript = None
+if projects and agents:
+    cwd = os.getcwd()
+    slug = "".join(c if c.isascii() and c.isalnum() else "-" for c in cwd)
+    os.makedirs(os.path.join(projects, slug), exist_ok=True)
+    # Like Claude Code, the transcript file appears with its first entry.
+    transcript = os.path.join(projects, slug, SID + ".jsonl")
+    os.makedirs(agents, exist_ok=True)
+    with open(os.path.join(agents, f"{os.getpid()}.json"), "w") as f:
+        json.dump({"pid": os.getpid(), "sessionId": SID}, f)
+
+
+def now():
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+def log(entry):
+    if not transcript:
+        return
+    entry.setdefault("timestamp", now())
+    entry.setdefault("sessionId", SID)
+    with open(transcript, "a") as f:
+        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+
+def user(text):
+    log({"type": "user", "origin": {"kind": "human"}, "message": {"role": "user", "content": text}})
+
+
+USAGE = {"n": 0}
+MODES = ["? for shortcuts", "⏵⏵ accept edits on (shift+tab to cycle)", "⏸ plan mode on (shift+tab to cycle)"]
+MODE = {"i": 0}
+BG = {}
+
+
+def reply(text):
+    # Like Claude Code: the model and the token counts of the call come with every message.
+    USAGE["n"] += 1
+    usage = {"input_tokens": 10, "cache_read_input_tokens": 20000 * USAGE["n"], "cache_creation_input_tokens": 0, "output_tokens": 50}
+    log({"type": "assistant", "message": {"role": "assistant", "model": "claude-opus-5-5", "usage": usage,
+                                          "content": [{"type": "text", "text": text}]}})
+
+
+def tool(name, inp):
+    tid = "toolu_" + uuid.uuid4().hex[:20]
+    log({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": tid, "name": name, "input": inp}]}})
+    return tid
+
+
+def result(tid, text, error=False):
+    log({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tid, "content": text, "is_error": error}]}})
+
+
+def subagent(description, steps):
+    """A subagent's transcript, where Claude Code keeps it: <session>/subagents/agent-<id>.jsonl,
+    with a .meta.json naming the Agent call."""
+    tid = tool("Agent", {"description": description, "prompt": "Find the config", "subagent_type": "Explore"})
+    if not transcript:
+        return tid
+    aid = uuid.uuid4().hex[:17]
+    d = os.path.join(transcript[:-len(".jsonl")], "subagents")
+    os.makedirs(d, exist_ok=True)
+    path = os.path.join(d, f"agent-{aid}.jsonl")
+    meta = os.path.join(d, f"agent-{aid}.meta.json")
+
+    def put(entry):
+        entry.update({"timestamp": now(), "sessionId": SID, "isSidechain": True, "agentId": aid})
+        with open(path, "a") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+    def finished(done):
+        with open(meta, "w") as f:
+            json.dump({"agentType": "Explore", "description": description, "toolUseId": tid, "finished": done}, f)
+
+    finished(False)
+    put({"type": "user", "message": {"role": "user", "content": "Find the config"}})
+    for step in steps:
+        sid = "toolu_" + uuid.uuid4().hex[:20]
+        put({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": sid, "name": "Read", "input": {"file_path": step}}]}})
+        time.sleep(1)
+        put({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": sid, "content": "ok"}]}})
+    put({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "SUB DONE"}]}})
+    finished(True)
+    result(tid, "SUB DONE")
+    return tid
+
+
+def write(s):
+    OUT.write(s)
+    OUT.flush()
+
+
+def title(t):
+    write(f"\033]0;{t}\007")
+
+
+class Input:
+    """Keys from the terminal; lines are echoed like a TUI's input box."""
+
+    def __init__(self):
+        self.buf = ""
+        self.pending = ""
+
+    def _more(self, timeout):
+        if self.pending:
+            return True
+        r, _, _ = select.select([sys.stdin], [], [], timeout)
+        if not r:
+            return False
+        self.pending += os.read(sys.stdin.fileno(), 4096).decode("utf-8", "ignore")
+        return bool(self.pending)
+
+    def key(self):
+        while not self._more(None):
+            pass
+        ch, self.pending = self.pending[0], self.pending[1:]
+        return ch
+
+    def line(self, timeout=None, echo=True):
+        """A full line, "\x1b" for Escape, or None on timeout."""
+        deadline = None if timeout is None else time.time() + timeout
+        while True:
+            left = None if deadline is None else max(0.0, deadline - time.time())
+            if not self._more(left):
+                return None
+            ch, self.pending = self.pending[0], self.pending[1:]
+            if ch == "\x1b":
+                # Shift+Tab arrives as ESC [ Z.
+                if not self.pending:
+                    self._more(0.05)
+                if self.pending.startswith("[Z"):
+                    self.pending = self.pending[2:]
+                    return "\x1b[Z"
+                self.buf = ""
+                return "\x1b"
+            # Ctrl+X Ctrl+S: Claude Code's "send the queued messages now".
+            if ch == "\x18":
+                self.buf = ""
+                return "\x18"
+            if ch == "\x13":
+                continue
+            if ch in "\r\n":
+                line, self.buf = self.buf, ""
+                if echo:
+                    write("\r\n")
+                return line
+            if ch in "\x7f\b":
+                self.buf = self.buf[:-1]
+                continue
+            self.buf += ch
+            if echo:
+                write(ch)
+
+
+def ask(inp):
+    tid = tool("Edit", {"file_path": "/tmp/fake.txt", "old_string": "a = 1", "new_string": "a = 2"})
+    write("Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No\r\n")
+    key = inp.key()
+    # Like a real TUI: the dialog disappears once answered.
+    write("\033[3A\033[J")
+    write(f"ANSWER: {key}\r\n")
+    result(tid, "The file has been updated." if key == "1" else "User declined", error=key != "1")
+    reply(f"Answered {key}.")
+
+
+FORM = [
+    {"question": "Which color?", "header": "Color", "multiSelect": False,
+     "options": [{"label": "Red", "description": "Warm"}, {"label": "Blue", "description": "Cool"}]},
+    {"question": "Which sizes?", "header": "Sizes", "multiSelect": True,
+     "options": [{"label": "S", "description": "Small"}, {"label": "M", "description": "Medium"}, {"label": "L", "description": "Large"}]},
+]
+
+
+def form(inp):
+    tid = tool("AskUserQuestion", {"questions": FORM})
+    shown = 0
+
+    def draw(text):
+        nonlocal shown
+        if shown:
+            write(f"\033[{shown}A\033[J")
+        write(text)
+        shown = text.count("\n")
+
+    answers = []
+    for q in FORM:
+        opts = q["options"]
+        picks = set()
+        while True:
+            lines = [q["question"]]
+            for i, o in enumerate(opts, 1):
+                box = ("[✔] " if i in picks else "[ ] ") if q["multiSelect"] else ""
+                lines.append(f"{'❯' if i == 1 else ' '} {i}. {box}{o['label']}")
+            lines.append(f"  {len(opts) + 1}. Type something.")
+            draw("\r\n".join(lines) + "\r\n")
+            k = inp.key()
+            if k == "\x1b":
+                seq = inp.key() + inp.key()
+                if seq in ("[C", "OC") and q["multiSelect"]:
+                    answers.append(", ".join(opts[i - 1]["label"] for i in sorted(picks)))
+                    break
+                continue
+            if not k.isdigit():
+                continue
+            n = int(k)
+            if n == len(opts) + 1 and not q["multiSelect"]:
+                answers.append(inp.line(echo=False))
+                break
+            if 1 <= n <= len(opts):
+                if q["multiSelect"]:
+                    picks ^= {n}
+                else:
+                    answers.append(opts[n - 1]["label"])
+                    break
+    draw("Ready to submit your answers?\r\n❯ 1. Submit answers\r\n  2. Cancel\r\n")
+    while inp.key() != "1":
+        pass
+    draw("")
+    said = ", ".join(f'"{q["question"]}"="{a}"' for q, a in zip(FORM, answers))
+    result(tid, f"Your questions have been answered: {said}.")
+    text = "FORM: " + "; ".join(f"{q['header']}={a}" for q, a in zip(FORM, answers))
+    reply(text)
+    write(text + "\r\n")
+
+
+def work(inp, seconds):
+    title("⠂ " + NAME)
+    reply("Working on it.")
+    tid = tool("Bash", {"command": f"sleep {seconds}", "description": "Fake work"})
+    started = time.time()
+    interrupted = False
+    waiting = []
+    while True:
+        spent = int(time.time() - started)
+        if spent >= seconds:
+            break
+        write(f"\r\033[2K✻ Working… ({spent}s · ↓ 1 tokens)")
+        line = inp.line(timeout=0.25, echo=False)
+        if line == "\x1b":
+            interrupted = True
+            break
+        if line == "\x18":
+            # Like Claude Code: the queued messages go now, the command keeps running behind.
+            for q in waiting:
+                log({"type": "attachment", "attachment": {"type": "queued_command", "prompt": q, "origin": {"kind": "human"}, "commandMode": "prompt"}})
+                reply(f"NOW: {q}")
+            waiting = []
+            write("\r\033[2KSENT NOW\r\n")
+            continue
+        if line:
+            # Claude Code queues a message typed mid-turn and hands it to the turn at a
+            # step boundary; here, when the turn ends.
+            write(f"\r\033[2KQUEUED: {line}\r\n")
+            log({"type": "queue-operation", "operation": "enqueue", "content": line})
+            waiting.append(line)
+    write("\r\033[2K")
+    title("✳ " + NAME)
+    for line in waiting:
+        log({"type": "attachment", "attachment": {"type": "queued_command", "prompt": line, "origin": {"kind": "human"}, "commandMode": "prompt"}})
+    if interrupted:
+        result(tid, "Interrupted by user", error=True)
+        log({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "[Request interrupted by user]"}]}})
+        write("INTERRUPTED\r\n")
+    else:
+        result(tid, "ok")
+        reply("DONE")
+        write("DONE\r\n")
+
+
+def main():
+    fd = sys.stdin.fileno()
+    saved = termios.tcgetattr(fd)
+    tty.setcbreak(fd)
+    try:
+        title("✳ " + NAME)
+        write("FAKE READY\r\n> ")
+        inp = Input()
+        # `claude "<prompt>"`: the first message comes on the command line.
+        args = sys.argv[1:]
+        # Like Claude, take "--model NAME" as a flag, not as part of the first message.
+        while "--model" in args:
+            i = args.index("--model")
+            del args[i:i + 2]
+        # Like Claude, "--" ends the options: what follows is the prompt.
+        if "--" in args:
+            args.remove("--")
+        first = " ".join(args).strip()
+        if first:
+            write(f"ECHO: {first}\r\n")
+            time.sleep(float(os.environ.get("FAKE_WRITE_DELAY", "1.5")))
+            user(first)
+            reply(f"ECHO: {first}")
+            write("> ")
+        while True:
+            line = inp.line()
+            if line is None or line == "\x1b" or not line.strip():
+                if line == "":
+                    write("> ")
+                continue
+            if line == "\x1b[Z":
+                # Like Claude Code: Shift+Tab cycles the permission mode, shown in the footer.
+                MODE["i"] = (MODE["i"] + 1) % len(MODES)
+                write(f"{MODES[MODE['i']]}\r\n> ")
+                continue
+            words = line.split()
+            if line == "ask":
+                user(line)
+                ask(inp)
+            elif words[0] == "work":
+                user(line)
+                work(inp, int(words[1]) if len(words) > 1 else 3)
+            elif line == "form":
+                user(line)
+                form(inp)
+            elif line == "picture":
+                user(line)
+                import struct, zlib
+                w, h = 64, 48
+                raw = b"".join(b"\x00" + b"".join(bytes([(x * 4) % 256, (y * 5) % 256, 200]) for x in range(w)) for y in range(h))
+                def chunk(t, d):
+                    return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+                png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+                path = os.path.join(os.path.dirname(transcript) if transcript else os.getcwd(), "picture.png")
+                with open(path, "wb") as f:
+                    f.write(png)
+                reply(f"Here it is: {path}")
+                write("PICTURE\r\n")
+            elif line == "quietform":
+                user(line)
+                tid = tool("AskUserQuestion", {"questions": [
+                    {"question": "Which name?", "header": "Name", "multiSelect": False,
+                     "options": [{"label": "Mau", "description": ""}, {"label": "Hai", "description": ""}]}]})
+                write("✻ Pondering… (esc to interrupt)\r\n")
+                inp.key()
+                write("\033[1A\r\033[2K")  # the spinner goes, as Claude's does
+                result(tid, "User cancelled")
+                reply("QUIET DONE")
+                write("QUIET DONE\r\n")
+            elif line == "bg":
+                user(line)
+                BG["tid"] = tool("Bash", {"command": "sleep 600", "description": "Run the slow suite", "run_in_background": True})
+                out_dir = f"/private/tmp/claude-fake/{SID}/tasks"
+                os.makedirs(out_dir, exist_ok=True)
+                with open(f"{out_dir}/bfake1.output", "w") as f:
+                    f.write("".join(f"suite line {i}\n" for i in range(1, 51)))
+                result(BG["tid"], f"Command running in background with ID: bfake1. Output is being written to: {out_dir}/bfake1.output. You will be notified when it completes.")
+                reply("STARTED")
+                write("STARTED\r\n")
+            elif line == "bgdone":
+                log({"type": "queue-operation", "operation": "enqueue",
+                     "content": f"<task-notification>\n<task-id>bfake1</task-id>\n<tool-use-id>{BG.get('tid', '')}</tool-use-id>\n<status>completed</status>\n</task-notification>"})
+                write("BGDONE\r\n")
+            elif words[0] == "drip" and len(words) in (2, 3):
+                user(line)
+                tag = f" {words[2]}" if len(words) == 3 else ""
+                for i in range(1, int(words[1]) + 1):
+                    time.sleep(1)
+                    reply(f"news {i}{tag}")
+                write("DRIPPED\r\n")
+            elif words[0] == "busy" and len(words) in (2, 3):
+                user(line)
+                tag = f" {words[2]}" if len(words) == 3 else ""
+                title("⠂ " + NAME)
+                for i in range(1, int(words[1]) + 1):
+                    write(f"\r\033[2K✻ Working… ({i}s · ↓ 1 tokens)")
+                    tid = tool("Bash", {"command": f"step {i}{tag}", "description": f"Step {i}"})
+                    time.sleep(0.25)
+                    result(tid, "\n".join(f"output {i}.{k}" for k in range(1, 4)))
+                    time.sleep(0.25)
+                    if i % 5 == 0:
+                        reply(f"Progress {i}{tag}. " + "This paragraph stands for an answer in the middle of a turn, long enough to wrap onto a few lines on a phone. " * 2)
+                write("\r\033[2K")
+                title("✳ " + NAME)
+                reply(f"BUSY DONE{tag}")
+                write("BUSY DONE\r\n")
+            elif line == "past":
+                if transcript:
+                    old = os.path.join(os.path.dirname(transcript), str(uuid.uuid4()) + ".jsonl")
+                    with open(old, "w") as f:
+                        f.write(json.dumps({"type": "user", "cwd": os.getcwd(), "sessionId": "x", "timestamp": now(),
+                                            "origin": {"kind": "human"}, "message": {"role": "user", "content": "An old conversation"}}) + "\n")
+                write("PAST\r\n")
+            elif line == "edit":
+                user(line)
+                path = os.path.join(os.getcwd(), "notes.txt")
+                tid = tool("Edit", {"file_path": path, "old_string": "a = 1", "new_string": "a = 2"})
+                with open(path, "w") as f:
+                    f.write("a = 2\n")
+                result(tid, "The file has been updated.")
+                reply("EDITED")
+                write("EDITED\r\n")
+            elif line == "recap":
+                log({"type": "system", "subtype": "away_summary",
+                     "content": "RECAP: the login test is fixed; waiting for your review."})
+                write("RECAPPED\r\n")
+            elif line == "agent":
+                user(line)
+                subagent("Look around", ["/tmp/config.toml"])
+                reply("AGENT DONE")
+                write("AGENT DONE\r\n")
+            elif line == "plan":
+                user(line)
+                for i, step in enumerate(["Read the code", "Write the fix", "Run the tests"], 1):
+                    tid = tool("TaskCreate", {"subject": step, "description": step, "activeForm": step + "ing"})
+                    result(tid, f"Task #{i} created successfully: {step}")
+                tid = tool("TaskUpdate", {"taskId": "1", "status": "in_progress"})
+                result(tid, "Updated task #1 status")
+                reply("PLANNED")
+                write("PLANNED\r\n")
+            elif words[0] == "lines" and len(words) == 2:
+                for i in range(1, int(words[1]) + 1):
+                    write(f"line {i}\r\n")
+            elif words[0] == "replay" and len(words) == 2:
+                # A real transcript's entries as this session's (a chat as it really looks).
+                user(line)
+                with open(os.path.expanduser(words[1])) as f:
+                    for raw in f:
+                        try:
+                            entry = json.loads(raw)
+                        except ValueError:
+                            continue
+                        if entry.get("type") in ("user", "assistant", "system"):
+                            entry["sessionId"] = SID
+                            log(entry)
+                write("REPLAYED\r\n")
+            elif words[0] == "chat" and len(words) in (2, 3):
+                user(line)
+                tag = f" {words[2]}" if len(words) == 3 else ""
+                for i in range(1, int(words[1]) + 1):
+                    user(f"question {i}{tag}")
+                    reply(f"reply {i}{tag}")
+                write(f"CHAT {words[1]}\r\n")
+            else:
+                write(f"ECHO: {line}\r\n")
+                # Claude Code writes the message to its transcript a moment after submission.
+                time.sleep(float(os.environ.get("FAKE_WRITE_DELAY", "1.5")))
+                user(line)
+                reply(f"ECHO: {line}")
+            write("> ")
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, saved)
+
+
+if __name__ == "__main__":
+    main()
