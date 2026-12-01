@@ -106,7 +106,8 @@ fun ChatView(
     val runs = sessions.firstOrNull { it.id == store.id }?.agent == "claude"
     // Spinners only for work the computer reports now, not for its last word before the link dropped.
     val live = working && !lost
-    val empty = blocks.isEmpty() && !working
+    val empty = blocks.isEmpty() && !working && store.outbox.isEmpty()
+    val agent = sessions.firstOrNull { it.id == store.id }?.agent ?: ""
     val state = rememberLazyListState()
     val follow = remember(store) { ChatFollow() }
     val scope = rememberCoroutineScope()
@@ -129,14 +130,18 @@ fun ChatView(
     }
     // News: followed while the chat holds its end (put in place before it is drawn), else counted.
     val last = store.items.lastOrNull()?.idx
-    val news = Triple(blocks.lastOrNull()?.id, last, working)
-    val seen = remember(store) { arrayOf<Any?>(news, last) }
+    val news = listOf(blocks.lastOrNull()?.id, last, working, store.outbox.size)
+    val seen = remember(store) { arrayOf<Any?>(news, last, store.outbox.size) }
     SideEffect {
         if (seen[0] == news) return@SideEffect
         val before = seen[1] as ULong?
+        // You sent something: that is where you want to be.
+        val sent = store.outbox.size > seen[2] as Int
         seen[0] = news
         seen[1] = last
-        if (follow.pinned && !byFinger) state.requestScrollToItem(0) else follow.news(store.items, before)
+        seen[2] = store.outbox.size
+        if (sent) follow.jump()
+        if (sent || (follow.pinned && !byFinger)) state.requestScrollToItem(0) else follow.news(store.items, before)
     }
 
     var asked by remember { mutableStateOf<String?>(null) }
@@ -156,7 +161,9 @@ fun ChatView(
                 // The end, margin included.
                 item(key = "bottom") { Spacer(Modifier.height(3.dp)) }
                 if (working && showsWorking) item(key = "working") { WorkingRow(store.stopping, lost) }
-                // TODO(android-composer): your messages on their way (the outbox) go here, under the chat.
+                // Your messages on their way, under the chat; a copy from the transcript takes each one's place.
+                val box = store.outbox.asReversed()
+                items(box.size, key = { "out:" + box[it].id }) { i -> OutgoingBubble(model, box[i], store, agent) }
                 val reversed = blocks.asReversed()
                 items(reversed.size, key = { reversed[it].id.toString() }) { i ->
                     val block = reversed[i]
@@ -218,8 +225,9 @@ private fun BlockRow(
                 val run = if (runs) RunCommands(
                     done = { "${k.item.idx} $it" in store.ran },
                     send = {
-                        val ran = "${k.item.idx} $it"
-                        model.send(it, store) { store.ran = store.ran + ran }
+                        // Sent through the outbox: one that does not go stays there with a Retry.
+                        store.ran = store.ran + "${k.item.idx} $it"
+                        model.send(it, store)
                     },
                 ) else null
                 MessageMenu(remember(k.item.text) { Markdown.plain(k.item.text) }) {
