@@ -18,6 +18,7 @@ import com.relsett.mau.core.Status
 import com.relsett.mau.core.debugLog
 import com.relsett.mau.core.setDebugLogging
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -468,6 +469,8 @@ class AppModel(
         scope.launch { links.map { async { leave(it) } }.awaitAll() }
         connection.forgetIdentity()
         list.storage?.wipe()
+        // Photos and files sent: with no other computer, nothing is left to show them in.
+        if (!testMode && _extras.value.isEmpty()) Uploads.removeAll()
         list.use(null)
         primaryList = null
         publish()
@@ -595,6 +598,11 @@ class AppModel(
      */
     suspend fun newSession(agent: String, cwd: String, prompt: String?, resume: String? = null, space: String? = null, model: String? = null, host: String? = null): String {
         val id = offMain { backend.newSession(agent, cwd, prompt, resume, space, model, host) }
+        // A new session: what is kept under its id belongs to an earlier one (Herdr gives pane ids out again).
+        val store = store(id)
+        store.startedAnew()
+        // The first message shows at once, as one already on the computer; the transcript's copy takes its place.
+        if (!prompt.isNullOrEmpty() && resume == null) store.updateOutbox(store.outbox + Outgoing.new(prompt, deliveredAt = System.currentTimeMillis()))
         if (list.info(id) == null) {
             val now = System.currentTimeMillis()
             val onHost = host(id)
@@ -752,10 +760,136 @@ class AppModel(
         for (id in open.intersect(watched)) store(id).fresh = true
     }
 
-    // TODO(android-composer): the outbox (messages never lost) replaces this plain send.
-    /** Sends `text` to the session as if typed (a command to run, a setting's slash command); `sent` once the computer has it. */
-    fun send(text: String, s: SessionStore, sent: () -> Unit = {}) {
-        scope.launch { runCatching { offMain { backend.send(text, s.id, System.currentTimeMillis()) } }.onSuccess { sent() } }
+    /** How a message's delivery ended. */
+    sealed interface Delivery {
+        data object Delivered : Delivery
+        /** It stays in the outbox with a Retry; why it did not go. */
+        data class Failed(val why: String) : Delivery
+    }
+
+    /** MAU_TEST_PHOTO: the composer starts with a picture attached (UI tests). */
+    var testPhoto = false
+
+    /** Words for what went wrong (set at launch: they come from the app's resources). */
+    var describe: (Throwable) -> String = { it.message ?: it.javaClass.simpleName }
+
+    /**
+     * Puts a message (and its attachments, names in `Uploads`) at the end of the session's
+     * outbox and delivers it. A command the agent asked you to run, a setting's slash command and
+     * what you type all go this way: nothing is lost.
+     */
+    fun send(text: String, s: SessionStore, images: List<String> = emptyList()): Deferred<Delivery>? {
+        val o = Outgoing.new(text, images.ifEmpty { null }, s.instance)
+        s.updateOutbox(s.outbox + o)
+        return deliver(o.id, s)
+    }
+
+    /**
+     * A dictation finished after its session's screen closed (`Dictation.elsewhere`): sent there
+     * with the draft before it, as Send would have, or left in the draft when dictations wait for edits.
+     */
+    fun dictated(spoken: String, id: String, sendAtOnce: Boolean) {
+        val s = store(id)
+        val text = Dictation.append(spoken, s.draft)
+        if (!sendAtOnce) {
+            s.draft = text
+            return
+        }
+        s.draft = ""
+        send(text.trimEnd('\n'), s)
+    }
+
+    /** Sends a failed message again, as of now. */
+    fun retry(id: java.util.UUID, s: SessionStore): Deferred<Delivery>? {
+        if (!s.retrying(id)) return null
+        return deliver(id, s)
+    }
+
+    /**
+     * The outcome goes to the session's store as it is when the delivery ends (`stores.current`):
+     * the one it started from may have been let go and made again from disk meanwhile.
+     */
+    private fun deliver(id: java.util.UUID, s: SessionStore): Deferred<Delivery>? {
+        val o = s.outbox.firstOrNull { it.id == id } ?: return null
+        SessionStore.inFlight += id
+        return scope.async {
+            try {
+                val remote = (o.remote ?: emptyList()).toMutableList()
+                val images = o.images ?: emptyList()
+                // Each one kept as it goes up: a retry uploads only the ones still missing.
+                for (name in images.drop(remote.size)) {
+                    val path = offMain { backend.upload(name, Uploads.file(name)?.path ?: name, s.id) }
+                    if (path.isNotEmpty()) s.storage?.let { st -> st.uploads = st.uploads + (path.substringAfterLast('/') to name) }
+                    remote += path
+                    val box = list.stores.current(s)
+                    box.updateOutbox(box.outbox.map { if (it.id == id) it.copy(remote = remote.toList()) else it })
+                }
+                val text = (listOf(o.text) + remote).filter { it.isNotEmpty() }.joinToString("\n\n")
+                offMain { backend.send(text, s.id, o.sentMs ?: System.currentTimeMillis()) }
+                // Claude and Codex write a chat, even if it is not there yet (a new session is listed as theirs from the start).
+                val known = info(s.id)
+                list.stores.current(s).delivered(id, chatless = known?.let { !it.hasChat && it.agent !in setOf("claude", "codex") } ?: true)
+                Uploads.delivered(images)
+                Delivery.Delivered
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                val why = describe(e)
+                list.stores.current(s).failed(id, why)
+                Delivery.Failed(why)
+            } finally {
+                SessionStore.inFlight -= id
+            }
+        }
+    }
+
+    /** Picks a choice of the question the session asks. */
+    fun answer(choice: com.relsett.mau.core.Choice, s: SessionStore) {
+        val question = s.question
+        scope.launch { runCatching { answer(choice.key, question, s) } }
+    }
+
+    /**
+     * Picks choice `key` of the question the session asks (`question`: its text, which the
+     * computer checks it still asks). Throws when that did not reach the computer.
+     */
+    suspend fun answer(key: String, question: String?, s: SessionStore) {
+        s.pendingChoice = key
+        try {
+            // As an answer, not a key: the computer walks the cursor to an option of a list
+            // without numbers (Claude's folder-trust question).
+            offMain { backend.answer(key, question, s.id) }
+        } catch (e: Exception) {
+            if (s.pendingChoice == key) s.pendingChoice = null
+            throw e
+        }
+    }
+
+    /** Fills in the agent's question form on the computer. Throws what went wrong, for the form to say. */
+    suspend fun answerForm(answers: List<com.relsett.mau.core.FormAnswer>, s: SessionStore) {
+        s.formSending = true
+        try {
+            offMain { backend.answerForm(answers, s.id) }
+        } catch (e: Exception) {
+            s.formSending = false
+            throw e
+        }
+    }
+
+    /** Claude takes your queued messages now instead of when its turn ends: what it runs moves to the background. */
+    fun sendNow(s: SessionStore) {
+        scope.launch { runCatching { offMain { backend.key("SendNow", s.id) } } }
+    }
+
+    /** Suggestions for the word being typed: the computer's list, or (offline, in the demo) the agent's usual commands. */
+    suspend fun complete(word: String, s: SessionStore, agent: String): List<com.relsett.mau.core.Completion> {
+        try {
+            return offMain { backend.complete(word, s.id) }
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+        }
+        if (!word.startsWith("/")) return emptyList()
+        return Composing.slashCommands(agent).filter { it.startsWith(word.lowercase()) && it != word }
+            .map { com.relsett.mau.core.Completion(it, it, "") }
     }
 
     /** Interrupts the agent's turn (Escape in its terminal). */
@@ -903,9 +1037,12 @@ class AppModel(
             val prefs = if (launch.isTest) Prefs(null) else kept
             Trace.start(context, launch.trace)
             RemoteImages.dir = java.io.File(context.cacheDir, "remote-images")
+            Uploads.root = java.io.File(context.noBackupFilesDir, "uploads")
             if (launch.demo) {
                 return demoModel(ru, launch.demoEmpty, launch.demoLost, launch.demoHosts, prefs, launch.demoSlowRecent, launch.demoFlags).also { m ->
                     m.openAtLaunch = launch.openRoute
+                    m.describe = { it.sayFor(context) }
+                    m.testPhoto = launch.testPhoto
                     if (launch.open.isNotEmpty()) m.toOpen.value = launch.open
                 }
             }
@@ -928,6 +1065,11 @@ class AppModel(
                 connection, SessionList(), LiveBackend(connection), platform, scope, launch.testMode, launch.admissionMs ?: ADMISSION_MS,
                 relays, prefs, ip::behindVPN,
             )
+            m.describe = { it.sayFor(context) }
+            m.testPhoto = launch.testPhoto
+            // Attachments of messages that never went and are gone from every outbox.
+            val unsent = listOf(MacStorage.root(noBackup), java.io.File(noBackup, "test-macs")).map(MacStorage::unsentUploads)
+            if (unsent.none { it == null }) Uploads.prune(unsent.flatMap { it!! }.toSet())
             m.ru = ru
             if (launch.testMode) {
                 launch.ticket?.let { t ->

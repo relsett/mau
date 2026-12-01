@@ -673,6 +673,8 @@ class Voice private constructor(context: Context, launch: Launch) {
         )
         kept = KeptDictations(File(base, "kept"), settings, scope)
         this.dictation = Dictation(scope, File(base, "takes"), settings, whisper, kept, fake = fake)
+        // A session whose composer is closed: its draft, or sent with it through the outbox.
+        this.dictation.elsewhere = { app, session, spoken -> app.dictated(spoken, session, settings.sendAtOnce.value) }
         dictation = this.dictation
         if (BuildConfig.DEBUG) launch.transcribeFile?.let { whisper.debugTranscribe(File(it), File(context.getExternalFilesDir(null), "transcribe.txt")) }
     }
