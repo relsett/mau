@@ -445,8 +445,10 @@ pub fn relay_state(endpoint: &Endpoint) -> Reach {
 }
 
 /// What `relay` makes of an endpoint with `secret` (a new identity if none) within `wait`:
-/// one of its own, gone again after. A host checks with its own identity, so the relay meets
-/// no stranger (it may note each one for the relay license).
+/// one of its own, gone again after. A host checks with its own identity a relay it is not
+/// listening on, so the relay meets no stranger (it may note each one for the relay license);
+/// a phone that dials the host there meanwhile reaches this endpoint, which takes no call, and
+/// tries again (it would not have found the host there anyway).
 pub async fn reach_relay(relay: &Relay, secret: Option<SecretKey>, wait: Duration) -> Reach {
     use iroh::Watcher;
     let Ok(endpoint) = bind(secret, vec![], None, relay).await else { return Reach::NoAnswer };

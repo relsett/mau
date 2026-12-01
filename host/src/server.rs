@@ -656,14 +656,8 @@ async fn set_relay(server: &Server, relay: Option<mau_core::Relay>) -> Result<()
         return Ok(());
     }
     let target = if server.ours.contains(&target) {
-        let mut reached = None;
-        for r in std::iter::once(&server.ours.first).chain(server.ours.second.as_ref()) {
-            if mau_core::check_relay(r, mau_core::RELAY_CHECK).await.is_ok() {
-                reached = Some(r.clone());
-                break;
-            }
-        }
-        reached.context("the host cannot reach this relay")?
+        let ours = std::iter::once(server.ours.first.clone()).chain(server.ours.second.clone()).collect();
+        crate::relay::first_reachable(ours).await.context("the host cannot reach this relay")?
     } else {
         mau_core::check_relay(&target, mau_core::RELAY_CHECK).await.context("the host cannot reach this relay")?;
         target

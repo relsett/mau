@@ -1,15 +1,17 @@
 # Lets the relay's QUIC address discovery (udp/7842) through a firewall that is not ours to edit
-# (MAU_RELAY_ONLY=1 in relay/deploy): the rule is added to the server's own input chain after
-# nftables loads it, never written into /etc/nftables.conf.
+# (MAU_RELAY_ONLY=1 in relay/deploy): the rule is put first in the server's own input chain each
+# time nftables loads it (start, restart, reload), never written into /etc/nftables.conf.
 [Unit]
 Description=Let the Mau relay's udp/7842 through the firewall
 After=nftables.service
 PartOf=nftables.service
+ReloadPropagatedFrom=nftables.service
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/sh -c 'nft list chain inet filter input | grep -q "udp dport 7842 accept" || nft add rule inet filter input udp dport 7842 accept'
+ExecStart=/bin/sh -c 'nft list chain inet filter input | grep -q "udp dport 7842 accept" || nft insert rule inet filter input udp dport 7842 accept'
+ExecReload=/bin/sh -c 'nft list chain inet filter input | grep -q "udp dport 7842 accept" || nft insert rule inet filter input udp dport 7842 accept'
 
 [Install]
 WantedBy=multi-user.target nftables.service
