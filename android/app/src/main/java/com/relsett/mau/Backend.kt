@@ -5,14 +5,15 @@ import com.relsett.mau.core.ChatItem
 import com.relsett.mau.core.Completion
 import com.relsett.mau.core.Dir
 import com.relsett.mau.core.FormAnswer
+import com.relsett.mau.core.Heard
 import com.relsett.mau.core.Mau
 import com.relsett.mau.core.MauException
-import com.relsett.mau.core.ModelInfo
 import com.relsett.mau.core.PastSession
 import com.relsett.mau.core.Progress
 import com.relsett.mau.core.RemoteFile
 import com.relsett.mau.core.SessionListener
 import com.relsett.mau.core.Space
+import com.relsett.mau.core.TranscribeListener
 import com.relsett.mau.core.WatcherInterface
 import java.io.File
 
@@ -53,9 +54,9 @@ interface Backend {
     suspend fun recent(): List<PastSession>
     /** Starts an agent; returns its session's id, qualified by `host`. */
     suspend fun newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, host: String?): String
-    // The speech model and kept dictations go through the computer.
-    suspend fun modelInfo(name: String): ModelInfo
-    suspend fun fetchModelFile(name: String, path: String, offset: ULong, dest: String, progress: Progress): ULong
+    /** The computer `session` is on reads the take at `path` (`languages`: the phone's, BCP 47). */
+    suspend fun transcribe(path: String, session: String, languages: List<String>, listener: TranscribeListener): Heard
+    /** Kept dictations go to the primary computer. */
     suspend fun keepDictation(id: String, at: Long, text: String, engine: String, path: String)
 }
 
@@ -162,10 +163,10 @@ class LiveBackend(private val connection: Connection) : Backend {
         return HostID.qualify(id, host)
     }
 
-    // The speech model and kept dictations: the primary computer's, as on iOS.
-    override suspend fun modelInfo(name: String): ModelInfo = mau(null).modelInfo(name)
-    override suspend fun fetchModelFile(name: String, path: String, offset: ULong, dest: String, progress: Progress): ULong =
-        mau(null).fetchModelFile(name, path, offset, dest, progress)
+    override suspend fun transcribe(path: String, session: String, languages: List<String>, listener: TranscribeListener): Heard =
+        route(session).first.transcribe(path, languages, listener)
+
+    // Kept dictations: the primary computer's, as on iOS.
     override suspend fun keepDictation(id: String, at: Long, text: String, engine: String, path: String) =
         mau(null).keepDictation(id, at, text, engine, path)
 }

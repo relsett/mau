@@ -32,14 +32,10 @@ data class Launch(
     val demoSlowRecent: Boolean = false,
     /** MAU_OPEN_ROUTE: a screen over the sessions at once (`Routes`: "new?folder=…", "relays"), for checks against a real computer. */
     val openRoute: String? = null,
-    /** MAU_FAKE_DICTATION="<text>|<seconds>": no microphone, every take is that text after a while. */
+    /** MAU_FAKE_DICTATION="<text>|<seconds>[|<ready>]": no microphone, every take is that text after a while (`Dictation.Fake`). */
     val fakeDictation: String? = null,
-    /** MAU_DEMO_MODEL=1: the demo's computer fetches a stand-in speech model (DemoModel.kt). */
-    val demoModel: Boolean = false,
-    /** MAU_TRANSCRIBE_FILE=<wav>: transcribe it twice with Whisper on the phone, into transcribe.txt. */
+    /** MAU_TRANSCRIBE_FILE=<wav>: the primary computer transcribes it, into transcribe.txt (`Voice.debugTranscribe`). */
     val transcribeFile: String? = null,
-    /** MAU_WHISPER_MODEL=<ggml file>: Whisper on the phone with that model, not the one from the Mac. */
-    val whisperModel: String? = null,
     // The session screen's tests
     /** MAU_DEMO_LONG, _LATER, _PICTURE, _RECAP, _FORM = 1: what the demo's chats hold besides (`Demo.make`). */
     val demoFlags: Set<String> = emptySet(),
@@ -75,9 +71,7 @@ data class Launch(
                 demoSlowRecent = on("MAU_DEMO_SLOW_RECENT"),
                 openRoute = intent.getStringExtra("MAU_OPEN_ROUTE"),
                 fakeDictation = intent.getStringExtra("MAU_FAKE_DICTATION"),
-                demoModel = on("MAU_DEMO_MODEL"),
                 transcribeFile = intent.getStringExtra("MAU_TRANSCRIBE_FILE"),
-                whisperModel = intent.getStringExtra("MAU_WHISPER_MODEL"),
                 demoFlags = DEMO_FLAGS.filter { on("MAU_DEMO_$it") }.toSet(),
                 open = intent.getStringExtra("MAU_DEMO_OPEN")?.split('/')?.filter { it.isNotEmpty() } ?: emptyList(),
                 testPhoto = on("MAU_TEST_PHOTO"),

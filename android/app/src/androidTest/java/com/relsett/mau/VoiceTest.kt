@@ -47,59 +47,34 @@ class VoiceSettingsTest {
         compose.waitFor("voice-settings")
     }
 
-    /** OpenRouter only once agreed to: Cancel keeps Whisper on the phone. */
+    /** OpenRouter only once agreed to: Cancel keeps the computer, which needs nothing more. */
     @Test fun openRouterAsksFirst() {
         Ui.launch("MAU_DEMO" to "1").use {
             openVoice()
-            compose.tag("voice-engine-local").assertIsSelected()
-            compose.waitForText(Ui.string(R.string.voice_download, 870))
+            compose.tag("voice-engine-computer").assertIsSelected()
+            compose.onAllNodes(hasTestTag("voice-key"), useUnmergedTree = true).assertCountEquals(0)
             compose.tag("voice-engine-openRouter").performClick()
             compose.waitFor("voice-cloud-cancel")
             compose.waitForText(Ui.string(R.string.voice_cloud_note))
             compose.tag("voice-cloud-cancel").performClick()
-            compose.tag("voice-engine-local").assertIsSelected()
-            compose.waitFor("voice-download")
+            compose.tag("voice-engine-computer").assertIsSelected()
+            compose.onAllNodes(hasTestTag("voice-key"), useUnmergedTree = true).assertCountEquals(0)
             compose.tag("voice-engine-openRouter").performClick()
             compose.waitFor("voice-cloud-agree")
             compose.tag("voice-cloud-agree").performClick()
             compose.waitFor("voice-key")
             compose.tag("voice-engine-openRouter").assertIsSelected()
-            compose.tag("voice-engine-local").assertIsNotSelected()
+            compose.tag("voice-engine-computer").assertIsNotSelected()
             compose.waitFor("voice-cloud-note")
             compose.tag("voice-key").performTextInput("sk-or-test")
             assertEquals("sk-or-test", Voice.get(Ui.context).settings.apiKey.value)
             // Agreed once, it is not asked again.
-            compose.tag("voice-engine-local").performClick()
+            compose.tag("voice-engine-computer").performClick()
+            compose.onAllNodes(hasTestTag("voice-key"), useUnmergedTree = true).assertCountEquals(0)
             compose.tag("voice-engine-openRouter").performClick()
             compose.onAllNodes(hasTestTag("voice-cloud-agree"), useUnmergedTree = true).assertCountEquals(0)
             compose.waitFor("voice-send-at-once")
             compose.waitFor("voice-keep-recordings")
-        }
-    }
-
-    /** The demo's computer cannot be reached: said in iOS's words, with Resume. */
-    @Test fun theDemoHasNoModel() {
-        Ui.launch("MAU_DEMO" to "1").use {
-            openVoice()
-            compose.tag("voice-download").performClick()
-            compose.waitFor("voice-error", Ui.string(R.string.error_unreachable))
-            compose.waitFor("voice-resume")
-        }
-    }
-
-    /** The computer fetches the model, the phone copies it, and it can go again. */
-    @Test fun theModelThroughTheComputer() {
-        Ui.launch("MAU_DEMO" to "1", "MAU_DEMO_MODEL" to "1").use {
-            openVoice()
-            compose.tag("voice-download").performClick()
-            compose.waitFor("voice-progress", Ui.string(R.string.voice_mac_fetching))
-            compose.waitFor("voice-busy")
-            compose.waitFor("voice-progress", Ui.string(R.string.voice_copying))
-            compose.waitFor("voice-ready", ms = 20_000)
-            compose.onAllNodes(hasTestTag("voice-progress"), useUnmergedTree = true).assertCountEquals(0)
-            compose.tag("voice-remove").performClick()
-            compose.waitFor("voice-download")
-            compose.onAllNodes(hasTestTag("voice-remove"), useUnmergedTree = true).assertCountEquals(0)
         }
     }
 }
@@ -148,6 +123,19 @@ class DictationViewsTest {
         compose.waitFor("heard", "Run the tests Run the tests")
     }
 
+    /** The computer's first take: it gets its speech model ready (how far, in the row), then reads it. */
+    @Test fun theComputerGetsReadyFirst() {
+        composer("MAU_FAKE_DICTATION" to "Run the tests|1|2")
+        compose.onNodeWithTag("mic").performClick()
+        compose.waitFor("recording")
+        compose.onNodeWithTag("dictation-done").performClick()
+        compose.waitFor("getting-ready")
+        compose.waitFor("getting-ready", Ui.string(R.string.voice_getting_ready, 0).substringBefore('…'))
+        compose.waitFor("transcribing", Ui.string(R.string.voice_transcribing), ms = 10_000)
+        compose.waitFor("heard", "Run the tests")
+        compose.onAllNodes(hasTestTag("getting-ready"), useUnmergedTree = true).assertCountEquals(0)
+    }
+
     @Test fun cancelLeavesNothing() {
         composer("MAU_FAKE_DICTATION" to "Never said|0.5")
         compose.onNodeWithTag("mic").performClick()
@@ -165,9 +153,10 @@ class DictationViewsTest {
             .assertCountEquals(0)
     }
 
-    /** No engine to use yet (no model, no key): the mic opens Voice settings. */
+    /** No engine to use yet (OpenRouter without a key): the mic opens Voice settings. */
     @Test fun notReadyOpensSettings() {
         composer()
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { Voice.get(Ui.context).settings.agreeToOpenRouter() }
         compose.onNodeWithTag("mic").performClick()
         compose.waitForIdle()
         assertEquals(1, openedSettings)

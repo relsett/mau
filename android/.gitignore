@@ -4,5 +4,3 @@ local.properties
 # scripts/build-android-core
 /app/src/main/generated/
 /app/src/main/jniLibs/
-# scripts/build-android-whisper
-/app/src/main/whisperLibs/
