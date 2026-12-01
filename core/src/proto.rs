@@ -12,6 +12,9 @@ pub const ALPN: &[u8] = b"mau/1";
 pub const SEND_MAX_AGE_MS: i64 = 5 * 60 * 1000;
 /// The largest file `Request::Upload` takes.
 pub const MAX_UPLOAD: u64 = 40 << 20;
+/// The longest take `Request::Transcribe` takes: 10 minutes of 16 kHz mono 16-bit audio
+/// and its header.
+pub const MAX_TRANSCRIBE: u64 = 10 * 60 * 32_000 + 4096;
 const MAX_FRAME: usize = 8 << 20;
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -455,6 +458,18 @@ pub enum Request {
     /// A dictation kept for training speech models: this frame, then `size` raw WAV bytes.
     /// `id` makes retries safe; `at`: when it was recorded (Unix ms). `Reply::Ok`.
     Dictation { id: String, at: i64, text: String, engine: String, size: u64 },
+    /// A take for the computer to turn into text with its own Whisper: this frame, then `size`
+    /// raw bytes of a WAV (16 kHz mono 16-bit, at most `MAX_TRANSCRIBE`). `languages`: the
+    /// phone's, as Whisper codes ("en", "ru"), most preferred first; the take is read in the
+    /// likeliest of them (none: in whatever Whisper hears). While the phone waits the host
+    /// answers `Reply::Preparing` (it is getting its speech model) and `Reply::Transcribing`,
+    /// each every few seconds, then `Reply::Heard` or `Reply::Err`. A host from before fails to
+    /// read the request and drops the stream.
+    Transcribe {
+        size: u64,
+        #[serde(default)]
+        languages: Vec<String>,
+    },
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -476,6 +491,23 @@ pub enum Reply {
     AgentModels { list: Vec<AgentModel> },
     Dir { dir: Dir },
     File { file: RemoteFile },
+    /// A `Transcribe` waits for the computer's speech model, which it is downloading (or
+    /// checking): `done` of `total` bytes are there.
+    Preparing { done: u64, total: u64 },
+    /// A `Transcribe` is being worked on (or waits for the one before it).
+    Transcribing,
+    /// What a `Transcribe` heard.
+    Heard { heard: Heard },
+}
+
+/// Speech turned into text on the computer (`Request::Transcribe`).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, uniffi::Record)]
+pub struct Heard {
+    /// What was said; "" when nothing was (silence, noise).
+    pub text: String,
+    /// The language it was read in, as a Whisper code ("en"); None when not known.
+    #[serde(default)]
+    pub language: Option<String>,
 }
 
 /// A file on the Mac an agent wrote or named (`Request::FileInfo`, `Request::File`).

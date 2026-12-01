@@ -28,6 +28,7 @@ mod screen;
 mod server;
 mod service;
 mod sessions;
+mod speech;
 mod tmux;
 mod transcript;
 
