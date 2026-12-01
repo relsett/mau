@@ -1,0 +1,3 @@
+[env]
+# See host/whisper-linux.cmake: lets the Linux host cross-build on a Mac.
+CMAKE_PROJECT_ggml_INCLUDE = { value = "host/whisper-linux.cmake", relative = true }

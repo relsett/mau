@@ -609,3 +609,67 @@ fn host_relay(host: &crate::Host) -> Option<String> {
     let endpoint = tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(host.endpoint()));
     endpoint.addr().relay_urls().next().map(|u| u.to_string())
 }
+
+#[derive(Default)]
+struct Waiting(Mutex<Vec<String>>);
+impl mau_core::TranscribeListener for Waiting {
+    fn preparing(&self, done: u64, total: u64) {
+        self.0.lock().unwrap().push(format!("preparing {done}/{total}"));
+    }
+    fn transcribing(&self) {
+        self.0.lock().unwrap().push("transcribing".into());
+    }
+}
+
+/// A take goes from the phone's core to the host, which reads it with its own Whisper; one
+/// the phone gives up on stops. Needs `iroh-relay`, a model file and a folder of its own
+/// (the model is linked into its Models):
+/// `MAU_CONFIG_DIR=$(mktemp -d) MAU_WHISPER_MODEL=<ggml-large-v3-turbo-q8_0.bin>
+/// MAU_WHISPER_CLIP=<16 kHz WAV> cargo test -p mau-host --release transcribe_over_link -- --ignored --nocapture`
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn transcribe_over_link() {
+    let dir = crate::paths::config_dir();
+    assert!(std::env::var_os("MAU_CONFIG_DIR").is_some(), "set MAU_CONFIG_DIR to a folder of its own");
+    let model = std::env::var("MAU_WHISPER_MODEL").expect("MAU_WHISPER_MODEL");
+    let clip = std::env::var("MAU_WHISPER_CLIP").expect("MAU_WHISPER_CLIP");
+    let name = crate::speech::MODEL;
+    let local = crate::models::Models::local(name, &format!("{name}.bin")).unwrap();
+    std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+    let _ = std::os::unix::fs::symlink(&model, &local);
+    let Some(relay) = LocalRelay::start(33463, &dir) else {
+        eprintln!("no iroh-relay: skipped");
+        return;
+    };
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut bytes = [0u8; 32];
+    crate::getrandom(&mut bytes).unwrap();
+    let secret = iroh::SecretKey::from_bytes(&bytes);
+    crate::relay::save(&dir, Some(&relay.relay())).unwrap();
+    let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(dir.clone()).secret().unwrap(), Some(&relay.relay()));
+    let host = crate::start(secret, None, Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None }, dir.clone()).await.unwrap();
+    let app = Arc::new(App::default());
+    let mau = Arc::new(Mau::new(ticket, None, None, None, vec![], app.clone()).unwrap());
+    until("online", 30, || *app.online.lock().unwrap()).await;
+
+    // Given up on while the host checks the model and reads it: nothing breaks.
+    let gave_up = tokio::time::timeout(Duration::from_millis(300), mau.transcribe(clip.clone(), vec!["en-US".into()], Arc::new(Waiting::default()))).await;
+    assert!(gave_up.is_err(), "it was quicker than that: {gave_up:?}");
+
+    for _ in 0..2 {
+        let waiting = Arc::new(Waiting::default());
+        let started = Instant::now();
+        let heard = mau.transcribe(clip.clone(), vec!["ru-RU".into(), "en-US".into()], waiting.clone()).await.unwrap();
+        eprintln!("{:.1}s, {:?}: {}", started.elapsed().as_secs_f64(), heard.language, heard.text);
+        eprintln!("  heard meanwhile: {:?}", waiting.0.lock().unwrap());
+        assert!(!heard.text.is_empty());
+        assert!(waiting.0.lock().unwrap().iter().any(|w| w == "transcribing"));
+    }
+    // Not a WAV: the host says so.
+    let junk = dir.join("junk.wav");
+    std::fs::write(&junk, b"not audio").unwrap();
+    let e = mau.transcribe(junk.to_string_lossy().into(), vec![], Arc::new(Waiting::default())).await.unwrap_err();
+    assert!(matches!(&e, mau_core::MauError::Rejected { message } if message.contains("not a WAV")), "{e:?}");
+    mau.stop();
+    host.shutdown().await.unwrap();
+}
