@@ -5,8 +5,8 @@ description: Deploy Mau's server side and Mac host: the iroh relay, the APNs pus
 
 # Deploying
 
-Only when the user asks. Deploy from main, after the change is merged and the full
-regression (the `regression` skill) passed on main. Settings (`MAU_DEPLOY_HOST`, signing, notarization keys) come from
+Only when the user asks. Deploy from main, after the change reached it in a release: the full
+regression (the `regression` skill) passed on develop and develop was merged into main. Settings (`MAU_DEPLOY_HOST`, signing, notarization keys) come from
 `~/.config/mau/release.env`; source it first. If `MAU_DEPLOY_HOST` isn't set there, ask the
 user for the server (the relay and push server need it; the host release does not).
 

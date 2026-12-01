@@ -1,6 +1,6 @@
 ---
 name: feature
-description: The whole cycle of a change to Mau, from a worktree to a merged pull request. Use when starting any feature, fix or refactor in this repo, or when asked to take a change through to the merge.
+description: The whole cycle of a change to Mau, from a worktree to a pull request merged into develop. Use when starting any feature, fix or refactor in this repo, or when asked to take a change through to the merge.
 ---
 
 # A change, start to merge
@@ -21,7 +21,7 @@ and say in the report that you did.
 ## 2. A worktree of your own
 
 ```sh
-git fetch -q origin && git worktree add ../mau-<name> -b <name> origin/main
+git fetch -q origin && git worktree add ../mau-<name> -b <name> origin/develop
 cd ../mau-<name> && scripts/build-ios-core && (cd ios && xcodegen generate)
 ```
 
@@ -42,7 +42,7 @@ cd ../mau-<name> && scripts/build-ios-core && (cd ios && xcodegen generate)
 
 ```sh
 git push -u origin <name>
-gh pr create --fill   # then edit the body: what and why, how it was tested
+gh pr create --fill --base develop   # then edit the body: what and why, how it was tested
 ```
 
 Review it with an agent that didn't write it: the `code-review` skill at `high` on the
@@ -50,7 +50,7 @@ branch. Fix what is real, answer what isn't, push.
 
 ## 5. Test the change
 
-Bring the branch up to date with main first (`git fetch && git rebase origin/main`, then
+Bring the branch up to date with develop first (`git fetch && git rebase origin/develop`, then
 `git push --force-with-lease`) and run `scripts/in-flight` again. Then run the tests of this
 change only, not the full regression (that one runs before a release, see `testflight`):
 
@@ -72,12 +72,13 @@ change's tests passed:
 
 ```sh
 gh pr merge <n> --merge --delete-branch
-cd <main checkout> && git pull --ff-only
+git -C ../mau-develop pull -q --ff-only   # the develop checkout (git worktree add ../mau-develop develop)
 git worktree remove ../mau-<name> && git branch -D <name>
 ```
 
-If the change touched `host/`, run `scripts/local-host` from main so the phone keeps talking to
-main's host.
+If the change touched `host/`, run `scripts/local-host` from `../mau-develop` so the phone keeps
+talking to develop's host.
 
 Don't ship: no TestFlight build, no deploy unless the user asks (the `testflight` and
-`deploy` skills). Tell the user in two or three lines what changed and that it is in main.
+`deploy` skills), and no release into `main` (the `regression` skill) unless the user asks.
+Tell the user in two or three lines what changed and that it is in develop.
