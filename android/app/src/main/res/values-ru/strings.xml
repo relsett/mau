@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="code">Код</string>
+    <string name="connect">Подключить</string>
+    <string name="not_a_code">Это не код Mau</string>
+    <string name="refused">Компьютер не пустил этот телефон. Вставьте новый код.</string>
+    <string name="connecting">Подключение…</string>
+    <string name="no_connection">Нет соединения</string>
+    <string name="try_again">Ещё раз</string>
+    <string name="working">работает</string>
+    <string name="waiting">ждёт ответа</string>
+</resources>

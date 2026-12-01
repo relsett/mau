@@ -1,0 +1,19 @@
+#!/bin/bash -e
+# Builds the Android app and its UI tests, installs both on the connected phone and runs the
+# tests there, leaving the app installed (Gradle's connectedAndroidTest uninstalls it, and with
+# it the phone's pairing). ONLY=<Class>[#method] runs a part, e.g. ONLY=PairingTest.
+# The phone's screen must be on and unlocked: Developer options → Stay awake keeps it on while
+# charging. On Xiaomi, tick "Remember my choice" in the first "Install via USB" prompt.
+cd "$(dirname "$0")/../android"
+export JAVA_HOME=${JAVA_HOME:-/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home}
+export ANDROID_HOME=${ANDROID_HOME:-$HOME/Library/Android/sdk}
+./gradlew -q assembleDebug assembleDebugAndroidTest
+adb shell input keyevent KEYCODE_WAKEUP
+adb shell wm dismiss-keyguard
+adb install -r app/build/outputs/apk/debug/app-debug.apk >/dev/null
+adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk >/dev/null
+ARGS=()
+[ -n "$ONLY" ] && ARGS=(-e class "com.relsett.mau.$ONLY")
+OUT=$(adb shell am instrument -w -r "${ARGS[@]}" com.relsett.mau.test/androidx.test.runner.AndroidJUnitRunner)
+echo "$OUT" | grep -E "^INSTRUMENTATION_STATUS: (class|test)=|^INSTRUMENTATION_STATUS_CODE: -2|^OK|^FAILURES|^Tests run|at com\.relsett" | sed 's/INSTRUMENTATION_STATUS: //'
+echo "$OUT" | grep -q "^OK (" 

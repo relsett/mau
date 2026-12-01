@@ -378,6 +378,12 @@ Fake agent, simulator UI tests against a real host, UI tests on the real phone, 
 - Code: `scripts/fake-agent/claude`, `scripts/test-ios`, `scripts/phone-test`, `scripts/shots-sheet`, `scripts/summarize-run`, `.github/workflows/ci.yml`, `.github/workflows/cla.yml`
 - Tests: `MauUITests`, `MauLiveTests`, `MauPhoneTests`, `MauPhoneTour`, `e2e_tmux_fake_agent`
 
+### Android app (early work)
+The port of the phone app to Android: Kotlin and Jetpack Compose on the same `mau-core`, through UniFFI's Kotlin bindings. So far a pasted pairing code and the live session list. The phone's key is in the app's preferences until the Keystore takes it. In Kotlin the text of `MauError::Rejected`/`Failed` is `text` (`core/uniffi.toml`), as `message` clashes with Throwable's.
+A code that is not one, or a computer that turns the phone away, brings back the pairing screen with one line saying why; no connection says so with Try again; being online is not said. The link lives in a ViewModel (one connection across rotations), wakes on resume and on network changes.
+- Code: `scripts/build-android-core`, `scripts/test-android`, `core/uniffi.toml`, `android/` (`app/src/main/java/com/relsett/mau/MainActivity.kt`, `res/values*/strings.xml`)
+- Tests: UI `PairingTest.aBadCodeStaysOnPairing` (`scripts/test-android`, on the phone); pairing with the Mac and the session list checked by hand
+
 ### iOS build, website & assets
 Rust core xcframework + Swift bindings, XcodeGen project; landing page and privacy policy (GitHub Pages); license, CLA, SECURITY.md, notices; icon candidates from OpenRouter.
 - Code: `scripts/build-ios-core`, `ios/project.yml`, `core/uniffi-bindgen.rs`, `docs/`, `ios/AppStore/listing.md` (store texts EN/RU, privacy answers, review notes), `ios/App/PrivacyInfo.xcprivacy`, `LICENSE`, `CLA.md`, `SECURITY.md`, `THIRD_PARTY_NOTICES`, `scripts/icon-gen`

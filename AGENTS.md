@@ -54,6 +54,7 @@ scripts/test-ios                                               # UI tests on the
 scripts/test-watch                                             # watch UI tests (shots in build/watch)
 scripts/phone-test -b MauPhoneTour                             # the tour on the real iPhone
 scripts/in-flight                                              # other branches and overlaps
+scripts/build-android-core && scripts/test-android            # Android: core, then UI tests on the phone (adb)
 ```
 
 - Builds take our relay's token from `MAU_RELAY_TOKEN` or `~/.config/mau/relay-token`; without
