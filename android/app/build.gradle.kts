@@ -29,8 +29,6 @@ android {
     // The licenses screen shows the repository's THIRD_PARTY_NOTICES (the core's Rust crates),
     // copied in at build time (`copyNotices`).
     sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/notices"))
-    // whisper.cpp for dictation comes from scripts/build-android-whisper; not in git either.
-    sourceSets["main"].jniLibs.srcDir("src/main/whisperLibs")
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

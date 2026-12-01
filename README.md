@@ -230,7 +230,6 @@ JDK 17 or later, the Android SDK with the NDK, `cargo install cargo-ndk` and
 
 ```sh
 scripts/build-android-core        # mau-core for Android → android/app/src/main/{jniLibs,generated}
-scripts/build-android-whisper     # whisper.cpp for dictation (needs cmake) → android/app/src/main/whisperLibs
 cd android && ./gradlew installDebug
 (cd android && ./gradlew testDebugUnitTest)                     # unit tests on the JVM
 ANDROID_SERIAL=<device> scripts/test-android                   # UI tests on a phone or emulator (ONLY=DemoTest)
