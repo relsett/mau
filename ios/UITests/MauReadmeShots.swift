@@ -118,6 +118,7 @@ final class MauReadmeShots: XCTestCase {
         let mic = app.buttons["mic"]
         XCTAssertTrue(mic.waitForExistence(timeout: 15), "no microphone")
         sleep(2)
+        mark("voice-start")
         mic.tap()
         XCTAssertTrue(element("recording").waitForExistence(timeout: 10), "not recording")
         sleep(4)
@@ -140,6 +141,7 @@ final class MauReadmeShots: XCTestCase {
         back()
 
         // A new agent, in a Herdr workspace picked here.
+        mark("new-start")
         element("new-session").tap()
         let folder = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'folder-row' AND label CONTAINS 'mobile'")).firstMatch
         XCTAssertTrue(folder.waitForExistence(timeout: 15), "no mobile folder")

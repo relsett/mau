@@ -130,6 +130,12 @@ Mau — свободная программа под GNU AGPL: https://github.co
 
 **Что нового:** Первый выпуск.
 
+## The review video
+
+`build/review-video/mau-review-en.mp4` (1920×1080), made by `SHOTS_VIDEO=1 scripts/readme-shots/run`
+in the same run as the screenshots: the simulator's recording beside the demo Herdr, drawn from
+its text. Attach it under App Review Information.
+
 ## Screenshots
 
 6.9" iPhone (1320×2868), English and Russian, made by `scripts/readme-shots/run en ru` from
@@ -216,8 +222,11 @@ plain exemption.
 > Mau shows coding agents that run on the person's own computer, so a real session needs a Mac
 > or Linux machine with the Mau host. Without one, tap **Try the demo** on the first screen:
 > the demo plays a computer with several sessions, questions and plans, and
-> every screen works in it. The attached video shows the real thing: installing the host,
-> pairing by QR code, a notification, answering an agent and dictating a reply.
+> every screen works in it. The attached video shows the app with a real host, beside the
+> computer's terminal: the install line and its QR code, the agents running in Herdr appearing
+> on the phone, answering an agent's question, a dictated reply, and a new agent started from
+> the phone running on the computer. It was recorded in the iOS Simulator, which has no camera
+> or microphone, so there the pairing code and the dictated words are handed to the app.
 >
 > With an Apple silicon Mac or a Linux machine, with Herdr or tmux: run
 > `curl --proto '=https' --tlsv1.2 -fsSL https://github.com/relsett/mau/releases/latest/download/install.sh | sh` in Terminal, then scan the
