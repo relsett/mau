@@ -78,6 +78,7 @@ import com.relsett.mau.core.Space
 import com.relsett.mau.sayFor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 /** Where to start: a group's "New session here" fills it in. */
@@ -180,7 +181,7 @@ fun NewSessionScreen(model: AppModel, preset: NewSessionPreset, close: () -> Uni
         if (resuming != null || starting) return
         resuming = p.id
         resumeFailed = null
-        scope.launch {
+        scope.launch(Dispatchers.Main) {
             try {
                 val id = model.newSession(p.agent, p.cwd, null, resume = p.id, host = chosenHost)
                 resuming = null
@@ -200,7 +201,7 @@ fun NewSessionScreen(model: AppModel, preset: NewSessionPreset, close: () -> Uni
         starting = true
         startFailed = null
         val text = prompt.trim()
-        scope.launch {
+        scope.launch(Dispatchers.Main) {
             try {
                 val id = model.newSession(agent, f, text.ifEmpty { null }, space = space, model = chosenModel.ifEmpty { null }, host = chosenHost)
                 starting = false

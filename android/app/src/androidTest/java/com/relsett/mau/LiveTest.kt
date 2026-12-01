@@ -53,7 +53,15 @@ class LiveTest {
             Shots.take("live-new-session")
             compose.tag("prompt").performScrollTo().performTextInput("The report is at $file")
             compose.tag("start").performClick()
-            compose.waitFor("sessions", ms = 30_000)
+            // Its screen opens at once.
+            try {
+                compose.waitUntil(30_000) { compose.onAllNodes(hasTestTag("new-session-sheet"), useUnmergedTree = true).fetchSemanticsNodes().isEmpty() }
+            } catch (e: Throwable) {
+                Shots.take("live-start-failed")
+                val said = compose.onAllNodes(hasTestTag("start-error"), useUnmergedTree = true).fetchSemanticsNodes()
+                    .joinToString { it.config.getOrElseNullable(androidx.compose.ui.semantics.SemanticsProperties.Text) { null }?.joinToString().orEmpty() }
+                throw AssertionError("no session: $said", e)
+            }
             val m = model("MAU_OPEN_ROUTE" to route)
             compose.waitUntil(30_000) {
                 id = m.sessions.value.firstOrNull { it.cwd.trimEnd('/') == dir.trimEnd('/') && it.backend.isNotEmpty() }?.id

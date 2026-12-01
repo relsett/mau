@@ -25,6 +25,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.semantics.Role
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,7 +74,7 @@ fun SettingsScreen(model: AppModel, back: () -> Unit, open: (String) -> Unit) {
             SettingRow(stringResource(R.string.how_it_works), Modifier.testTag("menu-guide"), onClick = { open(Routes.GUIDE) })
             Divider()
             SettingRow(stringResource(R.string.send_log), Modifier.testTag("menu-log"), onClick = {
-                scope.launch { Outside.share(context, model.logFile(context.cacheDir), "text/plain") }
+                scope.launch(Dispatchers.Main) { Outside.share(context, model.logFile(context.cacheDir), "text/plain") }
             })
             Divider()
             ToggleRow(stringResource(R.string.verbose_log), verbose, Modifier.testTag("menu-verbose"), model::setVerboseLog)
