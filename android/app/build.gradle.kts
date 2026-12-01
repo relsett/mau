@@ -31,8 +31,12 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    // Unit tests run on the JVM: android.util.Log and the like answer with defaults there.
+    testOptions.unitTests.isReturnDefaultValues = true
+
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 
@@ -47,13 +51,23 @@ dependencies {
     implementation(libs.compose.material3)
     implementation(libs.compose.ui)
     implementation(libs.activity.compose)
-    implementation(libs.lifecycle.viewmodel.compose)
+    implementation(libs.lifecycle.runtime.compose)
+    implementation(libs.compose.material.icons.core)
+    implementation(libs.navigation.compose)
+    implementation(libs.camera.camera2)
+    implementation(libs.camera.lifecycle)
+    implementation(libs.camera.view)
+    // QR codes without Google Play services.
+    implementation(libs.zxing.core)
     implementation(libs.coroutines.android)
     implementation("${libs.jna.get()}@aar")
+
+    testImplementation(libs.junit)
 
     androidTestImplementation(platform(libs.compose.bom))
     androidTestImplementation(libs.compose.ui.test.junit4)
     androidTestImplementation(libs.androidx.test.ext.junit)
     androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.test.rules)
     debugImplementation(libs.compose.ui.test.manifest)
 }

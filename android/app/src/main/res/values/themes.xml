@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The window under Compose, in the page colour of the appearance (Theme.kt's Palette). -->
+    <style name="Theme.Mau" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#ECEDF1</item>
+    </style>
+</resources>
