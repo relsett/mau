@@ -17,6 +17,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
+/** What every link takes from the phone besides its key: the relays, and the network under a VPN. */
+class LinkSetup(val relays: RelayList?, val physicalIP: () -> String?) {
+    companion object {
+        val NONE = LinkSetup(null) { null }
+    }
+}
+
 /** Why the pairing screen is up again, in one line. */
 enum class PairingError { NotACode, Refused, NoAnswer }
 
@@ -34,6 +41,8 @@ class Connection(
      * would push each other off the relay.
      */
     val baseAccount: String = "phone-key",
+    /** The relays to look for the computer on, and the network's address behind a VPN. */
+    private val setup: LinkSetup = LinkSetup.NONE,
 ) {
     private val _ticket = MutableStateFlow<String?>(null)
     val ticket: StateFlow<String?> = _ticket
@@ -112,9 +121,9 @@ class Connection(
         }
         val bridge = Bridge(this)
         val mau = try {
-            // No push key yet (push comes with FCM), no physical IP behind a VPN, no relays of
-            // your own yet: those come with their screens.
-            Mau(ticket, key, null, null, emptyList(), bridge)
+            // No push key yet (push comes with FCM). A code that names a relay of the list
+            // without its token takes the list's.
+            Mau(setup.relays?.complete(ticket) ?: ticket, key, null, setup.physicalIP(), setup.relays?.all ?: emptyList(), bridge)
         } catch (e: Exception) {
             pairingError.value = PairingError.NotACode
             return false to null
@@ -247,9 +256,14 @@ class Connection(
         onTicket(new)
     }
 
+    /** The list of relays changed: the core looks for the computer on these too. */
+    fun setRelays(relays: List<Relay>) {
+        mau?.setRelays(relays)
+    }
+
     /** The network changed: the core looks for the computer again at once. */
     fun networkChanged() {
-        mau?.setNetwork(null)
+        mau?.setNetwork(setup.physicalIP())
     }
 
     /** Back in the foreground. Returns whether the app was away long enough that what is on screen may be old. */

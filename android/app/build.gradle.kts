@@ -26,6 +26,9 @@ android {
 
     // mau-core and its Kotlin bindings come from scripts/build-android-core; neither is in git.
     sourceSets["main"].java.srcDir("src/main/generated")
+    // The licenses screen shows the repository's THIRD_PARTY_NOTICES (the core's Rust crates),
+    // copied in at build time (`copyNotices`).
+    sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/notices"))
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -71,3 +74,9 @@ dependencies {
     androidTestImplementation(libs.androidx.test.rules)
     debugImplementation(libs.compose.ui.test.manifest)
 }
+
+val copyNotices = tasks.register<Copy>("copyNotices") {
+    from(rootProject.file("../THIRD_PARTY_NOTICES"))
+    into(layout.buildDirectory.dir("generated/notices"))
+}
+tasks.named("preBuild") { dependsOn(copyNotices) }

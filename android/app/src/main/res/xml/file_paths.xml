@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What the app hands to other apps, only when you share or open it: the files the agents made
+     (AgentFiles) and the log (Settings → Send log). -->
+<paths>
+    <cache-path name="agent-files" path="agent-files/" />
+    <cache-path name="log" path="log/" />
+</paths>

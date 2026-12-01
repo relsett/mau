@@ -37,13 +37,14 @@ class DemoTest {
         }
     }
 
-    /** Launched as the demo there is no way to leave it, and no computers to manage. */
+    /** Launched as the demo there is no way to leave it; Computers is there, as on iOS. */
     @Test fun settingsOfTheDemo() {
         Ui.launch("MAU_DEMO" to "1").use {
             compose.waitFor("menu")
             compose.tag("menu").performClick()
             compose.waitFor("settings")
-            compose.onAllNodes(hasTestTag("menu-hosts"), useUnmergedTree = true).assertCountEquals(0)
+            compose.onAllNodes(hasTestTag("settings-leave-demo"), useUnmergedTree = true).assertCountEquals(0)
+            compose.waitFor("menu-hosts")
             compose.tag("back").performClick()
             compose.waitFor("session-row")
         }

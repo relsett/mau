@@ -1,0 +1,62 @@
+package com.relsett.mau
+
+import android.content.SharedPreferences
+
+/**
+ * What the app remembers that is no secret (iOS keeps it in the defaults): whether the guide was
+ * seen, the verbose log, New Session's agent and models. Without preferences (the demo, a test's
+ * launch) it is remembered only while the app runs.
+ */
+class Prefs(private val prefs: SharedPreferences?) {
+    private val memory = mutableMapOf<String, Any>()
+
+    private fun bool(key: String) = prefs?.getBoolean(key, false) ?: (memory[key] as? Boolean ?: false)
+    private fun string(key: String, default: String) = prefs?.getString(key, default) ?: (memory[key] as? String ?: default)
+
+    private fun put(key: String, value: Any) {
+        if (prefs == null) {
+            memory[key] = value
+            return
+        }
+        val e = prefs.edit()
+        when (value) {
+            is Boolean -> e.putBoolean(key, value)
+            is String -> e.putString(key, value)
+        }
+        e.apply()
+    }
+
+    /** The guide was closed once (or there was a computer when it came): it does not come back by itself. */
+    var guideSeen: Boolean
+        get() = bool("guideSeen")
+        set(value) = put("guideSeen", value)
+
+    /** Verbose connection logging into the core's log. */
+    var verboseLog: Boolean
+        get() = bool("debugLog")
+        set(value) = put("debugLog", value)
+
+    /** The agent New Session starts. */
+    var newSessionAgent: String
+        get() = string("newSessionAgent", "claude")
+        set(value) = put("newSessionAgent", value)
+
+    /** The model each agent starts with ("" or none: its own default). */
+    fun newSessionModel(agent: String): String = decodeModels(string("newSessionModels", ""))[agent] ?: ""
+
+    fun setNewSessionModel(agent: String, model: String) {
+        val all = decodeModels(string("newSessionModels", "")).toMutableMap()
+        all[agent] = model
+        put("newSessionModels", encodeModels(all))
+    }
+
+    companion object {
+        /** Lines of "agent\tmodel". */
+        fun encodeModels(models: Map<String, String>) = models.entries.joinToString("\n") { "${it.key}\t${it.value}" }
+
+        fun decodeModels(text: String): Map<String, String> = text.split('\n').mapNotNull { line ->
+            val tab = line.indexOf('\t')
+            if (tab <= 0) null else line.substring(0, tab) to line.substring(tab + 1)
+        }.toMap()
+    }
+}

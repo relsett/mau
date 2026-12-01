@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- New session, files, relays, settings and the guide: the words of ios/App/Localizable.xcstrings
+     (see strings.xml). Kept apart so parallel branches do not collide in one file. -->
+<resources>
+    <!-- Errors, in words for the screen -->
+    <string name="error_unreachable">Нет связи с компьютером.</string>
+    <string name="error_unpaired">Сначала подключите компьютер.</string>
+    <string name="error_timed_out">Компьютер не ответил.</string>
+    <string name="error_outdated">Обновите Mau на компьютере: выполните команду установки ещё раз.</string>
+    <string name="error_folder_blocked">macOS закрыл эту папку. На Mac: Системные настройки → Конфиденциальность и безопасность → Полный доступ к диску, добавьте %1$s кнопкой + и включите, затем выполните «mau install».</string>
+    <!-- New session -->
+    <string name="new_session">Новая сессия</string>
+    <string name="computer">Компьютер</string>
+    <string name="folder">Папка</string>
+    <string name="other_folder">Другая…</string>
+    <string name="ns_model">Модель</string>
+    <string name="model_default">По умолчанию</string>
+    <string name="workspace">Пространство</string>
+    <string name="automatic">Авто</string>
+    <string name="new_workspace">Новое пространство</string>
+    <string name="first_message">Первое сообщение</string>
+    <string name="continue_past">Продолжить</string>
+    <string name="ns_retry">Повторить</string>
+    <string name="start_agent">Запустить агента</string>
+    <string name="choose">Выбрать</string>
+    <string name="find_folder">Найти папку</string>
+    <string name="no_folders">Нет папок</string>
+    <string name="ns_search">Поиск</string>
+    <string name="clear">Очистить</string>
+    <!-- Files the agents made -->
+    <string name="files">Файлы</string>
+    <string name="no_files">Файлов нет</string>
+    <string name="written_by_agent">Записан агентом</string>
+    <string name="cant_open_file">Не удалось открыть файл</string>
+    <string name="saved_copy">Нет связи с компьютером · сохранённая копия</string>
+    <string name="share">Поделиться</string>
+    <string name="load_from_web">Загрузить из сети</string>
+    <string name="not_text">Не текстовый файл.</string>
+    <string name="open_q">Открыть %1$s?</string>
+    <string name="file_open">Открыть</string>
+    <string name="file_copy_link">Скопировать ссылку</string>
+    <!-- Relays -->
+    <string name="relays">Реле</string>
+    <string name="add_relay">Добавить реле</string>
+    <string name="add_mau_relay">Вернуть реле Mau</string>
+    <string name="mau_relay">Реле Mau</string>
+    <string name="relay_remove">Убрать</string>
+    <string name="move_q">Перенести %1$s на %2$s?</string>
+    <string name="move">Перенести</string>
+    <string name="move_note">Другим его телефонам может понадобиться код заново.</string>
+    <string name="cant_switch_relay">Не удалось сменить реле</string>
+    <string name="token_optional">Токен (необязательно)</string>
+    <string name="add">Добавить</string>
+    <string name="not_relay_address">Это не адрес реле.</string>
+    <string name="relay_refused">Реле не пустило телефон. Проверьте адрес и токен.</string>
+    <string name="relay_unreachable">Телефон не может подключиться к этому реле. Проверьте адрес и токен.</string>
+    <string name="relay_ok">ОК</string>
+    <!-- Settings -->
+    <string name="privacy">Приватность</string>
+    <string name="privacy_policy">Политика конфиденциальности</string>
+    <string name="help">Помощь</string>
+    <string name="how_it_works">Как это работает</string>
+    <string name="send_log">Отправить лог</string>
+    <string name="verbose_log">Подробный лог</string>
+    <string name="about">О приложении</string>
+    <string name="licenses">Лицензии</string>
+    <string name="license_note">Mau — свободная программа: её можно распространять и изменять на условиях GNU Affero General Public License версии 3 или более поздней, с дополнительным разрешением для App Store.</string>
+    <string name="source_code">Исходный код</string>
+    <string name="third_party">Сторонние программы</string>
+    <!-- The guide -->
+    <string name="guide_title_1">Продолжайте\nс того же места</string>
+    <string name="guide_line_1">Отвечайте агентам на компьютере прямо с телефона. Запускайте их как обычно.</string>
+    <string name="guide_title_2">Установите Mau на компьютер</string>
+    <string name="guide_line_2">Вставьте эту команду в терминал:</string>
+    <string name="guide_line_3">Когда установка закончится, компьютер покажет QR-код.</string>
+    <string name="continue_">Продолжить</string>
+    <string name="skip">Пропустить</string>
+    <string name="guide_copy">Скопировать</string>
+    <string name="send_to_computer">Отправить на компьютер</string>
+    <string name="relay_not_kept">Не удалось сохранить реле. Попробуйте ещё раз.</string>
+</resources>

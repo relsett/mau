@@ -115,7 +115,7 @@ import com.relsett.mau.R
 import com.relsett.mau.SessionList
 import com.relsett.mau.core.AgentUsage
 import com.relsett.mau.core.ConnState
-import com.relsett.mau.core.MauException
+import com.relsett.mau.sayFor
 import com.relsett.mau.core.SessionInfo
 import com.relsett.mau.core.Status
 import com.relsett.mau.sortMs
@@ -445,17 +445,9 @@ private fun links(c: Connection): Links {
     return Links(state is ConnState.Online, lost)
 }
 
-/** What went wrong, in words for the screen (MauError.message in ios/App/Backend.swift). */
+/** What went wrong, in words for the screen (`sayFor`, ErrorWords.kt). */
 @Composable
-private fun failureText(e: Throwable): String = when (e) {
-    is MauException.Unreachable -> stringResource(R.string.list_unreachable)
-    is MauException.Unpaired -> stringResource(R.string.list_unpaired)
-    is MauException.TimedOut -> stringResource(R.string.list_timed_out)
-    is MauException.Outdated -> stringResource(R.string.list_outdated)
-    is MauException.Rejected -> e.text
-    is MauException.Failed -> e.text
-    else -> e.localizedMessage ?: e.toString()
-}
+private fun failureText(e: Throwable): String = e.sayFor(LocalContext.current)
 
 /** The search over every session: title, folder, agent. */
 @Composable
