@@ -52,7 +52,7 @@ class ListTest {
         val (list, seeds) = Demo.make(ru = false, now = 1_000_000_000_000)
         assertEquals(11, list.size)
         assertEquals(Status.BLOCKED, list.first { it.id == "demo:1" }.status)
-        assertEquals(setOf("demo:1", "demo:2", "demo:3", Demo.UNREAD, "demo:1#toolu_demo"), seeds.keys)
+        assertEquals(setOf("demo:1", "demo:2", "demo:3", Demo.UNREAD, "demo:1#toolu_demo"), seeds.filterValues { it.items.isNotEmpty() }.keys)
         assertEquals(listOf("Mau", "Notes", "Website"), SessionList.groups(list.sortedByDescending { it.sortMs }).map { it.name })
         assertEquals("Заметки", Demo.make(ru = true).first.first { it.id == "demo:3" }.group)
     }

@@ -13,7 +13,7 @@ import com.relsett.mau.core.Progress
 import com.relsett.mau.core.RemoteFile
 import com.relsett.mau.core.SessionListener
 import com.relsett.mau.core.Space
-import com.relsett.mau.core.Watcher
+import com.relsett.mau.core.WatcherInterface
 import java.io.File
 
 /**
@@ -23,7 +23,7 @@ import java.io.File
  */
 interface Backend {
     /** Live updates of one session from `chatFrom` on; null when there is nothing to watch. */
-    fun watch(session: String, chatFrom: ULong, chatKey: String?, listener: SessionListener): Watcher?
+    fun watch(session: String, chatFrom: ULong, chatKey: String?, listener: SessionListener): WatcherInterface?
     /** `sentMs`: when you pressed Send (the computer refuses messages that have become too old). */
     suspend fun send(text: String, session: String, sentMs: Long)
     /** Uploads the file at `path` to the computer `session` is on; returns where it keeps it. */
@@ -37,8 +37,8 @@ interface Backend {
     suspend fun complete(word: String, session: String): List<Completion>
     suspend fun taskOutput(path: String): String
     suspend fun item(idx: ULong, session: String): ChatItem
-    /** A picture on the computer, as a file here (null if it cannot be had). */
-    suspend fun image(path: String): File?
+    /** A picture on the computer `host` (null: the primary), as a file here (null if it cannot be had). */
+    suspend fun image(path: String, host: String?): File?
     /** A file the session's agent wrote or named (`path` as it wrote it), as the computer has it. */
     suspend fun fileInfo(path: String, session: String): RemoteFile
     /** Copies that file into `dest`, unless `have` is still its `modifiedMs`. */
@@ -85,7 +85,7 @@ class LiveBackend(private val connection: Connection) : Backend {
         return mau(host) to id
     }
 
-    override fun watch(session: String, chatFrom: ULong, chatKey: String?, listener: SessionListener): Watcher? {
+    override fun watch(session: String, chatFrom: ULong, chatKey: String?, listener: SessionListener): WatcherInterface? {
         val (mau, id) = runCatching { route(session) }.getOrNull() ?: return null
         return mau.watch(id, chatFrom, chatKey, listener)
     }
@@ -129,8 +129,7 @@ class LiveBackend(private val connection: Connection) : Backend {
         return mau.item(id, idx)
     }
 
-    // TODO(android-session): the picture cache (RemoteImages.swift) comes with the chat.
-    override suspend fun image(path: String): File? = throw NotYet("Pictures from the computer")
+    override suspend fun image(path: String, host: String?): File? = RemoteImages.load(path, host, link(host)?.mau)
 
     override suspend fun fileInfo(path: String, session: String): RemoteFile {
         val (mau, id) = route(session)

@@ -113,6 +113,7 @@ private fun PairingFlow(model: AppModel) {
 private fun Workspace(model: AppModel) {
     val nav = rememberNavController()
     LaunchedEffect(Unit) { model.openAtLaunch?.let { model.openAtLaunch = null; nav.navigate(it) } }
+    SessionsOnScreen(model, nav)
     NavHost(nav, startDestination = Routes.SESSIONS) {
         composable(Routes.SESSIONS) {
             SessionsScreen(
@@ -124,7 +125,21 @@ private fun Workspace(model: AppModel) {
         }
         composable(Routes.SESSION) { entry ->
             val id = entry.arguments?.getString("id") ?: return@composable
-            SessionPlaceholder(model, id, back = { nav.popUntil(Routes.SESSION) })
+            val openSubagent: (String) -> Unit = { nav.navigate(Routes.session(it)) }
+            val session = id.substringBefore('#')
+            val openFile: (String) -> Unit = { path -> nav.navigate(Routes.file(path, session)) }
+            if (id.contains('#')) {
+                SubagentScreen(model, id, back = { nav.popEntry(entry.id) }, openSubagent = openSubagent, openFile = openFile)
+            } else {
+                SeenWhileOpen(model, id)
+                SessionScreen(
+                    model, id,
+                    back = { nav.popEntry(entry.id) },
+                    openSubagent = openSubagent,
+                    openFile = openFile,
+                    openFiles = { nav.navigate(Routes.files(id)) },
+                )
+            }
         }
         composable(Routes.SETTINGS) {
             SettingsScreen(model, back = { nav.popUntil(Routes.SETTINGS) }, open = { nav.navigate(it) })
@@ -204,6 +219,30 @@ private fun Scanner(model: AppModel, nav: NavHostController) {
 }
 
 /**
+ * The session screens on the back stack are the ones watched (`AppModel.showing`); sessions asked
+ * for from outside the screens (`AppModel.toOpen`) open.
+ */
+@Composable
+private fun SessionsOnScreen(model: AppModel, nav: NavHostController) {
+    val stack by nav.currentBackStack.collectAsState()
+    LaunchedEffect(stack) {
+        model.showing(stack.filter { it.destination.route == Routes.SESSION }.mapNotNull { it.arguments?.getString("id") })
+    }
+    val toOpen by model.toOpen.collectAsState()
+    LaunchedEffect(toOpen) {
+        val ids = toOpen ?: return@LaunchedEffect
+        model.toOpen.value = null
+        for (id in ids) nav.navigate(Routes.session(id))
+    }
+}
+
+/** Back from the screen of back stack entry `id`, if it is still the one on top (see `popUntil(route)`). */
+private fun NavHostController.popEntry(entry: String): Boolean {
+    if (currentBackStackEntry?.id != entry) return false
+    return popBackStack()
+}
+
+/**
  * Back from `route` to the screen under it, if `route` is still the one on top: a second tap
  * must not take the screen under it too and leave nothing. False if it was not on top.
  */
@@ -228,10 +267,3 @@ fun SeenWhileOpen(model: AppModel, id: String) {
     }
 }
 
-// TODO(android-session): the session screen (chat, composer, answers) takes this route's place.
-@Composable
-private fun SessionPlaceholder(model: AppModel, id: String, back: () -> Unit) {
-    SeenWhileOpen(model, id)
-    val title = model.list.info(id)?.title?.let(Format::title) ?: ""
-    Column(Modifier.fillMaxSize().testTag("session")) { TopBar(title, back) }
-}
