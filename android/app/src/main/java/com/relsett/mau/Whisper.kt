@@ -9,9 +9,9 @@ import kotlin.math.ceil
 /** The bridge to whisper.cpp (src/main/cpp/whisper_jni.c), in the library `WhisperTier` picks. */
 internal object WhisperNative {
     external fun load(path: String): Long
-    external fun transcribe(handle: Long, samples: FloatArray, language: String, threads: Int, audioCtx: Int): ByteArray?
+    external fun transcribe(handle: Long, call: Long, samples: FloatArray, language: String, threads: Int, audioCtx: Int): ByteArray?
     external fun language(handle: Long): String?
-    external fun abort(handle: Long)
+    external fun abort(handle: Long, call: Long)
     external fun free(handle: Long)
     external fun systemInfo(): String
 }
@@ -112,27 +112,22 @@ object Speech {
 
 /**
  * A ggml model loaded by whisper.cpp. One transcription at a time (`LocalWhisper` runs them on one
- * thread); `abort` may come from any thread and stops the one under way.
+ * thread); `abort` may come from any thread, also before its call has started.
  */
 class Whisper private constructor(private var handle: Long) : Closeable {
-    /** The text and the language it was read in; null when stopped by `abort`. */
-    fun transcribe(samples: FloatArray, language: String, threads: Int): Pair<String, String>? {
+    /** The text and the language it was read in; null when call number `call` was stopped by `abort`. */
+    fun transcribe(samples: FloatArray, language: String, threads: Int, call: Long): Pair<String, String>? {
         check(handle != 0L) { "model let go" }
-        val bytes = WhisperNative.transcribe(handle, samples, language, threads, Speech.audioCtx(samples.size))
-            ?: return if (aborted) null else throw IllegalStateException("whisper.cpp failed")
+        val bytes = WhisperNative.transcribe(handle, call, samples, language, threads, Speech.audioCtx(samples.size))
+            ?: return if (stopped == call) null else throw IllegalStateException("whisper.cpp failed")
         return String(bytes, Charsets.UTF_8) to (WhisperNative.language(handle) ?: language)
     }
 
-    @Volatile private var aborted = false
+    @Volatile private var stopped = -1L
 
-    fun abort() {
-        aborted = true
-        if (handle != 0L) WhisperNative.abort(handle)
-    }
-
-    /** Ready for the next take after an `abort`. */
-    fun reset() {
-        aborted = false
+    fun abort(call: Long) {
+        stopped = call
+        if (handle != 0L) WhisperNative.abort(handle, call)
     }
 
     override fun close() {

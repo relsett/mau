@@ -43,9 +43,9 @@ class LocalWhisper(
 ) {
     /** What transcribes: whisper.cpp, or a stand-in. */
     interface Model : Closeable {
-        /** The text and the language it was read in; null once stopped by `abort`. */
-        fun transcribe(samples: FloatArray, language: String, threads: Int): Pair<String, String>?
-        fun abort()
+        /** The text and the language it was read in; null once call number `call` was stopped by `abort`. */
+        fun transcribe(samples: FloatArray, language: String, threads: Int, call: Long): Pair<String, String>?
+        fun abort(call: Long)
     }
 
     sealed interface State {
@@ -287,6 +287,9 @@ class LocalWhisper(
 
     /** The loaded model, loading it if needed; a failed load gets one more go before the error reaches you. */
     private suspend fun loaded(app: Backend?): Model {
+        // Only a model on the phone loads here: the download is Settings' to start (a retry
+        // does not set off 874 MB). One under way is waited for.
+        if (model == null && preparation == null && !isDownloaded) throw VoiceException(Words.Res(R.string.voice_download_first))
         waiting++
         try {
             prepare(app)
@@ -319,16 +322,23 @@ class LocalWhisper(
         val started = System.nanoTime()
         val langs = languages()
         val threads = Speech.threads(Runtime.getRuntime().availableProcessors())
-        var (text, language) = onThread(cancel = m::abort) { m.transcribe(samples, if (langs.size == 1) langs[0] else "auto", threads) }
-            ?: throw CancellationException("stopped")
-        if (langs.size > 1 && language !in langs) {
-            text = (onThread(cancel = m::abort) { m.transcribe(samples, langs[0], threads) } ?: throw CancellationException("stopped")).first
-        }
+        var (text, language) = whisper(m, samples, if (langs.size == 1) langs[0] else "auto", threads)
+        if (langs.size > 1 && language !in langs) text = whisper(m, samples, langs[0], threads).first
         val took = (System.nanoTime() - started) / 1e9
         val seconds = samples.size.toDouble() / Speech.RATE
         timings += "decode %.1f s of audio in %.1f s\n".format(seconds, took)
         Log.i("mau", "whisper: %.1f s of audio in %.1f s, %d threads".format(seconds, took, threads))
         return Speech.clean(text)
+    }
+
+    private var calls = 0L
+
+    /** One transcription on the model's thread, stopped when the coroutine is cancelled. */
+    private suspend fun whisper(m: Model, samples: FloatArray, language: String, threads: Int): Pair<String, String> {
+        val call = ++calls
+        return onThread(cancel = { m.abort(call) }) { m.transcribe(samples, language, threads, call) }
+            // Only a cancelled call is stopped, and its result goes nowhere.
+            ?: throw CancellationException("stopped")
     }
 
     /**
@@ -384,8 +394,8 @@ class LocalWhisper(
         val WHISPER: (File) -> Model = { f ->
             val w = Whisper.load(f)
             object : Model {
-                override fun transcribe(samples: FloatArray, language: String, threads: Int) = w.transcribe(samples, language, threads)
-                override fun abort() = w.abort()
+                override fun transcribe(samples: FloatArray, language: String, threads: Int, call: Long) = w.transcribe(samples, language, threads, call)
+                override fun abort(call: Long) = w.abort(call)
                 override fun close() = w.close()
             }
         }

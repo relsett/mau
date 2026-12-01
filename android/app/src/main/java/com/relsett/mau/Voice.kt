@@ -134,7 +134,8 @@ class VoiceSettings(private val prefs: VoicePrefs, private val secrets: SecretSt
 
     fun setApiKey(k: String) {
         _apiKey.value = k
-        secrets?.write(k, keyAccount)
+        // Not kept (the Keystore failing for a moment): it stays for this run, and is written with the next change.
+        if (secrets?.write(k, keyAccount) == false) Log.i("mau", "voice: the key was not kept")
     }
 
     fun setSendAtOnce(on: Boolean) {
@@ -250,6 +251,8 @@ class Dictation(
         // A day later it is no longer what you meant to say.
         for (f in files) if (now() - f.lastModified() > day) f.delete()
         leftover = files.filter { it.exists() && now() - it.lastModified() <= day && it.length() > 8_000 }.maxByOrNull { it.lastModified() }
+        // The app was stopped while recording: its header still says there is nothing in it.
+        leftover?.let { runCatching { Wav.repair(it) } }
         publish()
     }
 
@@ -438,9 +441,9 @@ class Dictation(
                 publish()
                 if (kept != null) kept.keep(take, text, engine, app) else take.delete()
                 if (text.isNotEmpty()) deliver(text, session, job)
-            } catch (e: CancellationException) {
-                throw e
             } catch (e: Throwable) {
+                // Cancelled (Cancel, or the app let it go): nothing to say. A stop it did not ask for is a failure.
+                if (e is CancellationException && !isActive) throw e
                 Log.i("mau", "dictation: transcription failed: ${e.javaClass.simpleName}")
                 if (jobs[session]?.id != job.id) return@launch
                 job.phase = Phase.Failed(Words.of(e))
@@ -654,10 +657,11 @@ object OpenRouter {
             val text = (if (status >= 400) conn.errorStream else conn.inputStream)?.use { String(it.readBytes()) } ?: ""
             val json = runCatching { JSONObject(text) }.getOrNull()
             if (status >= 300) {
-                val message = json?.optJSONObject("error")?.optString("message")?.takeIf { it.isNotEmpty() } ?: "HTTP $status"
+                val message = (json?.optJSONObject("error")?.opt("message") as? String)?.takeIf { it.isNotEmpty() } ?: "HTTP $status"
                 throw VoiceException(Words.Text("OpenRouter: $message"))
             }
-            val content = json?.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.optString("content") ?: ""
+            // `opt`, not `optString`: Android's turns a JSON null into "null".
+            val content = json?.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.opt("content") as? String ?: ""
             Speech.clean(content)
         } finally {
             conn.disconnect()

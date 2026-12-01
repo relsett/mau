@@ -48,11 +48,11 @@ class LocalWhisperTest {
     private class Stand(var detected: String = "en", var text: String = " Run the tests. ") : LocalWhisper.Model {
         val asked = mutableListOf<String>()
         var closed = false
-        override fun transcribe(samples: FloatArray, language: String, threads: Int): Pair<String, String> {
+        override fun transcribe(samples: FloatArray, language: String, threads: Int, call: Long): Pair<String, String> {
             asked += language
             return text to (if (language == "auto") detected else language)
         }
-        override fun abort() {}
+        override fun abort(call: Long) {}
         override fun close() {
             closed = true
         }
@@ -209,8 +209,38 @@ class LocalWhisperTest {
             w.transcribe(null, take())
             throw AssertionError("transcribed")
         } catch (e: VoiceException) {
-            assertEquals(Words.Res(R.string.voice_connect_first), e.words)
+            assertEquals(Words.Res(R.string.voice_download_first), e.words)
         }
+        // And nothing was set off to fetch it.
+        assertEquals(LocalWhisper.State.NotDownloaded, w.state.value)
+    }
+
+    /** A stopped call returns nothing; a failure is said, and is not taken for a stop. */
+    @Test fun aStopIsForItsOwnCallOnly() = onMain {
+        val model = File.createTempFile("model", ".bin")
+        var stopped = -1L
+        val failing = object : LocalWhisper.Model {
+            var fail = true
+            override fun transcribe(samples: FloatArray, language: String, threads: Int, call: Long): Pair<String, String>? {
+                if (stopped == call) return null
+                if (fail) throw IllegalStateException("whisper.cpp failed")
+                return "ok" to language
+            }
+            override fun abort(call: Long) {
+                stopped = call
+            }
+            override fun close() {}
+        }
+        val w = LocalWhisper(dir, prefs, scope, { VoiceEngine.LOCAL }, { false }, loader = { failing }, override = model, languages = { listOf("en") })
+        // It fails twice (a reload and one more go): the error, not a cancellation.
+        try {
+            w.transcribe(null, take())
+            throw AssertionError("transcribed")
+        } catch (e: IllegalStateException) {
+            assertEquals("whisper.cpp failed", e.message)
+        }
+        failing.fail = false
+        assertEquals("ok", w.transcribe(null, take()))
     }
 
     companion object {

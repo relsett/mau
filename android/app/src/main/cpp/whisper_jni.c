@@ -14,8 +14,11 @@
 
 typedef struct {
     struct whisper_context *ctx;
-    /// Set by `abort`: whisper.cpp asks between steps and stops.
-    atomic_bool abort;
+    /// The transcription running now and the last one stopped, by the numbers Whisper.kt gives
+    /// them: whisper.cpp asks between steps whether they are the same. A stop for one that has
+    /// not started yet stops it as it starts; one for an earlier call touches nothing.
+    atomic_llong running;
+    atomic_llong stopped;
 } mau_whisper;
 
 /// whisper.cpp's warnings and errors to logcat; its chatter (model sizes, timings) is left out.
@@ -26,7 +29,8 @@ static void on_log(enum ggml_log_level level, const char *text, void *user) {
 }
 
 static bool should_abort(void *user) {
-    return atomic_load(&((mau_whisper *) user)->abort);
+    mau_whisper *w = (mau_whisper *) user;
+    return atomic_load(&w->stopped) == atomic_load(&w->running);
 }
 
 JNIEXPORT jlong JNICALL
@@ -48,19 +52,21 @@ Java_com_relsett_mau_WhisperNative_load(JNIEnv *env, jobject thiz, jstring path)
         return 0;
     }
     w->ctx = ctx;
-    atomic_init(&w->abort, false);
+    atomic_init(&w->running, 0);
+    atomic_init(&w->stopped, -1);
     return (jlong) (intptr_t) w;
 }
 
-/// The text of `samples` (16 kHz mono, -1…1) as UTF-8, or null if whisper.cpp failed or was
-/// stopped. `language`: a Whisper code ("en"), or "auto" to detect it (`lang` says which).
+/// The text of `samples` (16 kHz mono, -1…1) as UTF-8, or null if whisper.cpp failed or call
+/// number `call` was stopped. `language`: a Whisper code ("en"), or "auto" to detect it (`language`
+/// below says which).
 JNIEXPORT jbyteArray JNICALL
-Java_com_relsett_mau_WhisperNative_transcribe(JNIEnv *env, jobject thiz, jlong handle, jfloatArray samples,
+Java_com_relsett_mau_WhisperNative_transcribe(JNIEnv *env, jobject thiz, jlong handle, jlong call, jfloatArray samples,
                                               jstring language, jint threads, jint audio_ctx) {
     (void) thiz;
     mau_whisper *w = (mau_whisper *) (intptr_t) handle;
     if (w == NULL) return NULL;
-    atomic_store(&w->abort, false);
+    atomic_store(&w->running, call);
     const char *lang = (*env)->GetStringUTFChars(env, language, NULL);
     if (lang == NULL) return NULL;
     jsize n = (*env)->GetArrayLength(env, samples);
@@ -88,7 +94,7 @@ Java_com_relsett_mau_WhisperNative_transcribe(JNIEnv *env, jobject thiz, jlong h
     int rc = whisper_full(w->ctx, params, pcm, n);
     (*env)->ReleaseFloatArrayElements(env, samples, pcm, JNI_ABORT);
     (*env)->ReleaseStringUTFChars(env, language, lang);
-    if (rc != 0 || atomic_load(&w->abort)) return NULL;
+    if (rc != 0 || atomic_load(&w->stopped) == call) return NULL;
 
     size_t len = 0;
     int segments = whisper_full_n_segments(w->ctx);
@@ -115,12 +121,13 @@ Java_com_relsett_mau_WhisperNative_language(JNIEnv *env, jobject thiz, jlong han
     return l == NULL ? NULL : (*env)->NewStringUTF(env, l);
 }
 
+/// Stops call number `call`, under way or still to come.
 JNIEXPORT void JNICALL
-Java_com_relsett_mau_WhisperNative_abort(JNIEnv *env, jobject thiz, jlong handle) {
+Java_com_relsett_mau_WhisperNative_abort(JNIEnv *env, jobject thiz, jlong handle, jlong call) {
     (void) env;
     (void) thiz;
     mau_whisper *w = (mau_whisper *) (intptr_t) handle;
-    if (w != NULL) atomic_store(&w->abort, true);
+    if (w != NULL) atomic_store(&w->stopped, call);
 }
 
 JNIEXPORT void JNICALL
