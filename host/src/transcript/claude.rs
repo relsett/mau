@@ -246,7 +246,8 @@ impl TailMeta {
             } else if out.starts_with("Monitor started (task") {
                 between(out, "(task", ",")
             } else if out.starts_with("Async agent launched") {
-                between(out, "agentId:", " ")
+                // "agentId: <id> (…)": the id is the word after the colon.
+                out.split_once("agentId:").and_then(|(_, rest)| rest.split_whitespace().next())
             } else {
                 continue;
             };
@@ -419,6 +420,12 @@ mod tests {
         m.read(Kind::Claude, &result("t4", "Monitor started (task m2, expires in 5m)"));
         assert_eq!(m.background.len(), 1);
         m.read(Kind::Claude, &json!({"type":"queue-operation","content":"<task-notification>\n<task-id>m2</task-id>\n<summary>Monitor event</summary>\n<event>[Monitor expired after 5m with no events delivered.]</event>\n</task-notification>"}));
+        assert!(m.background.is_empty());
+        // An agent that handed its report back is said to have ended by its id alone.
+        m.read(Kind::Claude, &use_("t5", "Agent", json!({"description":"Port the list","run_in_background":true})));
+        m.read(Kind::Claude, &result("t5", "Async agent launched successfully. (internal)\nagentId: a2cf (internal ID)\nThe agent is working in the background."));
+        assert_eq!(texts(&m), [("Port the list".to_string(), "agent".to_string())]);
+        m.read(Kind::Claude, &json!({"type":"attachment","attachment":{"type":"queued_command","prompt":"<task-notification>\n<task-id>a2cf</task-id>\n<status>completed</status>\n<summary>Agent \"Port the list\" finished</summary>\n</task-notification>"}}));
         assert!(m.background.is_empty());
     }
 
