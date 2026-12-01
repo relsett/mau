@@ -1,0 +1,48 @@
+package com.relsett.mau
+
+import android.content.Intent
+
+/**
+ * How the app was launched: as you open it, or as a test asks (debug builds only, by intent
+ * extras named like the iOS app's launch environment).
+ */
+data class Launch(
+    /** MAU_DEMO=1: the demo, with no computer (UI tests, screenshots). */
+    val demo: Boolean = false,
+    /** MAU_DEMO_EMPTY=1: the demo paired, with nothing running yet. */
+    val demoEmpty: Boolean = false,
+    /** MAU_DEMO_LOST=1: the demo's computer stops answering. */
+    val demoLost: Boolean = false,
+    /** MAU_UNPAIRED=1: the pairing screen, whatever this phone has paired (nothing of it changes). */
+    val unpaired: Boolean = false,
+    /** MAU_TICKET: a test host's code, paired under a test identity and not kept. */
+    val ticket: String? = null,
+    /** MAU_TICKET2 and its name: a second test host. */
+    val ticket2: String? = null,
+    val ticket2Name: String? = null,
+    /** MAU_ADMISSION_MS: how long a new computer has to let the phone in (tests of "no answer"). */
+    val admissionMs: Long? = null,
+) {
+    /** A test's launch: a model of its own, never the one kept. */
+    val isTest: Boolean get() = this != Launch()
+
+    /** Pairs and forgets only under a test identity, and keeps nothing. */
+    val testMode: Boolean get() = unpaired || ticket != null || ticket2 != null
+
+    companion object {
+        fun from(intent: Intent?): Launch {
+            if (!BuildConfig.DEBUG || intent == null) return Launch()
+            fun on(name: String) = intent.getStringExtra(name) == "1"
+            return Launch(
+                demo = on("MAU_DEMO"),
+                demoEmpty = on("MAU_DEMO_EMPTY"),
+                demoLost = on("MAU_DEMO_LOST"),
+                unpaired = on("MAU_UNPAIRED"),
+                ticket = intent.getStringExtra("MAU_TICKET")?.takeIf { Tickets.parse(it) != null },
+                ticket2 = intent.getStringExtra("MAU_TICKET2")?.takeIf { Tickets.parse(it) != null },
+                ticket2Name = intent.getStringExtra("MAU_TICKET2_NAME"),
+                admissionMs = intent.getStringExtra("MAU_ADMISSION_MS")?.toLongOrNull(),
+            )
+        }
+    }
+}
