@@ -137,6 +137,24 @@ class SessionListTest {
         root.deleteRecursively()
     }
 
+    @Test fun aComputerListingNothingKeepsWhatYouRead() {
+        val root = Files.createTempDirectory("prune2").toFile()
+        val host = "0123456789abcdef"
+        val mac = MacStorage("1111111111111111", root)
+        val server = MacStorage(host, root)
+        val list = SessionList { ByteArray(0) }
+        list.extraStorages = { listOf(server) }
+        list.use(mac)
+        val far = HostID.qualify("tmux:%1", host)
+        val t = 1_000_000L
+        list.didList(listOf(s("a"), s(far)), now = t)
+        // The primary is starting up and lists nothing; the server still lists its session.
+        for (i in 1..4) list.didList(listOf(s(far)), now = t + i * 61_000L)
+        assertEquals(setOf("a"), mac.seen.keys)
+        assertEquals(setOf(far), server.seen.keys)
+        root.deleteRecursively()
+    }
+
     @Test fun aSessionThatJustStoppedStaysWorkingAMoment() {
         val list = SessionList()
         list.set(listOf(s("a", status = Status.WORKING)), now = 1_000)

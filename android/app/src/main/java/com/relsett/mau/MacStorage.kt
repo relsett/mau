@@ -28,15 +28,27 @@ class MacStorage(
 
     // What you have read, and the sessions it is kept for (ios/App/MacStorage.swift)
 
+    // Read once, then kept in memory: every list from the computer asks, on the main thread.
+    private var seenKept: Map<String, Long>? = null
+    private var missingKept: Map<String, Long>? = null
+
     /** When you last saw each session's newest agent message (unix ms). */
     var seen: Map<String, Long>
-        get() = readTimes("seen")
-        set(value) = writeTimes("seen", value)
+        get() = seenKept ?: readTimes("seen").also { seenKept = it }
+        set(value) {
+            if (wiped || value == seen) return
+            seenKept = value
+            writeTimes("seen", value)
+        }
 
     /** Sessions with something kept here that the computer stopped listing, and since when (unix ms). */
     private var missing: Map<String, Long>
-        get() = readTimes("missing")
-        set(value) = writeTimes("missing", value)
+        get() = missingKept ?: readTimes("missing").also { missingKept = it }
+        set(value) {
+            if (wiped || value == missing) return
+            missingKept = value
+            writeTimes("missing", value)
+        }
 
     /**
      * A session in `alive` is not missing any more. Called with every list the computer sends,
@@ -107,6 +119,8 @@ class MacStorage(
     /** Everything about this computer. */
     fun wipe() {
         wiped = true
+        seenKept = emptyMap()
+        missingKept = emptyMap()
         dataDir.deleteRecursively()
     }
 

@@ -189,13 +189,19 @@ class SessionList(
      * still starting up, not every session ended.
      */
     private fun prune(list: List<SessionInfo>, now: Long) {
-        val storages = allStorages
-        if (storages.isEmpty() || list.isEmpty()) return
-        val alive = list.mapTo(HashSet()) { it.id }
-        for (st in storages) st.present(alive)
+        val primary = storage
+        // Each computer by its own part of the list: one with none says nothing (it may be
+        // starting up) while the others still list theirs.
+        val parts = allStorages.mapNotNull { st ->
+            val mine = if (st === primary) null else st.mac
+            val alive = list.filter { HostID.host(it.id) == mine }.mapTo(HashSet()) { it.id }
+            if (alive.isEmpty()) null else st to alive
+        }
+        if (parts.isEmpty()) return
+        for ((st, alive) in parts) st.present(alive)
         if (prunedAt?.let { now - it <= 60_000 } == true) return
         prunedAt = now
-        val gone = storages.flatMap { it.prune(alive, now) }
+        val gone = parts.flatMap { (st, alive) -> st.prune(alive, now) }
         if (gone.isNotEmpty()) _lastSeen.value = _lastSeen.value - gone.toSet()
     }
 

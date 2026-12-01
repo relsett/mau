@@ -108,11 +108,15 @@ private object CatSheets {
         decoded[key]?.let { return it }
         LaunchedEffect(key) {
             if (!loading.add(key)) return@LaunchedEffect
-            val img = withContext(Dispatchers.Default) { decode(resources, moment.res) }
-            // The other appearance's sheet goes.
-            decoded.keys.filter { it.second != dark }.forEach { decoded.remove(it) }
-            loading.remove(key)
-            img?.let { decoded[key] = it }
+            // The cat that asked may leave before the sheet is ready: the next one asks again.
+            try {
+                val img = withContext(Dispatchers.Default) { decode(resources, moment.res) }
+                // The other appearance's sheet goes.
+                decoded.keys.filter { it.second != dark }.forEach { decoded.remove(it) }
+                img?.let { decoded[key] = it }
+            } finally {
+                loading.remove(key)
+            }
         }
         return null
     }

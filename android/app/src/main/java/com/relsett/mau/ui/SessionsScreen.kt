@@ -72,7 +72,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -120,6 +119,7 @@ import com.relsett.mau.core.MauException
 import com.relsett.mau.core.SessionInfo
 import com.relsett.mau.core.Status
 import com.relsett.mau.sortMs
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Calendar
@@ -153,8 +153,7 @@ fun SessionsScreen(
     val primaryName by model.primaryName.collectAsState()
     val p = LocalPalette.current
     val context = LocalContext.current
-    val prefs = remember { ListPrefs.of(context) }
-    val scope = rememberCoroutineScope()
+    val prefs = remember { ListPrefs.of(context, demo = model.isDemo) }
     var query by rememberSaveable { mutableStateOf("") }
     var confirmForget by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<Pair<String, String>?>(null) }
@@ -381,13 +380,8 @@ fun SessionsScreen(
             confirmButton = {
                 TextButton({
                     renaming = null
-                    scope.launch {
-                        try {
-                            model.rename(id, name.trim())
-                        } catch (e: Exception) {
-                            failure = R.string.list_rename_failed to e
-                        }
-                    }
+                    // Unchanged, the agent's own title stays its own (not pinned as a name).
+                    if (name.trim() != title) act(model, R.string.list_rename_failed, { failure = it }) { model.rename(id, name.trim()) }
                 }, Modifier.testTag("rename-save")) { Text(stringResource(R.string.save)) }
             },
             dismissButton = { TextButton({ renaming = null }) { Text(stringResource(R.string.cancel)) } },
@@ -400,13 +394,7 @@ fun SessionsScreen(
             confirmButton = {
                 TextButton({
                     closing = null
-                    scope.launch {
-                        try {
-                            model.close(s.id)
-                        } catch (e: Exception) {
-                            failure = R.string.list_close_failed to e
-                        }
-                    }
+                    act(model, R.string.list_close_failed, { failure = it }) { model.close(s.id) }
                 }, Modifier.testTag("confirm-close")) { Text(stringResource(R.string.list_close_session), color = p.danger) }
             },
             dismissButton = { TextButton({ closing = null }) { Text(stringResource(R.string.cancel)) } },
@@ -419,6 +407,22 @@ fun SessionsScreen(
             text = { Text(failureText(e)) },
             confirmButton = { TextButton({ failure = null }) { Text(stringResource(R.string.list_ok)) } },
         )
+    }
+}
+
+/**
+ * Asks a computer for something in the model's scope, so that leaving the list (a session opened
+ * meanwhile) does not cancel it; a failure is said, under `title`.
+ */
+private fun act(model: AppModel, title: Int, failed: (Pair<Int, Throwable>) -> Unit, ask: suspend () -> Unit) {
+    model.scope.launch {
+        try {
+            ask()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            failed(title to e)
+        }
     }
 }
 

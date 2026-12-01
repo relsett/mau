@@ -72,10 +72,21 @@ class DemoBackend(private val list: SessionList, private val ru: Boolean) : Back
 
     /** The new name shows at once; an empty one gives back the agent's own. */
     override suspend fun rename(session: String, title: String) {
-        val own = Demo.make(ru).first.firstOrNull { it.id == session }?.title ?: return
+        val (host, id) = HostID.split(session)
+        val own = (if (host == null) Demo.make(ru).first else Demo.server(ru)).firstOrNull { it.id == id }?.title ?: return
+        val h = hosts().firstOrNull { it.host == host }
+        if (h != null) h.didList(h.sessions.map { if (it.id == id) it.copy(title = title.ifEmpty { own }) else it })
         list.set(list.sessions.value.map { if (it.id == session) it.copy(title = title.ifEmpty { own }) else it })
     }
-    override suspend fun close(session: String) = list.remove(session)
+    override suspend fun close(session: String) {
+        val (host, id) = HostID.split(session)
+        // The second computer lists it no more either.
+        hosts().firstOrNull { it.host == host }?.let { h -> h.didList(h.sessions.filterNot { it.id == id }) }
+        list.remove(session)
+    }
+
+    /** The demo's other computers (MAU_DEMO_HOSTS). */
+    var hosts: () -> List<ExtraHost> = { emptyList() }
     override suspend fun folders() = Demo.folders
 
     override suspend fun agentModels(host: String?) = listOf(
@@ -122,6 +133,7 @@ class DemoBackend(private val list: SessionList, private val ru: Boolean) : Back
         /** MAU_DEMO_HOSTS: a second computer with sessions of its own. */
         fun stageHost(model: AppModel, ru: Boolean) {
             model.addDemoHost("MacBook", Demo.t(ru, "Server", "Сервер"), Demo.server(ru))
+            (model.backend as? DemoBackend)?.hosts = { model.extras.value }
         }
     }
 }
