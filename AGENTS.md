@@ -55,6 +55,7 @@ scripts/test-watch                                             # watch UI tests 
 scripts/phone-test -b MauPhoneTour                             # the tour on the real iPhone
 scripts/in-flight                                              # other branches and overlaps
 scripts/build-android-core && scripts/test-android            # Android: core, then UI tests on the phone (adb)
+scripts/build-android-whisper                                  # Android: whisper.cpp for dictation (once per worktree)
 ```
 
 - Builds take our relay's token from `MAU_RELAY_TOKEN` or `~/.config/mau/relay-token`; without

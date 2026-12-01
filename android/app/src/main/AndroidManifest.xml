@@ -5,6 +5,9 @@
     <!-- The pairing code's QR. Without a camera, the code is pasted. -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
+    <!-- Dictation. Without a microphone, there is the keyboard. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
     <!-- No backups: the phone's identities and what is kept of the sessions stay on this phone. -->
     <application

@@ -22,10 +22,12 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         model.wake()
+        Voice.get(this).foreground(model.demo.value ?: model)
     }
 
     override fun onStop() {
         super.onStop()
         model.didEnterBackground()
+        Voice.get(this).background()
     }
 }

@@ -32,6 +32,14 @@ data class Launch(
     val demoSlowRecent: Boolean = false,
     /** MAU_OPEN_ROUTE: a screen over the sessions at once (`Routes`: "new?folder=…", "relays"), for checks against a real computer. */
     val openRoute: String? = null,
+    /** MAU_FAKE_DICTATION="<text>|<seconds>": no microphone, every take is that text after a while. */
+    val fakeDictation: String? = null,
+    /** MAU_DEMO_MODEL=1: the demo's computer fetches a stand-in speech model (DemoModel.kt). */
+    val demoModel: Boolean = false,
+    /** MAU_TRANSCRIBE_FILE=<wav>: transcribe it twice with Whisper on the phone, into transcribe.txt. */
+    val transcribeFile: String? = null,
+    /** MAU_WHISPER_MODEL=<ggml file>: Whisper on the phone with that model, not the one from the Mac. */
+    val whisperModel: String? = null,
 ) {
     /** A test's launch: a model of its own, never the one kept. */
     val isTest: Boolean get() = this != Launch()
@@ -57,6 +65,10 @@ data class Launch(
                 trace = on("MAU_TRACE"),
                 demoSlowRecent = on("MAU_DEMO_SLOW_RECENT"),
                 openRoute = intent.getStringExtra("MAU_OPEN_ROUTE"),
+                fakeDictation = intent.getStringExtra("MAU_FAKE_DICTATION"),
+                demoModel = on("MAU_DEMO_MODEL"),
+                transcribeFile = intent.getStringExtra("MAU_TRANSCRIBE_FILE"),
+                whisperModel = intent.getStringExtra("MAU_WHISPER_MODEL"),
             )
         }
     }
