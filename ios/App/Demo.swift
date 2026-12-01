@@ -113,6 +113,26 @@ final class DemoBackend: Backend {
     func fetchModelFile(_ name: String, path: String, offset: UInt64, dest: String, progress: CopyProgress) async throws -> UInt64 { throw MauError.Unreachable }
     func keepDictation(id: String, at: Int64, text: String, engine: String, path: String) async throws { throw MauError.Unreachable }
 
+    /// The demo's computer "reads" every take as the same request, after a moment; with
+    /// MAU_FAKE_DICTATION, as that says (its speech model first, if it says so).
+    func transcribe(_ path: String, for session: String, languages: [String], listener: TranscribeListener) async throws -> Heard {
+        var text = Demo.t("Run the tests again and tell me which ones failed.", "Запусти тесты ещё раз и скажи, какие упали.")
+        var seconds = 1.2
+        #if DEBUG
+        if let fake = Dictation.fake {
+            let steps = Int(fake.ready * 10)
+            for i in 0..<steps {
+                listener.preparing(done: UInt64(i * 100), total: UInt64(steps * 100))
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            (text, seconds) = (fake.text, fake.seconds)
+        }
+        #endif
+        listener.transcribing()
+        try await Task.sleep(for: .seconds(seconds))
+        return Heard(text: text, language: Demo.ru ? "ru" : "en")
+    }
+
     /// Sets the stage: the sessions, their chats, limits, and what the launch environment asks
     /// for (MAU_DEMO_FORM, _BURST, _LOST, _OPEN, _LIVE, _DICTATION).
     static func stage(_ model: AppModel) {

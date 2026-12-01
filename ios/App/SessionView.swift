@@ -443,6 +443,16 @@ private struct Composer: View {
                     let whisper = LocalWhisper.shared
                     if VoiceSettings.shared.engine == .local, whisper.loading, whisper.compiling {
                         SpeechModelProgress(compact: true)
+                    } else if let ready = dictation.preparing(for: store.id) {
+                        // The computer's first take: it downloads its speech model.
+                        capsule {
+                            Loader(size: 16)
+                            Text("Getting the speech model ready on your computer… \(Int(ready * 100))%")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                                .accessibilityIdentifier("computer-preparing")
+                        }
                     } else {
                         capsule {
                             Loader(size: 16)
