@@ -96,7 +96,7 @@ class SessionStore(val id: String, val storage: MacStorage?) {
             // Whatever was in flight when the app died did not get a confirmation. One still on
             // its way in this run (this store was let go and made again meanwhile) is not failed:
             // its delivery reports to this store when it ends.
-            outbox = unseenLong(saved.map { o -> if (o.deliveredAt == null && o.id !in inFlight) o.copy(failed = true) else o })
+            outbox = saved.map { o -> if (o.deliveredAt == null && o.id !in inFlight) o.copy(failed = true) else o }
         }
     }
 
@@ -215,19 +215,27 @@ class SessionStore(val id: String, val storage: MacStorage?) {
                 val said = normalized(item.text)
                 // Also one already said not to be in the chat: its copy came late after all.
                 val i = box.indexOfFirst { o -> o.deliveredAt != null && item.atMs >= since(o) && same(normalized(o.text), said) }
-                if (i < 0) {
-                    // Not one of these: written well after a message was sent, it says the agent
-                    // passed that one by (it takes messages in order).
-                    box = box.map { o -> if (item.atMs > since(o) + 8_000) unseen(o) else o }.toMutableList()
+                if (i >= 0) {
+                    val taken = box.removeAt(i)
+                    taken.images?.takeIf { it.isNotEmpty() }?.let { attachments = attachments + (item.idx to it) }
+                    tookOver += item.idx
+                    // The computer took these before this one, and the agent takes messages in order: it passed these by.
+                    box = box.map { o -> if ((o.deliveredAt ?: Long.MAX_VALUE) < (taken.deliveredAt ?: 0) && item.atMs > since(o) + 8_000) unseen(o) else o }.toMutableList()
                     continue
                 }
-                val taken = box.removeAt(i)
-                taken.images?.takeIf { it.isNotEmpty() }?.let { attachments = attachments + (item.idx to it) }
-                tookOver += item.idx
-                // A message of yours sent after these came first: the agent passed these by.
-                box = box.map { o -> if ((o.sentAt ?: 0) < (taken.sentAt ?: 0) && item.atMs > since(o) + 8_000) unseen(o) else o }.toMutableList()
+                // Went in one with others (queued ones taken together, or one joined to a prompt
+                // Claude put back after Stop, by an older host): this copy is theirs.
+                val theirs = box.filter { o -> o.deliveredAt != null && item.atMs >= since(o) && within(normalized(o.text), said) }.map { it.id }.toSet()
+                if (theirs.isNotEmpty()) {
+                    box.removeAll { it.id in theirs }
+                    tookOver += item.idx
+                    continue
+                }
+                // Not one of these: written well after a message was sent, it says the agent passed that one by.
+                box = box.map { o -> if (item.atMs > since(o) + 8_000) unseen(o) else o }.toMutableList()
             }
-            updateOutbox(unseenLong(box))
+            // A turn may hold a queued message back for long.
+            updateOutbox(if (status == Status.WORKING) box else unseenLong(box))
         }
         var needsSort = false
         for (item in new) {
@@ -367,9 +375,9 @@ class SessionStore(val id: String, val storage: MacStorage?) {
         var notInChat = "It didn't reach the chat."
 
         /**
-         * A message the computer has that the chat passed by (a dialog took the keys, it went joined
-         * to a prompt Claude put back after Stop, or it was rewritten), or that it has not shown for
-         * a quarter of an hour, will not show any more: it says so and offers Retry, Edit and Delete,
+         * A message the computer has that the chat passed by (a dialog took the keys, or it was
+         * rewritten), or that it has not shown for a quarter of an hour while the agent was not
+         * working, will not show any more: it says so and offers Retry, Edit and Delete,
          * rather than sitting as "Sent" under everything newer. A copy that still comes takes its place.
          */
         private fun unseen(o: Outgoing): Outgoing = if (o.deliveredAt == null || o.failed) o else o.copy(failed = true, error = notInChat)
@@ -379,6 +387,13 @@ class SessionStore(val id: String, val storage: MacStorage?) {
 
         /** Photo paths and "[Image #1]" marks do not count: the transcript has one where we had the other. */
         private fun normalized(s: String): String = Uploads.strip(s).first.split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ")
+
+        /**
+         * `a` is one of the messages that went in `b`: a whole run of its words, or its end (a message
+         * typed after another text without a break; long enough not to be any word's end).
+         */
+        private fun within(a: String, b: String): Boolean =
+            a.isNotEmpty() && a != b && (" $b ".contains(" $a ") || (a.length > 10 && b.endsWith(a)))
 
         private fun same(a: String, b: String): Boolean =
             a == b || (a.length > 40 && b.startsWith(a.take(60))) || (b.length > 40 && a.startsWith(b.take(60)))

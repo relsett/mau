@@ -154,8 +154,9 @@ const OMP: &[(&str, &str)] = &[
 /// How many Ctrl+U presses empty an input box whose first row starts with `marker` on the
 /// screen `lines`. Ctrl+U deletes back to the start of a row as shown (a wrapped line takes one
 /// per row) and, at the start of a row, the line break before it: two per row, counted from
-/// the box down to the bottom of the screen (the footer too: a press too many does nothing).
-/// No box on screen: one, for a single line.
+/// the box down to the bottom of the screen (the footer too: a press too many does nothing),
+/// and one more. No box on screen: as for one row. The cursor is where the agent leaves it
+/// after Stop, at the end.
 pub fn clear_input_keys(lines: &[String], marker: &str) -> usize {
     let rows = lines.iter().rposition(|l| l.trim_start().starts_with(marker)).map_or(1, |at| lines.len() - at);
     (2 * rows + 1).min(CLEAR_MAX)
