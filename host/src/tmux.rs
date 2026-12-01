@@ -88,6 +88,13 @@ impl Tmux {
         Ok(())
     }
 
+    /// Ctrl+U `times` over, in one write.
+    pub async fn kill_rows(&self, pane: &str, times: usize) -> Result<()> {
+        let mut args = vec!["send-keys", "-t", pane];
+        args.extend(std::iter::repeat_n("C-u", times));
+        self.run(&args).await.map(|_| ())
+    }
+
     pub async fn key(&self, pane: &str, key: &str) -> Result<()> {
         let name = match key {
             "Enter" | "Escape" | "Up" | "Down" | "Tab" | "Right" | "Left" | "BTab" => key,

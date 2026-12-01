@@ -1040,6 +1040,7 @@ class AppModel(
             Trace.start(context, launch.trace)
             RemoteImages.dir = java.io.File(context.cacheDir, "remote-images")
             Uploads.root = java.io.File(context.noBackupFilesDir, "uploads")
+            SessionStore.notInChat = context.getString(R.string.not_in_chat)
             if (launch.demo) {
                 return demoModel(ru, launch.demoEmpty, launch.demoLost, launch.demoHosts, prefs, launch.demoSlowRecent, launch.demoFlags).also { m ->
                     m.openAtLaunch = launch.openRoute

@@ -685,7 +685,31 @@ async fn send_message(server: &Server, id: &str, text: &str, submit: bool) -> Re
         }
         tokio::time::sleep(Duration::from_millis(400)).await;
     }
+    // Only tidying: a box that could not be emptied still gets the message.
+    if submit && let Err(e) = clear_input(server, &s).await {
+        eprintln!("clear input: {e:#}");
+    }
     send_text(server, id, text, submit).await
+}
+
+/// Empties the agent's input box, so your message goes as itself: after Stop, Claude Code puts
+/// the stopped prompt back there (Oh My Pi the messages queued for the stopped turn), and what
+/// is typed next would be joined to it. Text typed at the Mac goes too: Claude Code keeps the
+/// presses together and gives it all back with Ctrl+Y.
+async fn clear_input(server: &Server, s: &Session) -> Result<()> {
+    let Some(marker) = kind_of(s).or_else(|| Kind::of(&s.info.agent)).and_then(Kind::input_box) else {
+        return Ok(());
+    };
+    let screen = screen_now(server, s).await;
+    // A dialog has the keys: no box to empty.
+    if screen::read(&screen, "").status == Status::Blocked {
+        return Ok(());
+    }
+    let lines: Vec<String> = screen.iter().map(Line::text).collect();
+    server.reg.backends.kill_rows(s, crate::agent::clear_input_keys(&lines, marker)).await?;
+    // The keys before the text, as typed.
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    Ok(())
 }
 
 /// The question form the session's transcript waits on (Claude's), as of now.
