@@ -78,7 +78,7 @@ class RelayList(private val store: SecretStore?, private val core: RelayCore = R
 
     fun isOurs(url: String) = url == ours
 
-    /** Adds `relay` (the same address again replaces its token). False if it is not a relay address. */
+    /** Adds `relay` (the same address again replaces its token). False if it is not a relay address, or could not be kept. */
     fun add(relay: Relay): Boolean {
         if (!ready()) return false
         val url = core.normalize(relay.url) ?: return false
@@ -91,8 +91,7 @@ class RelayList(private val store: SecretStore?, private val core: RelayCore = R
             val i = s.own.indexOfFirst { it.url == url }
             s.copy(own = if (i >= 0) s.own.toMutableList().also { it[i] = r } else s.own + r)
         }
-        changed()
-        return true
+        return changed()
     }
 
     fun remove(url: String) {
@@ -126,9 +125,11 @@ class RelayList(private val store: SecretStore?, private val core: RelayCore = R
         return runCatching { core.ticketWithRelay(ticket, Relay(relay.url, token)) }.getOrNull() ?: ticket
     }
 
-    private fun changed() {
-        store?.write(encode(_state.value), ACCOUNT)
+    /** Keeps the list; false if the store did not take it (the change stands until the app closes). */
+    private fun changed(): Boolean {
+        val kept = store?.write(encode(_state.value), ACCOUNT) ?: true
         onChange(all)
+        return kept
     }
 
     companion object {

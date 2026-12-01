@@ -77,4 +77,5 @@
     <string name="skip">Skip</string>
     <string name="guide_copy">Copy</string>
     <string name="send_to_computer">Send to computer</string>
+    <string name="relay_not_kept">Couldn\'t save the relay. Try again.</string>
 </resources>

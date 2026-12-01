@@ -18,6 +18,7 @@ import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavHostController
 import androidx.navigation.navArgument
+import com.relsett.mau.HostID
 import com.relsett.mau.Trace
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -116,7 +117,7 @@ private fun Workspace(model: AppModel) {
                 model,
                 openSettings = { nav.navigate(Routes.SETTINGS) },
                 onOpen = { id -> nav.navigate(Routes.session(id)) },
-                onNewSession = { host, folder, space -> nav.navigate(Routes.newSession(folder, space, host)) },
+                onNewSession = { host, folder, space -> nav.navigate(Routes.newSession(folder, space, host, groupName(model, host, folder, space))) },
             )
         }
         composable(Routes.SESSION) { entry ->
@@ -156,6 +157,14 @@ private fun Workspace(model: AppModel) {
         composable(Routes.SCAN) { Scanner(model, nav) }
         moreRoutes(model, nav)
     }
+}
+
+/** The name of the group a "New session here" comes from, for under New Session's title. */
+private fun groupName(model: AppModel, host: String?, folder: String?, space: String?): String? {
+    if (folder == null && space == null) return null
+    return model.sessions.value.firstOrNull { s ->
+        HostID.host(s.id) == host && (if (space != null) s.space == space else s.space == null && s.cwd.trimEnd('/') == folder?.trimEnd('/'))
+    }?.group?.ifEmpty { null }
 }
 
 /** New session, files, relays, licenses and the guide over the sessions. */

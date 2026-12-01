@@ -19,6 +19,7 @@ import com.relsett.mau.core.Watcher
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -147,6 +148,10 @@ class AgentFilesTest {
         assertNull(cache.cached("notes.md", "s2"))
         assertEquals(cache.folder("s1", "/srv/notes.md"), cache.folder("s2#sub", "/srv/notes.md"))
         assertEquals(cache.folder("s1", "a.md"), cache.folder("s1#toolu_1", "a.md"))
+        // The same path on another computer is another file.
+        val other = HostID.qualify("s1", "0123456789abcdef")
+        assertNotEquals(cache.folder("s1", "/srv/notes.md"), cache.folder(other, "/srv/notes.md"))
+        assertEquals(cache.folder(other, "/srv/notes.md"), cache.folder(HostID.qualify("s9#sub", "0123456789abcdef"), "/srv/notes.md"))
     }
 
     @Test fun theComputersRefusalStands() = runBlocking {
