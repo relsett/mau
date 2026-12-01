@@ -97,9 +97,15 @@ is AGPL.
   key only your phone holds (AES-256-GCM) and hands it to the push server, which passes it to
   Apple's push service (APNs). The phone's notification extension opens it. The push server and
   Apple see only ciphertext.
-- **Dictation.** Either on the iPhone with Whisper (WhisperKit; the computer downloads the model
-  from Hugging Face and copies it to the phone over the Mau link), or through OpenRouter with
-  your own API key.
+- **Dictation.** On the iPhone with Whisper (WhisperKit; the computer downloads the model
+  from Hugging Face and copies it to the phone over the Mau link); on the computer, where the
+  phone sends the recording over the Mau link and `mau-host` runs Whisper itself (whisper.cpp,
+  Metal on a Mac, the CPU on Linux); or through OpenRouter with your own API key. For the
+  computer's own Whisper the host downloads large-v3 turbo (one 874 MB file, pinned and checked
+  against its SHA-256) at the first dictation into `~/Library/Application Support/Mau/Models`
+  (Linux: `~/.local/share/mau/models`); it takes about 1 GB of memory while loaded and is let go
+  after 10 minutes without dictation. On Linux it needs AVX2 (x86_64) or ARMv8.2 with dot
+  product (arm64).
 
 | Directory | What |
 |---|---|
@@ -172,7 +178,8 @@ You need an Apple-silicon Mac with:
 - Xcode 26 or later;
 - Rust through [rustup](https://rustup.rs), with the iOS targets:
   `rustup target add aarch64-apple-ios aarch64-apple-ios-sim`;
-- [XcodeGen](https://github.com/yonaskolb/XcodeGen) and tmux: `brew install xcodegen tmux`;
+- [XcodeGen](https://github.com/yonaskolb/XcodeGen), tmux and CMake (the host builds whisper.cpp):
+  `brew install xcodegen tmux cmake`;
 - Go, only for the push server.
 
 ### The relay
@@ -223,7 +230,6 @@ JDK 17 or later, the Android SDK with the NDK, `cargo install cargo-ndk` and
 
 ```sh
 scripts/build-android-core        # mau-core for Android → android/app/src/main/{jniLibs,generated}
-scripts/build-android-whisper     # whisper.cpp for dictation (needs cmake) → android/app/src/main/whisperLibs
 cd android && ./gradlew installDebug
 (cd android && ./gradlew testDebugUnitTest)                     # unit tests on the JVM
 ANDROID_SERIAL=<device> scripts/test-android                   # UI tests on a phone or emulator (ONLY=DemoTest)
@@ -289,7 +295,8 @@ relay it uses.
   computer. Between them they travel end-to-end encrypted, directly or through the relay, which
   cannot read them.
 - Notifications are sealed on the computer; the push server and Apple carry only ciphertext.
-- Dictation runs on the iPhone unless you choose OpenRouter with your own key.
+- Dictation runs on the iPhone or on your computer unless you choose OpenRouter with your own
+  key. The computer keeps neither the recording nor its text (unless you turn on Keep recordings).
 - The app sends anonymous usage events (no identifiers, no content) to Aptabase in the EU;
   you can turn this off in Settings → Privacy ("Share anonymous statistics").
 

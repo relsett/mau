@@ -5,6 +5,23 @@ import android.icu.text.MeasureFormat
 import android.icu.util.Measure
 import android.icu.util.MeasureUnit
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animate
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.mutableFloatStateOf
+import kotlinx.coroutines.Job
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -58,7 +75,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -110,6 +126,7 @@ import com.relsett.mau.AppModel
 import com.relsett.mau.Connection
 import com.relsett.mau.Format
 import com.relsett.mau.HostID
+import com.relsett.mau.Holders
 import com.relsett.mau.LinkState
 import com.relsett.mau.R
 import com.relsett.mau.SessionList
@@ -127,10 +144,11 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * The sessions (ios/App/SessionsView.swift): Recent, what ran lately, the latest first; or
- * Workspaces, what needs you on top and the rest in their Herdr spaces and tmux folders. Above
- * them a search, the computers when there are several, and the accounts' limits once one runs
- * low. A tap opens a session (`onOpen`); a long press renames or closes it.
+ * The sessions (ios/App/SessionsView.swift): Recent, what ran lately, the latest first; or a
+ * holder's tab (`Holders`: Herdr, Codex, tmux), what needs you on top and the rest in the
+ * holder's own groups. Above them a search, the computers when there are several, and the
+ * accounts' limits once one runs low. A tap opens a session (`onOpen`); a long press renames or
+ * closes it. `prefs`: the tab, folds and computer kept, and the holders Settings hides.
  *
  * `onNewSession(host, folder, space)`: Start agent, + and "New session here" (all null: the
  * computer picked above the list, any folder).
@@ -139,6 +157,7 @@ import java.util.Locale
 @Composable
 fun SessionsScreen(
     model: AppModel,
+    prefs: ListPrefs,
     openSettings: () -> Unit,
     onOpen: (String) -> Unit = {},
     onNewSession: (host: String?, folder: String?, space: String?) -> Unit = { _, _, _ -> },
@@ -152,8 +171,6 @@ fun SessionsScreen(
     val extras by model.extras.collectAsState()
     val primaryName by model.primaryName.collectAsState()
     val p = LocalPalette.current
-    val context = LocalContext.current
-    val prefs = remember { ListPrefs.of(context, demo = model.isDemo) }
     var query by rememberSaveable { mutableStateOf("") }
     var confirmForget by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<Pair<String, String>?>(null) }
@@ -195,18 +212,32 @@ fun SessionsScreen(
 
     val status: (SessionInfo) -> Status = { model.list.steadyStatus(it) }
     val isUnread: (SessionInfo) -> Boolean = { model.list.isUnread(it, seen) }
-    val shown = remember(sessions, query, chosen) { sessions.filter { SessionList.matches(it, query) && onChosen(it) } }
+    val onHost = remember(sessions, chosen) { sessions.filter(::onChosen) }
+    // A holder hidden in Settings: its tab and its sessions, everywhere in the list.
+    val here = remember(onHost, prefs.hidden) {
+        val hidden = Holders.hiding(prefs.hidden, onHost)
+        onHost.filterNot { it.backend in hidden }
+    }
+    val holders = remember(here) { Holders.present(here) }
+    val current = ListPrefs.current(prefs.tab, holders)
+    val shown = remember(here, query, current) {
+        here.filter { SessionList.matches(it, query) && (current == ListPrefs.RECENT || it.backend == current) }
+    }
     val now = remember(sessions, tick, query) { System.currentTimeMillis() }
     val open: (String) -> Unit = { id ->
         model.markSeen(id)
         onOpen(id)
     }
 
+    // The card swiped open to its actions: one at a time, put back as the list scrolls.
+    var swiped by remember { mutableStateOf<String?>(null) }
     val rows: LazyListScope.(List<SessionInfo>, (SessionInfo) -> String?) -> Unit = { list, place ->
         items(list, key = { it.id }) { s ->
             val link = linkOf(s.id)
             SessionCard(
                 s, place(s), unread = isUnread(s), status = status(s), stale = link.lost, live = link.answers,
+                swiped = swiped == s.id,
+                onSwiped = { on -> if (on) swiped = s.id else if (swiped == s.id) swiped = null },
                 open = { open(s.id) },
                 rename = { renaming = s.id to Format.title(s.title) },
                 close = { closing = s },
@@ -217,7 +248,12 @@ fun SessionsScreen(
 
     val listState = rememberLazyListState()
     // While you scroll the list, nothing in it moves: the news waits for you to stop.
-    LaunchedEffect(listState) { snapshotFlow { listState.isScrollInProgress }.collect { model.list.freeze(it) } }
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress }.collect {
+            model.list.freeze(it)
+            if (it) swiped = null
+        }
+    }
     DisposableEffect(Unit) { onDispose { model.list.freeze(false) } }
 
     Box(Modifier.fillMaxSize()) {
@@ -262,7 +298,7 @@ fun SessionsScreen(
                 }
                 else -> {
                     item(key = "search") { SearchField(query) { query = it } }
-                    item(key = "tabs") { TabSwitch(prefs.tab, prefs::choose) }
+                    item(key = "tabs") { TabSwitch(holders, current, prefs::choose) }
                     if (extras.isNotEmpty()) item(key = "hosts") {
                         HostRow(chosen, prefs::pick) { chip ->
                             chip(stringResource(R.string.list_all_computers), "", null)
@@ -279,7 +315,7 @@ fun SessionsScreen(
                         item(key = "no-results") { Quiet(stringResource(R.string.list_no_results, query), "no-results") }
                     }
                     val place: (SessionInfo) -> String? = { it.group.ifEmpty { Format.folder(it.cwd) } }
-                    if (prefs.tab == ListPrefs.Tab.Recent) {
+                    if (current == ListPrefs.RECENT) {
                         // Every space's sessions from the last day in one list. A search looks everywhere.
                         val recent = SessionList.recentOrder(
                             if (query.isEmpty()) shown.filter { SessionList.isRecent(it, status(it), now) } else shown, status,
@@ -291,7 +327,7 @@ fun SessionsScreen(
                     } else {
                         val searching = query.isNotEmpty()
                         val sections = SessionList.sections(shown, searching, status, isUnread, now)
-                        // What needs you and what is running, from every space, above the spaces.
+                        // What needs you and what is running, from all its groups, above them.
                         for ((title, list) in listOf(
                             R.string.list_waiting_for_you to sections.waiting,
                             R.string.list_new_replies to sections.unread,
@@ -321,7 +357,7 @@ fun SessionsScreen(
                             }
                             if (isFolded) continue
                             // A space can hold several folders: the card names its own.
-                            rows(visible) { s -> Format.folder(s.cwd).takeIf { g.space != null && !it.equals(g.name, ignoreCase = true) } }
+                            rows(visible) { s -> Format.folder(s.cwd).takeIf { !g.byFolder && !it.equals(g.name, ignoreCase = true) } }
                             if (visible.size < g.sessions.size) item(key = "more:" + g.key) {
                                 TextButton(
                                     { unfolded = unfolded + g.key },
@@ -370,12 +406,7 @@ fun SessionsScreen(
             onDismissRequest = { renaming = null },
             title = { Text(stringResource(R.string.rename)) },
             text = {
-                OutlinedTextField(
-                    name, { name = it }, Modifier.testTag("rename-field"),
-                    label = { Text(stringResource(R.string.name)) },
-                    placeholder = { Text(stringResource(R.string.list_agents_name)) },
-                    singleLine = true,
-                )
+                NameField(name, { name = it }, Modifier.testTag("rename-field"), stringResource(R.string.name), stringResource(R.string.list_agents_name))
             },
             confirmButton = {
                 TextButton({
@@ -480,29 +511,33 @@ private fun SearchField(query: String, change: (String) -> Unit) {
     )
 }
 
-/** Recent or Workspaces: big and easy to hit, the highlight sliding from one to the other. */
+/**
+ * Recent, then a tab for each holder: big and easy to hit, the highlight sliding from one to the
+ * other. A holder's name is its product's own, not translated.
+ */
 @Composable
-private fun TabSwitch(tab: ListPrefs.Tab, choose: (ListPrefs.Tab) -> Unit) {
+private fun TabSwitch(holders: List<String>, current: String, choose: (String) -> Unit) {
     val p = LocalPalette.current
+    val tabs = listOf(ListPrefs.RECENT to stringResource(R.string.list_recent)) + holders.map { it to Holders.name(it) }
     BoxWithConstraints(
         Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth()
             .background(p.sunken, CircleShape).padding(2.dp).testTag("sessions-tab"),
     ) {
-        val half = maxWidth / 2
-        val x by animateDpAsState(if (tab == ListPrefs.Tab.Recent) 0.dp else half, label = "tab")
-        Box(Modifier.offset(x = x).width(half).height(44.dp).shadow(2.dp, CircleShape).background(p.surface, CircleShape))
+        val width = maxWidth / tabs.size
+        val x by animateDpAsState(width * tabs.indexOfFirst { it.first == current }.coerceAtLeast(0), label = "tab")
+        Box(Modifier.offset(x = x).width(width).height(44.dp).shadow(2.dp, CircleShape).background(p.surface, CircleShape))
         Row {
-            for ((t, words, tag) in listOf(
-                Triple(ListPrefs.Tab.Recent, R.string.list_recent, "tab-recent"),
-                Triple(ListPrefs.Tab.Spaces, R.string.list_workspaces, "tab-spaces"),
-            )) {
-                val on = tab == t
+            for ((t, words) in tabs) {
+                val on = current == t
                 Box(
                     Modifier.weight(1f).height(44.dp).clip(CircleShape)
-                        .selectable(selected = on, role = Role.Tab) { choose(t) }.testTag(tag),
+                        .selectable(selected = on, role = Role.Tab) { choose(t) }.testTag("tab-$t"),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(stringResource(words), fontWeight = FontWeight.SemiBold, color = if (on) p.text else p.secondary, maxLines = 1)
+                    Text(
+                        words, Modifier.padding(horizontal = 4.dp), fontWeight = FontWeight.SemiBold,
+                        color = if (on) p.text else p.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }
@@ -813,12 +848,14 @@ private fun age(ms: Long, now: Long, nowWord: String, locale: Locale): String {
 /**
  * A session in the list: its card says what it is; one sign at the edge says how it stands (the
  * waiting cat: waiting for you; the reading cat: working; the dozing cat: a reply to read). A tap
- * opens it; a long press renames or closes it, while its computer answers.
+ * opens it; a long press, or a swipe to the left (Rename and Close under it, as iOS's swipe
+ * actions), renames or closes it, while its computer answers.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SessionCard(
     s: SessionInfo, place: String?, unread: Boolean, status: Status, stale: Boolean, live: Boolean,
+    swiped: Boolean, onSwiped: (Boolean) -> Unit,
     open: () -> Unit, rename: () -> Unit, close: () -> Unit, modifier: Modifier = Modifier,
 ) {
     val p = LocalPalette.current
@@ -826,10 +863,45 @@ private fun SessionCard(
     val waiting = status == Status.BLOCKED && !stale
     val shape = RoundedCornerShape(Radius.card)
     var menu by remember { mutableStateOf(false) }
+    // How far the card is swiped to the left (0: closed; -reveal: its actions show). Moved at
+    // once while dragged, animated only to where it settles.
+    val reveal = with(LocalDensity.current) { SWIPE_REVEAL.toPx() }
+    var dx by remember { mutableFloatStateOf(0f) }
+    val showsActions by remember { derivedStateOf { dx < 0f } }
+    val scope = rememberCoroutineScope()
+    var settling by remember { mutableStateOf<Job?>(null) }
+    fun settle(open: Boolean) {
+        settling?.cancel()
+        settling = scope.launch { animate(dx, if (open) -reveal else 0f) { v, _ -> dx = v } }
+        onSwiped(open)
+    }
+    // Another card swiped open, or the list scrolled: this one goes back.
+    LaunchedEffect(swiped) { if (!swiped && dx < 0f) settle(false) }
     Box(modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp)) {
+        if (showsActions) {
+            Row(Modifier.matchParentSize(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                SwipeAction(Icons.Filled.Edit, stringResource(R.string.rename), p.fill, live, "swipe-rename") {
+                    settle(false)
+                    rename()
+                }
+                SwipeAction(Icons.Filled.Close, stringResource(R.string.close), p.danger, live, "swipe-close") {
+                    settle(false)
+                    close()
+                }
+            }
+        }
         Surface(
-            Modifier.fillMaxWidth().clip(shape)
-                .combinedClickable(onLongClick = { menu = true }, onClick = open)
+            Modifier.fillMaxWidth()
+                .offset { IntOffset(dx.roundToInt(), 0) }
+                .draggable(
+                    rememberDraggableState { d -> dx = (dx + d).coerceIn(-reveal, 0f) },
+                    Orientation.Horizontal,
+                    onDragStarted = { settling?.cancel() },
+                    onDragStopped = { v -> settle(if (abs(v) > FLING) v < 0 else dx < -reveal / 2) },
+                )
+                .clip(shape)
+                // Open, a tap puts the card back rather than opening the session.
+                .combinedClickable(onLongClick = { menu = true }, onClick = { if (dx < 0f) settle(false) else open() })
                 .testTag("session-row"),
             shape = shape,
             // Waiting for you: the one warm card in the list.
@@ -894,6 +966,28 @@ private fun SessionCard(
                 modifier = Modifier.testTag("menu-close"),
             )
         }
+    }
+}
+
+/** How far a card swipes to show its actions: two of them and the gaps. */
+private val SWIPE_REVEAL = 84.dp * 2 + 16.dp
+
+/** A swipe this fast (px/s) opens or closes the actions whatever the distance. */
+private const val FLING = 800f
+
+/** One of the actions under a swiped card: its icon and word on its colour, as on iOS. */
+@Composable
+private fun SwipeAction(icon: ImageVector, words: String, color: Color, enabled: Boolean, tag: String, act: () -> Unit) {
+    Column(
+        Modifier.width(84.dp).fillMaxHeight().clip(RoundedCornerShape(Radius.card))
+            .background(if (enabled) color else color.copy(alpha = 0.4f))
+            .clickable(enabled = enabled, role = Role.Button, onClick = act)
+            .testTag(tag),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+    ) {
+        Icon(icon, null, Modifier.size(22.dp), tint = Color.White)
+        Text(words, style = MaterialTheme.typography.labelSmall, color = Color.White, maxLines = 1)
     }
 }
 

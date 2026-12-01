@@ -7,6 +7,10 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnyDescendant
@@ -18,8 +22,10 @@ import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.relsett.mau.Ui.tag
@@ -35,7 +41,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * The sessions list against the demo (MauDemoTests and MauUITests on iOS): the tabs, search,
+ * The sessions list against the demo (MauDemoTests and MauUITests on iOS): the tabs, the holders
+ * hidden in Settings, search,
  * folds, unread marks, limits, rename and close, the computers above the list, the empty list.
  */
 @RunWith(AndroidJUnit4::class)
@@ -63,28 +70,89 @@ class SessionsListTest {
         compose.onNode(hasTestTag("sessions")).performScrollToNode(m)
     }
 
-    /** Recent first, on the left, the one the app opens with; Workspaces groups; the choice is kept. */
+    /**
+     * Recent first, on the left, the one the app opens with; Herdr's tab groups, and none for a
+     * holder with no sessions; the choice is kept.
+     */
     @Test fun recentAndWorkspaces() {
         Ui.launch("MAU_DEMO" to "1").use {
             compose.waitFor("tab-recent")
             compose.tag("tab-recent").assertIsSelected()
             val recent = compose.tag("tab-recent").fetchSemanticsNode().boundsInRoot
-            val spaces = compose.tag("tab-spaces").fetchSemanticsNode().boundsInRoot
-            assertTrue("Recent is not on the left", recent.left < spaces.left)
+            val herdr = compose.tag("tab-herdr").fetchSemanticsNode().boundsInRoot
+            assertTrue("Recent is not on the left", recent.left < herdr.left)
+            compose.onAllNodes(hasTestTag("tab-tmux"), useUnmergedTree = true).assertCountEquals(0)
             compose.waitFor("session-row")
             compose.onAllNodes(hasTestTag("project"), useUnmergedTree = true).assertCountEquals(0)
             // The question waits on top, the time on each card.
             compose.waitForText("Fix flaky login test on CI")
-            compose.tag("tab-spaces").performClick()
-            compose.tag("tab-spaces").assertIsSelected()
+            compose.tag("tab-herdr").performClick()
+            compose.tag("tab-herdr").assertIsSelected()
             compose.waitFor("project", "Mau")
         }
         Ui.launch("MAU_DEMO" to "1").use {
-            compose.waitFor("tab-spaces")
-            compose.tag("tab-spaces").assertIsSelected()
+            compose.waitFor("tab-herdr")
+            compose.tag("tab-herdr").assertIsSelected()
             compose.waitFor("project")
             compose.tag("tab-recent").performClick()
             compose.tag("tab-recent").assertIsSelected()
+        }
+    }
+
+    /**
+     * Sessions in Herdr and in tmux: a tab for each, each holding only its own sessions in its own
+     * groups (tmux's by its session's name), Recent with all of them; a holder hidden in Settings
+     * leaves the tabs and Recent, and the last one shown can't be hidden.
+     */
+    @Test fun holderTabs() {
+        Ui.launch("MAU_DEMO" to "1", "MAU_DEMO_TMUX" to "1").use {
+            compose.waitFor("tab-tmux")
+            val herdr = compose.tag("tab-herdr").fetchSemanticsNode().boundsInRoot
+            val tmux = compose.tag("tab-tmux").fetchSemanticsNode().boundsInRoot
+            assertTrue("Herdr's tab is not before tmux's", herdr.left < tmux.left)
+            compose.waitFor("session-row", "Nightly backup script")
+            compose.waitFor("session-row", "Fix flaky login test on CI")
+            compose.tag("tab-tmux").performClick()
+            compose.waitFor("project", "ops")
+            compose.waitFor("session-row", "Disk usage report")
+            compose.onAllNodes(row("Fix flaky login test on CI"), useUnmergedTree = true).assertCountEquals(0)
+            compose.tag("tab-herdr").performClick()
+            compose.waitFor("session-row", "Fix flaky login test on CI")
+            compose.onAllNodes(row("Nightly backup script"), useUnmergedTree = true).assertCountEquals(0)
+
+            // Hide tmux.
+            compose.tag("menu").performClick()
+            compose.waitFor("holder-tmux")
+            compose.tag("holder-tmux").assertIsOn().performClick()
+            compose.tag("holder-tmux").assertIsOff()
+            compose.tag("holder-herdr").assertIsNotEnabled()
+            compose.tag("back").performClick()
+            compose.waitFor("tab-herdr")
+            compose.onAllNodes(hasTestTag("tab-tmux"), useUnmergedTree = true).assertCountEquals(0)
+            compose.tag("tab-recent").performClick()
+            compose.waitFor("session-row", "Fix flaky login test on CI")
+            compose.onAllNodes(row("Nightly backup script"), useUnmergedTree = true).assertCountEquals(0)
+        }
+        // Kept for the next launch; shown again.
+        Ui.launch("MAU_DEMO" to "1", "MAU_DEMO_TMUX" to "1").use {
+            compose.waitFor("session-row", "Fix flaky login test on CI")
+            compose.onAllNodes(hasTestTag("tab-tmux"), useUnmergedTree = true).assertCountEquals(0)
+            compose.tag("menu").performClick()
+            compose.waitFor("holder-tmux")
+            compose.tag("holder-tmux").assertIsOff().performClick()
+            compose.tag("holder-herdr").assertIsEnabled()
+            compose.tag("back").performClick()
+            compose.waitFor("tab-tmux")
+        }
+    }
+
+    /** Settings has no Sessions section while the sessions are in one holder. */
+    @Test fun noHoldersToHideWithOne() {
+        Ui.launch("MAU_DEMO" to "1").use {
+            compose.waitFor("menu")
+            compose.tag("menu").performClick()
+            compose.waitFor("menu-voice")
+            compose.onAllNodes(hasTestTag("holder-herdr"), useUnmergedTree = true).assertCountEquals(0)
         }
     }
 
@@ -111,8 +179,8 @@ class SessionsListTest {
     /** test31_projectFolds: a space folds to its header and back; "N more"; Inactive opens. */
     @Test fun foldsAndInactive() {
         Ui.launch("MAU_DEMO" to "1").use {
-            compose.waitFor("tab-spaces")
-            compose.tag("tab-spaces").performClick()
+            compose.waitFor("tab-herdr")
+            compose.tag("tab-herdr").performClick()
             val mau = hasTestTag("project") and says("Mau")
             scrollTo(mau)
             compose.waitFor("session-row", "Relay reconnect backoff")
@@ -169,6 +237,8 @@ class SessionsListTest {
             compose.waitFor("menu-rename")
             compose.tag("menu-rename").performClick()
             compose.waitFor("rename-field")
+            // Focused at once, the keyboard up, as the iPhone's alert opens.
+            compose.waitUntil(5_000) { runCatching { compose.tag("rename-field").assertIsFocused() }.isSuccess }
             compose.tag("rename-field").performTextReplacement("Backoff, renamed")
             compose.tag("rename-save").performClick()
             compose.waitFor("session-row", "Backoff, renamed")
@@ -189,6 +259,39 @@ class SessionsListTest {
             compose.waitFor("confirm-close", "Close session")
             compose.tag("confirm-close").performClick()
             compose.gone("session-row", "Relay reconnect backoff")
+        }
+    }
+
+    /** The swipe actions (iOS's trailing ones): Rename and Close under the card, Close asked first. */
+    @Test fun swipeActions() {
+        Ui.launch("MAU_DEMO" to "1").use {
+            val relay = row("Relay reconnect backoff")
+            compose.waitFor("session-row", "Relay reconnect backoff")
+            compose.onNode(relay, useUnmergedTree = true).performTouchInput { swipeLeft() }
+            compose.waitFor("swipe-rename")
+            compose.tag("swipe-rename").performClick()
+            compose.waitFor("rename-field")
+            compose.tag("rename-field").performTextReplacement("Backoff, swiped")
+            compose.tag("rename-save").performClick()
+            compose.waitFor("session-row", "Backoff, swiped")
+            // Put back where it was, the actions gone with it.
+            compose.gone("swipe-rename")
+            // A tap on a swiped card closes it, not the session behind it.
+            val swiped = row("Backoff, swiped")
+            compose.onNode(swiped, useUnmergedTree = true).performTouchInput { swipeLeft() }
+            compose.waitFor("swipe-close")
+            compose.onNode(swiped, useUnmergedTree = true).performClick()
+            compose.gone("swipe-close")
+            compose.onAllNodes(hasTestTag("session"), useUnmergedTree = true).assertCountEquals(0)
+            // One card open at a time: another swiped puts the first back.
+            compose.onNode(row("Release notes"), useUnmergedTree = true).performTouchInput { swipeLeft() }
+            compose.waitFor("swipe-close")
+            compose.onNode(swiped, useUnmergedTree = true).performTouchInput { swipeLeft() }
+            compose.waitUntil(5_000) { compose.onAllNodes(hasTestTag("swipe-close"), useUnmergedTree = true).fetchSemanticsNodes().size == 1 }
+            compose.tag("swipe-close").performClick()
+            compose.waitFor("confirm-close", "Close session")
+            compose.tag("confirm-close").performClick()
+            compose.gone("session-row", "Backoff, swiped")
         }
     }
 

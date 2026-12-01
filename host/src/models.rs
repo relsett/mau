@@ -21,8 +21,9 @@ pub const REPO: &str = "argmaxinc/whisperkit-coreml";
 /// in `ios/App/Voice.swift` (`LocalWhisper.size`).
 const REVISION: &str = "0f63a7800b00dd0226abd051b906c246e1907482";
 
-/// whisper.cpp's ggml models, for Android (`android/…/LocalWhisper.kt`). Pinned the same way:
-/// `api/models/ggerganov/whisper.cpp/tree/<commit>` has each file's size and `lfs.oid`.
+/// whisper.cpp's ggml models: the host's own Whisper (`speech.rs`), and Android apps that ran
+/// it on the phone. Pinned the same way: `api/models/ggerganov/whisper.cpp/tree/<commit>` has
+/// each file's size and `lfs.oid`.
 const GGML_REPO: &str = "ggerganov/whisper.cpp";
 const GGML_REVISION: &str = "5359861c739e955e79d9a303bcbc70fb988958b1";
 
@@ -71,7 +72,7 @@ const VARIANTS: &[Variant] = &[
             Pinned { path: "generation_config.json", size: 2767, sha256: "7fbb053a023be11fbeccd8421811610308143daa93d9617c52aab4a0fa1491c6" },
         ],
     },
-    // Whisper large-v3 turbo, 8-bit, for whisper.cpp on Android phones.
+    // Whisper large-v3 turbo, 8-bit, for whisper.cpp: on the computer (`speech::MODEL`).
     Variant {
         name: "ggml-large-v3-turbo-q8_0",
         repo: GGML_REPO,
@@ -92,6 +93,10 @@ struct Prep {
     /// Every file was checked against its hash since the host started.
     verified: bool,
     error: Option<String>,
+    /// Downloads (or checks) started since the host did, and how the last one that failed
+    /// did: kept, unlike `error`, for a request that did not get to report it.
+    attempt: u64,
+    failed: Option<String>,
 }
 
 #[derive(Default)]
@@ -142,6 +147,7 @@ impl Models {
             p.running = true;
             p.verified = false;
             p.done = 0;
+            p.attempt += 1;
             let me = self.clone();
             tokio::spawn(async move {
                 let r = me.download(v).await;
@@ -149,10 +155,14 @@ impl Models {
                 let p = preps.entry(v.name.to_string()).or_default();
                 p.running = false;
                 match r {
-                    Ok(()) => p.verified = true,
+                    Ok(()) => {
+                        p.verified = true;
+                        p.failed = None;
+                    }
                     Err(e) => {
                         eprintln!("model {}: {e:#}", v.name);
                         p.error = Some(format!("{e:#}"));
+                        p.failed = p.error.clone();
                     }
                 }
             });
@@ -166,6 +176,11 @@ impl Models {
             total,
             error,
         })
+    }
+
+    /// Which download (or check) of `variant` this is, and why the last one that failed did.
+    pub fn attempt(&self, variant: &str) -> (u64, Option<String>) {
+        self.preps.lock().unwrap().get(variant).map(|p| (p.attempt, p.failed.clone())).unwrap_or_default()
     }
 
     /// Gets the files the Mac does not have yet, and checks the ones it has: a file whose
@@ -365,6 +380,17 @@ mod tests {
         assert!(p.error.is_none(), "so the next ask tries again");
     }
 
+    /// A failure another request reported first is still known by the next attempt's number.
+    #[tokio::test]
+    async fn a_failure_outlives_its_report() {
+        let v = VARIANTS[0].name;
+        let models = Arc::new(Models::default());
+        models.preps.lock().unwrap().insert(v.to_string(), Prep { attempt: 1, error: Some("no network".into()), failed: Some("no network".into()), ..Default::default() });
+        assert_eq!(models.info(v).unwrap().error.as_deref(), Some("no network"));
+        assert_eq!(models.attempt(v), (1, Some("no network".into())));
+        assert_eq!(models.attempt("nothing yet"), (0, None));
+    }
+
     #[tokio::test]
     async fn no_file_for_the_phone_before_the_check() {
         let v = VARIANTS[0].name;
@@ -378,8 +404,8 @@ mod tests {
 
     #[test]
     fn the_pinned_files() {
-        // What each phone expects of the whole: `LocalWhisper.size` in ios/App/Voice.swift and
-        // `LocalWhisper.SIZE` in android/…/LocalWhisper.kt.
+        // What each expects of the whole: `LocalWhisper.size` in ios/App/Voice.swift, and the
+        // host's own Whisper (`speech::MODEL`).
         let totals = [("openai_whisper-large-v3-v20240930_626MB", 626_718_238), ("ggml-large-v3-turbo-q8_0", 874_188_075)];
         assert_eq!(VARIANTS.len(), totals.len());
         for (v, (name, total)) in VARIANTS.iter().zip(totals) {

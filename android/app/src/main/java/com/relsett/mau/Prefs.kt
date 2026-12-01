@@ -50,12 +50,12 @@ class Prefs(private val prefs: SharedPreferences?) {
         put("newSessionModels", encodeModels(all))
     }
 
-    // Voice (VoiceSettings and LocalWhisper in Voice.kt, LocalWhisper.kt); the OpenRouter key is in the SecretStore.
+    // Voice (VoiceSettings in Voice.kt); the OpenRouter key is in the SecretStore.
 
     private fun boolOr(key: String, default: Boolean): Boolean =
         if (prefs == null) memory[key] as? Boolean ?: default else prefs.getBoolean(key, default)
 
-    /** The engine chosen ("local", "openRouter"), or "" before one was. */
+    /** The engine chosen ("computer", "openRouter"; "local" from before is the computer), or "" before one was. */
     var voiceEngine: String
         get() = string("voice.engine", "")
         set(value) = put("voice.engine", value)
@@ -76,11 +76,6 @@ class Prefs(private val prefs: SharedPreferences?) {
     var voiceOpenRouterAgreed: Boolean
         get() = bool("voice.openRouterAgreed")
         set(value) = put("voice.openRouterAgreed", value)
-
-    /** The speech model's copy from the computer finished. */
-    var voiceModelReady: Boolean
-        get() = bool("voice.modelReady")
-        set(value) = put("voice.modelReady", value)
 
     companion object {
         /** Lines of "agent\tmodel". */

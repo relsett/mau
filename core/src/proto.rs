@@ -12,6 +12,9 @@ pub const ALPN: &[u8] = b"mau/1";
 pub const SEND_MAX_AGE_MS: i64 = 5 * 60 * 1000;
 /// The largest file `Request::Upload` takes.
 pub const MAX_UPLOAD: u64 = 40 << 20;
+/// The longest take `Request::Transcribe` takes: 10 minutes of 16 kHz mono 16-bit audio
+/// and its header.
+pub const MAX_TRANSCRIBE: u64 = 10 * 60 * 32_000 + 4096;
 const MAX_FRAME: usize = 8 << 20;
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -58,7 +61,8 @@ pub struct SessionInfo {
     /// The Herdr space's id ("w3"): a new session can open in it. None outside Herdr.
     #[serde(default)]
     pub space: Option<String>,
-    /// The space's place in Herdr's sidebar (1 = top); 0 outside Herdr.
+    /// The group's place in its holder's sidebar (1 = top): the Herdr space's, or tmux's
+    /// session's; 0 when it has none. Older apps read it only for Herdr spaces.
     #[serde(default)]
     pub space_order: u32,
     /// Tells this session from an earlier one that had the same `id`: Herdr hands a closed
@@ -67,6 +71,12 @@ pub struct SessionInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[uniffi(default = None)]
     pub instance: Option<String>,
+    /// The session's group in its holder's own sidebar (`backend` names the holder): the Herdr
+    /// space's name, tmux's session name. None from older hosts: the app groups by space,
+    /// else by folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[uniffi(default = None)]
+    pub holder_group: Option<String>,
 }
 
 /// Style bits of a `Span`.
@@ -448,6 +458,18 @@ pub enum Request {
     /// A dictation kept for training speech models: this frame, then `size` raw WAV bytes.
     /// `id` makes retries safe; `at`: when it was recorded (Unix ms). `Reply::Ok`.
     Dictation { id: String, at: i64, text: String, engine: String, size: u64 },
+    /// A take for the computer to turn into text with its own Whisper: this frame, then `size`
+    /// raw bytes of a WAV (16 kHz mono 16-bit, at most `MAX_TRANSCRIBE`). `languages`: the
+    /// phone's, as Whisper codes ("en", "ru"), most preferred first; the take is read in the
+    /// likeliest of them (none: in whatever Whisper hears). While the phone waits the host
+    /// answers `Reply::Preparing` (it is getting its speech model) and `Reply::Transcribing`,
+    /// each every few seconds, then `Reply::Heard` or `Reply::Err`. A host from before fails to
+    /// read the request and drops the stream.
+    Transcribe {
+        size: u64,
+        #[serde(default)]
+        languages: Vec<String>,
+    },
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -469,6 +491,23 @@ pub enum Reply {
     AgentModels { list: Vec<AgentModel> },
     Dir { dir: Dir },
     File { file: RemoteFile },
+    /// A `Transcribe` waits for the computer's speech model, which it is downloading (or
+    /// checking): `done` of `total` bytes are there.
+    Preparing { done: u64, total: u64 },
+    /// A `Transcribe` is being worked on (or waits for the one before it).
+    Transcribing,
+    /// What a `Transcribe` heard.
+    Heard { heard: Heard },
+}
+
+/// Speech turned into text on the computer (`Request::Transcribe`).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, uniffi::Record)]
+pub struct Heard {
+    /// What was said; "" when nothing was (silence, noise).
+    pub text: String,
+    /// The language it was read in, as a Whisper code ("en"); None when not known.
+    #[serde(default)]
+    pub language: Option<String>,
 }
 
 /// A file on the Mac an agent wrote or named (`Request::FileInfo`, `Request::File`).
@@ -572,5 +611,22 @@ mod tests {
         let new = SessionInfo { instance: Some("term_1".into()), ..s };
         let back: SessionInfo = serde_json::from_str(&serde_json::to_string(&new).unwrap()).unwrap();
         assert_eq!(back.instance.as_deref(), Some("term_1"));
+    }
+
+    #[test]
+    fn holder_group_is_optional_both_ways() {
+        // A host from before `holder_group`: still read, and the app groups as it did.
+        let old = r#"{"id":"tmux:%1","backend":"tmux","agent":"claude","title":"t","cwd":"/a","status":"Idle","activity_ms":0,"has_chat":true}"#;
+        let s: SessionInfo = serde_json::from_str(old).unwrap();
+        assert_eq!(s.holder_group, None);
+        assert!(!serde_json::to_string(&s).unwrap().contains("holder_group"));
+        // An older app ignores the field it does not know.
+        let new = SessionInfo { holder_group: Some("main".into()), space_order: 2, ..s };
+        let json = serde_json::to_string(&new).unwrap();
+        let back: SessionInfo = serde_json::from_str(&json).unwrap();
+        assert_eq!((back.holder_group.as_deref(), back.space_order), (Some("main"), 2));
+        let mut v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        v.as_object_mut().unwrap().insert("unknown_later".into(), 1.into());
+        assert!(serde_json::from_value::<SessionInfo>(v).is_ok());
     }
 }

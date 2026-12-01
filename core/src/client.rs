@@ -21,7 +21,7 @@ use tokio::sync::{Notify, watch};
 
 use crate::{
     MauError, RELAY_CHECK, Result, applog, bind, default_relay, is_default_relay, parse_ticket, relay_address,
-    proto::{self, AgentModel, AgentUsage, ChatItem, Choice, Completion, Dir, Event, FormAnswer, Meta, ModelInfo, PastSession, QuestionForm, Relay, RemoteFile, Reply, Request, SessionInfo, Space, Status, ToolState},
+    proto::{self, AgentModel, AgentUsage, ChatItem, Choice, Completion, Dir, Event, FormAnswer, Meta, ModelInfo, PastSession, QuestionForm, Relay, RemoteFile, Reply, Request, SessionInfo, Space, Status, ToolState, Heard},
     spawn_direct_path_keeper,
 };
 
@@ -53,6 +53,8 @@ const TRIES_PER_RELAY: u32 = 2;
 /// With a VPN up, how long a connection over all interfaces may stay on the relay before we
 /// try the physical interface once for a direct path (see `run`).
 const RELAY_ONLY_SWITCH: Duration = Duration::from_secs(30);
+/// How long that move may take to connect before we go back to the way that worked.
+const MOVE_TIMEOUT: Duration = Duration::from_secs(8);
 pub use crate::proto::MAX_UPLOAD;
 /// The largest file of an agent's taken from the host: what the host hands out at most (its
 /// `files::MAX`), so a host that says more is not believed.
@@ -105,6 +107,16 @@ pub async fn check_relay(relay: Relay) -> RelayCheck {
 #[uniffi::export(with_foreign)]
 pub trait Progress: Send + Sync {
     fn bytes(&self, have: u64);
+}
+
+/// What the computer does with a take sent for text (`Mau::transcribe`) while you wait.
+#[uniffi::export(with_foreign)]
+pub trait TranscribeListener: Send + Sync {
+    /// It is getting its speech model ready: `done` of `total` bytes are there. The first
+    /// dictation downloads it (about 900 MB, once); after a restart it checks it (seconds).
+    fn preparing(&self, done: u64, total: u64);
+    /// It is turning the take into text, or waits for the take before it.
+    fn transcribing(&self);
 }
 
 #[uniffi::export(with_foreign)]
@@ -219,8 +231,9 @@ struct Inner {
     live: watch::Sender<Option<Live>>,
     /// The phone's physical IPv4 while a VPN is up (see `run`); nil without a VPN.
     physical_ip: watch::Sender<Option<Ipv4Addr>>,
-    /// One endpoint across reconnects, rebuilt only when the way it binds or its relay changes.
-    endpoint: Mutex<Option<(Option<Ipv4Addr>, Relay, Endpoint)>>,
+    /// The endpoint of the connection, or of the connect under way: a new one for each connect
+    /// (see `run`).
+    endpoint: Mutex<Option<Endpoint>>,
     wake: Notify,
     stopped: watch::Sender<bool>,
     /// The Mac turned us away: every request fails with `Unpaired` from now on.
@@ -245,6 +258,31 @@ pub struct Watcher {
 impl Watcher {
     pub fn stop(&self) {
         self.task.abort();
+    }
+}
+
+/// Lets the app give up on a call that takes long (`Mau::transcribe`): `cancel` ends it at
+/// once and drops its stream, so the computer stops too. Swift's async calls never cancel the
+/// core's future when their Task is cancelled; this does it for them. Cancelled before the call
+/// starts, the call ends at once.
+#[derive(uniffi::Object)]
+pub struct CancelToken {
+    cancelled: watch::Sender<bool>,
+}
+
+#[uniffi::export]
+impl CancelToken {
+    #[uniffi::constructor]
+    pub fn new() -> Arc<Self> {
+        Arc::new(CancelToken { cancelled: watch::channel(false).0 })
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.send_replace(true);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        *self.cancelled.borrow()
     }
 }
 
@@ -287,7 +325,7 @@ impl Mau {
     /// over with the reconnect delays.
     pub fn set_network(&self, physical_ip: Option<String>) {
         self.inner.physical_ip.send_replace(parse_ip(physical_ip));
-        if let Some((_, _, ep)) = self.inner.endpoint.lock().unwrap().clone() {
+        if let Some(ep) = self.inner.endpoint.lock().unwrap().clone() {
             RT.spawn(async move { ep.network_change().await });
         }
         self.inner.wake.notify_one();
@@ -441,6 +479,34 @@ impl Mau {
             tokio::time::timeout(Duration::from_secs(120), send_dictation(&live.conn, id, at, text, engine, &path))
                 .await
                 .map_err(|_| MauError::TimedOut)?
+        })
+        .await
+    }
+
+    /// Turns the take at `path` (a WAV, 16 kHz mono 16-bit, at most `proto::MAX_TRANSCRIBE`
+    /// bytes: 10 minutes) into text with the computer's own Whisper. `languages`: the phone's
+    /// preferred ones, most preferred first, as BCP 47 tags ("ru-RU") or Whisper codes ("ru");
+    /// the take is read in the likeliest of them. `listener` hears what the computer does
+    /// meanwhile; it may take minutes the first time (the model downloads), so there is no
+    /// overall limit, only one on the computer going silent. `cancel` (or cancelling the call,
+    /// where the language can) stops it on the computer too. Errors: `Outdated` (its Mau is
+    /// too old to transcribe), `TimedOut` (it went silent), `Rejected` (it could not: the
+    /// message says why), `Unreachable`, `Failed` (the file: unreadable or too long; or
+    /// cancelled).
+    pub async fn transcribe(&self, path: String, languages: Vec<String>, listener: Arc<dyn TranscribeListener>, cancel: Arc<CancelToken>) -> Result<Heard> {
+        let inner = self.inner.clone();
+        let languages = whisper_languages(&languages);
+        cancellable(&cancel, async move {
+            let live = inner.live_within(CONNECT_TIMEOUT).await?;
+            match transcribe_on(&live.conn, &path, languages, listener.as_ref()).await {
+                // The stream ended without an answer: a host from before drops a request it
+                // does not know and stays connected.
+                Err(MauError::Unreachable) => {
+                    let alive = tokio::time::timeout(PING_TIMEOUT, Inner::request_on(&live.conn, &Request::Ping)).await;
+                    Err(if matches!(alive, Ok(Ok(Reply::Pong))) { MauError::Outdated } else { MauError::Unreachable })
+                }
+                r => r,
+            }
         })
         .await
     }
@@ -644,6 +710,29 @@ async fn spawn<T: Send + 'static>(fut: impl Future<Output = Result<T>> + Send + 
     RT.spawn(fut).await.map_err(|e| MauError::Failed { message: e.to_string() })?
 }
 
+/// Runs `fut` on the core's runtime until it ends, `cancel` is cancelled or the call is
+/// dropped; then `fut` is dropped with whatever streams it holds, and the computer sees the
+/// phone give up.
+async fn cancellable<T: Send + 'static>(cancel: &CancelToken, fut: impl Future<Output = Result<T>> + Send + 'static) -> Result<T> {
+    struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
+    impl<T> Drop for AbortOnDrop<T> {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+    let mut cancelled = cancel.cancelled.subscribe();
+    if *cancelled.borrow_and_update() {
+        return Err(MauError::Failed { message: "cancelled".into() });
+    }
+    let mut task = AbortOnDrop(RT.spawn(fut));
+    tokio::select! {
+        // An answer that is there wins over a cancel that comes with it.
+        biased;
+        r = &mut task.0 => r.map_err(|e| MauError::Failed { message: e.to_string() })?,
+        _ = cancelled.wait_for(|c| *c) => Err(MauError::Failed { message: "cancelled".into() }),
+    }
+}
+
 impl Inner {
     fn new(host: EndpointId, secret: Option<String>, relays: Vec<Relay>, key: Option<SecretKey>, push_key: Option<String>, physical_ip: Option<Ipv4Addr>, listener: Arc<dyn Listener>) -> Self {
         Inner {
@@ -754,21 +843,13 @@ impl Inner {
         }
     }
 
-    /// The endpoint bound to `ip` (all interfaces if nil) on `relay`: the one we have if it
-    /// binds the same way, otherwise a new one in its place.
-    async fn endpoint_for(&self, ip: Option<Ipv4Addr>, relay: &Relay) -> anyhow::Result<Endpoint> {
-        let old = {
-            let mut slot = self.endpoint.lock().unwrap();
-            match slot.as_ref() {
-                Some((bound, r, ep)) if *bound == ip && r == relay => return Ok(ep.clone()),
-                _ => slot.take(),
-            }
-        };
-        if let Some((_, _, ep)) = old {
-            ep.close().await;
-        }
+    /// A new endpoint bound to `ip` (all interfaces if nil) on `relay`, in place of the one before.
+    async fn new_endpoint(&self, ip: Option<Ipv4Addr>, relay: &Relay) -> anyhow::Result<Endpoint> {
+        self.close_endpoint();
         let ep = bind(self.key.clone(), vec![], ip, relay).await?;
-        *self.endpoint.lock().unwrap() = Some((ip, relay.clone(), ep.clone()));
+        if let Some(old) = self.endpoint.lock().unwrap().replace(ep.clone()) {
+            tokio::spawn(async move { old.close().await });
+        }
         Ok(ep)
     }
 
@@ -800,9 +881,75 @@ impl Inner {
     }
 
     fn close_endpoint(&self) {
-        if let Some((_, _, ep)) = self.endpoint.lock().unwrap().take() {
+        if let Some(ep) = self.endpoint.lock().unwrap().take() {
             tokio::spawn(async move { ep.close().await });
         }
+    }
+}
+
+/// Which way the next connect binds: all interfaces, or the physical interface's address with
+/// a VPN up (see `run`).
+#[derive(Debug, Default)]
+struct Ways {
+    /// The network the rest is about: its physical address while a VPN is up, nil without one.
+    network: Option<Ipv4Addr>,
+    /// Bound to the physical interface's address rather than all interfaces.
+    pinned: bool,
+    /// Failed connects in a row this way.
+    failures: u32,
+    /// This network already had its move to the physical interface for a direct path.
+    moved_for_direct: bool,
+    /// The connect under way is that move: the way before it worked.
+    moving: bool,
+}
+
+impl Ways {
+    /// The address the next connect binds to (nil: all interfaces) while the network's physical
+    /// address is `physical`. Another network starts over with all interfaces.
+    fn bind(&mut self, physical: Option<Ipv4Addr>) -> Option<Ipv4Addr> {
+        if physical != self.network {
+            *self = Ways { network: physical, ..Ways::default() };
+        }
+        if self.pinned { physical } else { None }
+    }
+
+    /// How long the connect under way may take.
+    fn timeout(&self) -> Duration {
+        if self.moving { MOVE_TIMEOUT } else { CONNECT_TIMEOUT }
+    }
+
+    /// A connect failed. True if the next one should go at once: the move for a direct path
+    /// failed, and the way before it worked a moment ago.
+    fn failed(&mut self) -> bool {
+        if self.moving {
+            self.moving = false;
+            self.pinned = false;
+            self.failures = 0;
+            return true;
+        }
+        self.failures += 1;
+        if self.failures >= TRIES_PER_BIND && self.network.is_some() {
+            self.pinned = !self.pinned;
+            self.failures = 0;
+        }
+        false
+    }
+
+    fn connected(&mut self) {
+        self.failures = 0;
+        self.moving = false;
+    }
+
+    /// A connection that is `direct` or not has been up for `up`: whether to leave it for the
+    /// physical interface, once per network, in the hope of a direct path.
+    fn move_for_direct(&mut self, direct: bool, up: Duration) -> bool {
+        if direct || self.pinned || self.moved_for_direct || self.network.is_none() || up < RELAY_ONLY_SWITCH {
+            return false;
+        }
+        self.pinned = true;
+        self.moved_for_direct = true;
+        self.moving = true;
+        true
     }
 }
 
@@ -814,7 +961,13 @@ impl Inner {
 /// which bypasses the tunnel; after as many failures that way it goes back, and so on. The
 /// tunnel often carries the relay's TCP but defeats hole punching, so a connection that stays
 /// relay-only for `RELAY_ONLY_SWITCH` with a VPN up also moves to the physical interface, once
-/// per network. A connection keeps the way that worked; a network change starts over.
+/// per network; if that move does not connect within `MOVE_TIMEOUT`, it goes back at once. A
+/// connection keeps the way that worked; a network change starts over (`Ways`).
+///
+/// A failed connect, or a connection that ended, drops its endpoint, so the next connect dials
+/// the relay afresh: an endpoint's own link to the relay backs off for up to 16 s after
+/// failures and hears neither a wake nor a network change. A network change also ends a
+/// connect under way, which was on the old path.
 ///
 /// The host is looked for on the ticket's relay. After `TRIES_PER_RELAY` failed connects in a
 /// row it is looked for on the app's next relay, and so on round the list: another phone may
@@ -824,31 +977,22 @@ async fn run(inner: Arc<Inner>) {
     let mut net = inner.physical_ip.subscribe();
     let mut generation = 0u64;
     let mut backoff = BACKOFF_FIRST;
-    let mut pinned = false;
-    let mut failures = 0u32;
+    let mut ways = Ways::default();
     // Turns through the relay list, and failed connects on the current relay.
     let mut relay_turn = 0usize;
     let mut relay_failures = 0u32;
-    let mut network = None;
-    // Whether this network already had its move to the physical interface for a direct path.
-    let mut moved_for_direct = false;
     'outer: loop {
         if *stopped.borrow_and_update() {
             break;
         }
         inner.listener.connection(ConnState::Connecting);
+        // A wake from before is spent: this connect is the check it asked for.
+        let _ = tokio::time::timeout(Duration::ZERO, inner.wake.notified()).await;
         let physical = *net.borrow_and_update();
-        // Another network: start over with all interfaces.
-        if physical != network {
-            network = physical;
-            pinned = false;
-            failures = 0;
-            moved_for_direct = false;
-        }
-        let bind_ip = if pinned { physical } else { None };
+        let bind_ip = ways.bind(physical);
         let relay = inner.relay_at(relay_turn);
         let attempt = async {
-            let endpoint = inner.endpoint_for(bind_ip, &relay).await?;
+            let endpoint = inner.new_endpoint(bind_ip, &relay).await?;
             let url = crate::relay_address(&relay.url)?;
             let conn = endpoint.connect(EndpointAddr::new(inner.host).with_relay_url(url), proto::ALPN).await?;
             // Introduce ourselves first. A Mac from before pairing does not know the
@@ -858,8 +1002,17 @@ async fn run(inner: Arc<Inner>) {
             anyhow::Ok((endpoint, conn, unpaired))
         };
         let outcome = tokio::select! {
-            r = tokio::time::timeout(CONNECT_TIMEOUT, attempt) => r,
+            r = tokio::time::timeout(ways.timeout(), attempt) => r,
             _ = stopped.changed() => break,
+            // The connect was on the old path: start over on the new one with a new endpoint.
+            r = net.changed() => {
+                if r.is_err() {
+                    break;
+                }
+                inner.close_endpoint();
+                backoff = BACKOFF_FIRST;
+                continue;
+            }
         };
         let (endpoint, conn) = match outcome {
             Ok(Ok((_, conn, true))) => {
@@ -871,16 +1024,15 @@ async fn run(inner: Arc<Inner>) {
             }
             Ok(Ok((endpoint, conn, false))) => (endpoint, conn),
             failed => {
+                inner.close_endpoint();
+                if ways.failed() {
+                    continue;
+                }
                 let reason = match failed {
                     Ok(Err(e)) => format!("{e:#}"),
                     _ => "timeout".into(),
                 };
                 inner.listener.connection(ConnState::Offline { reason });
-                failures += 1;
-                if failures >= TRIES_PER_BIND && physical.is_some() {
-                    pinned = !pinned;
-                    failures = 0;
-                }
                 relay_failures += 1;
                 let per_relay = if physical.is_some() { TRIES_PER_RELAY + TRIES_PER_BIND } else { TRIES_PER_RELAY };
                 if relay_failures >= per_relay && inner.relay_count() > 1 {
@@ -895,7 +1047,7 @@ async fn run(inner: Arc<Inner>) {
                 continue;
             }
         };
-        failures = 0;
+        ways.connected();
         relay_failures = 0;
         // Found elsewhere than where it was last: look there first from now on.
         inner.found_on(relay.clone());
@@ -927,7 +1079,7 @@ async fn run(inner: Arc<Inner>) {
                     _ = stopped.changed() => break 'outer,
                     r = net.changed() => {
                         // Bound to the old network's address: that socket is no good now.
-                        if r.is_err() || pinned {
+                        if r.is_err() || ways.pinned {
                             break;
                         }
                         timeout = WAKE_PING_TIMEOUT;
@@ -943,9 +1095,7 @@ async fn run(inner: Arc<Inner>) {
                     let direct = conn.paths().iter().find(|p| p.is_selected()).is_some_and(|p| !p.is_relay());
                     let rtt_ms = started.elapsed().as_secs_f64() * 1000.0;
                     inner.listener.connection(ConnState::Online { direct, rtt_ms });
-                    if !direct && !pinned && !moved_for_direct && physical.is_some() && connected.elapsed() >= RELAY_ONLY_SWITCH {
-                        pinned = true;
-                        moved_for_direct = true;
+                    if ways.move_for_direct(direct, connected.elapsed()) {
                         break;
                     }
                 }
@@ -954,6 +1104,9 @@ async fn run(inner: Arc<Inner>) {
         }
         inner.live.send_replace(None);
         conn.close(0u32.into(), b"reconnect");
+        // The next connect dials afresh: this endpoint's relay link may have gone with the path
+        // (and is closed in the background, not within the next connect's time).
+        inner.close_endpoint();
     }
     inner.live.send_replace(None);
     inner.close_endpoint();
@@ -1076,6 +1229,82 @@ async fn send_dictation(conn: &Connection, id: String, at: i64, text: String, en
     match send_file(conn, path, |size| Request::Dictation { id, at, text, engine, size }).await? {
         Reply::Ok => Ok(()),
         other => Err(unexpected(other)),
+    }
+}
+
+/// The longest the host may stay silent while it gets a take (it answers every few seconds,
+/// from while the take still arrives to the text).
+const TRANSCRIBE_STALL: Duration = Duration::from_secs(30);
+
+/// Languages as BCP 47 tags ("ru-RU", "zh-Hans-CN") or Java's old codes ("iw") turned into
+/// Whisper's codes ("ru", "zh", "he"), once each, in order. The host ignores ones it does not
+/// know.
+fn whisper_languages(tags: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for tag in tags {
+        let code = tag.split(['-', '_']).next().unwrap_or("").to_ascii_lowercase();
+        let code = match code.as_str() {
+            "iw" => "he",
+            "in" => "id",
+            "ji" => "yi",
+            "nb" => "no",
+            "jv" => "jw",
+            "fil" => "tl",
+            c => c,
+        }
+        .to_string();
+        if (2..=3).contains(&code.len()) && code.chars().all(|c| c.is_ascii_alphabetic()) && !out.contains(&code) {
+            out.push(code);
+        }
+    }
+    out
+}
+
+/// Sends the take and waits for its text, telling `listener` how the host gets on; the host's
+/// news comes while the take still goes, so a slow upload is not taken for silence. A stream
+/// that ends without an answer is `Unreachable`; the take not read here is `Failed`.
+async fn transcribe_on(conn: &Connection, path: &str, languages: Vec<String>, listener: &dyn TranscribeListener) -> Result<Heard> {
+    // All of it first (19 MB at most): a file that cannot be read is never blamed on the host.
+    let take = tokio::fs::read(path).await.map_err(failed)?;
+    let size = take.len() as u64;
+    if size > proto::MAX_TRANSCRIBE {
+        return Err(MauError::Failed { message: "longer than 10 minutes".into() });
+    }
+    let (mut send, mut recv) = conn.open_bi().await.map_err(|_| MauError::Unreachable)?;
+    let sending = async {
+        proto::write(&mut send, &Request::Transcribe { size, languages }).await?;
+        send.write_all(&take).await?;
+        send.finish()?;
+        anyhow::Ok(())
+    };
+    let hearing = hear_text(&mut recv, listener);
+    tokio::pin!(sending, hearing);
+    let mut sent = false;
+    loop {
+        tokio::select! {
+            r = &mut sending, if !sent => match r {
+                Ok(()) => sent = true,
+                Err(_) => return Err(MauError::Unreachable),
+            },
+            heard = &mut hearing => return heard,
+        }
+    }
+}
+
+/// The host's answers to a `Transcribe`, up to the text. One this phone cannot read (a newer
+/// host's news) is passed over.
+async fn hear_text(recv: &mut (impl tokio::io::AsyncRead + Unpin), listener: &dyn TranscribeListener) -> Result<Heard> {
+    loop {
+        match tokio::time::timeout(TRANSCRIBE_STALL, proto::read::<Reply>(recv)).await {
+            Err(_) => return Err(MauError::TimedOut),
+            Ok(Ok(Some(Reply::Preparing { done, total }))) => listener.preparing(done, total),
+            Ok(Ok(Some(Reply::Transcribing))) => listener.transcribing(),
+            Ok(Ok(Some(Reply::Heard { heard }))) => return Ok(heard),
+            Ok(Ok(Some(Reply::Err { message }))) => return Err(MauError::Rejected { message }),
+            Ok(Ok(Some(other))) => return Err(unexpected(other)),
+            Ok(Err(e)) if e.downcast_ref::<serde_json::Error>().is_some() => {}
+            Ok(Ok(None) | Err(_)) => return Err(MauError::Unreachable),
+        }
     }
 }
 
@@ -1245,6 +1474,84 @@ mod tests {
         mau.inner.stopped.send_replace(true);
     }
 
+    const WIFI: Option<Ipv4Addr> = Some(Ipv4Addr::new(192, 168, 1, 20));
+
+    #[test]
+    fn without_a_vpn_every_connect_binds_all_interfaces() {
+        let mut ways = Ways::default();
+        for _ in 0..10 {
+            assert_eq!(ways.bind(None), None);
+            assert!(!ways.failed());
+        }
+        assert!(!ways.move_for_direct(false, RELAY_ONLY_SWITCH * 10));
+    }
+
+    #[test]
+    fn behind_a_vpn_failures_take_turns_between_the_two_ways() {
+        let mut ways = Ways::default();
+        let mut binds = vec![];
+        for _ in 0..6 {
+            binds.push(ways.bind(WIFI));
+            assert!(!ways.failed(), "no failure goes again at once");
+        }
+        assert_eq!(binds, [None, None, WIFI, WIFI, None, None]);
+        // The way that worked is kept: one failure after it does not leave it.
+        assert_eq!(ways.bind(WIFI), WIFI);
+        ways.connected();
+        assert!(!ways.failed());
+        assert_eq!(ways.bind(WIFI), WIFI);
+    }
+
+    #[test]
+    fn a_failed_move_for_a_direct_path_goes_back_at_once() {
+        let mut ways = Ways::default();
+        assert_eq!(ways.bind(WIFI), None);
+        ways.connected();
+        assert!(!ways.move_for_direct(true, RELAY_ONLY_SWITCH), "already direct");
+        assert!(!ways.move_for_direct(false, RELAY_ONLY_SWITCH / 2), "not long enough on the relay");
+        assert!(ways.move_for_direct(false, RELAY_ONLY_SWITCH));
+        assert_eq!(ways.bind(WIFI), WIFI);
+        assert_eq!(ways.timeout(), MOVE_TIMEOUT);
+        assert!(ways.failed(), "the way before worked: again at once");
+        assert_eq!(ways.bind(WIFI), None);
+        assert_eq!(ways.timeout(), CONNECT_TIMEOUT);
+        // Once per network: a relay-only connection stays where it is.
+        ways.connected();
+        assert!(!ways.move_for_direct(false, RELAY_ONLY_SWITCH * 2));
+        // Failures after it count as usual.
+        assert!(!ways.failed());
+        assert!(!ways.failed());
+        assert_eq!(ways.bind(WIFI), WIFI);
+    }
+
+    #[test]
+    fn a_move_that_connects_stays() {
+        let mut ways = Ways::default();
+        ways.bind(WIFI);
+        ways.connected();
+        assert!(ways.move_for_direct(false, RELAY_ONLY_SWITCH));
+        assert_eq!(ways.bind(WIFI), WIFI);
+        ways.connected();
+        assert_eq!(ways.timeout(), CONNECT_TIMEOUT);
+        assert!(!ways.failed(), "a failure later is an ordinary one");
+        assert_eq!(ways.bind(WIFI), WIFI);
+    }
+
+    #[test]
+    fn another_network_starts_over() {
+        let mut ways = Ways::default();
+        ways.bind(WIFI);
+        ways.connected();
+        assert!(ways.move_for_direct(false, RELAY_ONLY_SWITCH));
+        let cellular = Some(Ipv4Addr::new(10, 20, 30, 40));
+        assert_eq!(ways.bind(cellular), None);
+        assert_eq!(ways.timeout(), CONNECT_TIMEOUT);
+        ways.connected();
+        assert!(ways.move_for_direct(false, RELAY_ONLY_SWITCH), "a new network gets its own move");
+        assert_eq!(ways.bind(None), None, "the VPN went off");
+        assert!(!ways.move_for_direct(false, RELAY_ONLY_SWITCH));
+    }
+
     fn send() -> Request {
         Request::Send { id: "tmux:%1".into(), text: "hi".into(), submit: true, msg_id: "m".into(), age_ms: 1 }
     }
@@ -1346,5 +1653,142 @@ mod tests {
         assert!(decode_key(&"ab".repeat(32)).is_some());
         assert!(decode_key("abc").is_none());
         assert!(decode_key(&"zz".repeat(32)).is_none());
+    }
+
+    #[derive(Default)]
+    struct News(Mutex<Vec<String>>);
+    impl TranscribeListener for News {
+        fn preparing(&self, done: u64, total: u64) {
+            self.0.lock().unwrap().push(format!("preparing {done}/{total}"));
+        }
+        fn transcribing(&self) {
+            self.0.lock().unwrap().push("transcribing".into());
+        }
+    }
+
+    /// The host's frames for a `Transcribe`, as the phone reads them.
+    async fn frames(replies: &[Reply]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for r in replies {
+            proto::write(&mut out, r).await.unwrap();
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn a_transcript_comes_after_the_hosts_news() {
+        let text = Heard { text: "Привет".into(), language: Some("ru".into()) };
+        let body = frames(&[Reply::Preparing { done: 5, total: 10 }, Reply::Transcribing, Reply::Heard { heard: text.clone() }]).await;
+        let news = News::default();
+        assert_eq!(hear_text(&mut body.as_slice(), &news).await.unwrap(), text);
+        assert_eq!(*news.0.lock().unwrap(), ["preparing 5/10", "transcribing"]);
+    }
+
+    #[tokio::test]
+    async fn a_transcribe_the_host_could_not_do() {
+        let body = frames(&[Reply::Transcribing, Reply::Err { message: "speech model: no network".into() }]).await;
+        let r = hear_text(&mut body.as_slice(), &News::default()).await;
+        assert!(matches!(&r, Err(MauError::Rejected { message }) if message == "speech model: no network"), "{r:?}");
+        // A stream that ends without the text: the caller asks whether the host is still there.
+        let body = frames(&[Reply::Transcribing]).await;
+        assert!(matches!(hear_text(&mut body.as_slice(), &News::default()).await, Err(MauError::Unreachable)));
+        let body = frames(&[Reply::Pong]).await;
+        assert!(matches!(hear_text(&mut body.as_slice(), &News::default()).await, Err(MauError::Failed { .. })));
+    }
+
+    /// News a newer host sends that this phone does not know is passed over, not taken for an
+    /// old host.
+    #[tokio::test]
+    async fn a_newer_hosts_news_is_passed_over() {
+        let mut body = Vec::new();
+        proto::write(&mut body, &serde_json::json!({ "Queued": { "ahead": 2 } })).await.unwrap();
+        body.extend(frames(&[Reply::Heard { heard: Heard { text: "ok".into(), language: None } }]).await);
+        assert_eq!(hear_text(&mut body.as_slice(), &News::default()).await.unwrap().text, "ok");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_host_times_out() {
+        let (_host, mut phone) = tokio::io::duplex(1024);
+        let r = hear_text(&mut phone, &News::default()).await;
+        assert!(matches!(r, Err(MauError::TimedOut)), "{r:?}");
+    }
+
+    /// The app gives up on a take: the call ends at once, and what it held (the stream to the
+    /// computer) is dropped, so the computer sees the phone go and stops the take.
+    #[tokio::test]
+    async fn a_cancelled_call_ends_and_lets_go_of_its_stream() {
+        use tokio::io::AsyncReadExt;
+        let (mut host, phone) = tokio::io::duplex(1024);
+        let cancel = CancelToken::new();
+        let call = tokio::spawn({
+            let cancel = cancel.clone();
+            async move {
+                cancellable(&cancel, async move {
+                    let _phone = phone;
+                    std::future::pending::<()>().await;
+                    Ok(())
+                })
+                .await
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!call.is_finished());
+        cancel.cancel();
+        let r = tokio::time::timeout(Duration::from_secs(1), call).await.expect("the call did not end").unwrap();
+        assert!(matches!(&r, Err(MauError::Failed { message }) if message == "cancelled"), "{r:?}");
+        let read = tokio::time::timeout(Duration::from_secs(1), host.read(&mut [0u8; 8])).await.expect("the stream is still open");
+        assert_eq!(read.unwrap(), 0, "the computer's end sees it close");
+        // Cancelled before it starts: it never starts.
+        let started = Arc::new(AtomicBool::new(false));
+        let s = started.clone();
+        let r = cancellable(&cancel, async move {
+            s.store(true, Ordering::Relaxed);
+            Ok(())
+        })
+        .await;
+        assert!(r.is_err());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!started.load(Ordering::Relaxed));
+        // Not cancelled: its answer, and a cancel after it changes nothing.
+        let cancel = CancelToken::new();
+        assert_eq!(cancellable(&cancel, async { Ok(7) }).await.unwrap(), 7);
+        cancel.cancel();
+        assert!(cancel.is_cancelled());
+    }
+
+    /// `Mau::transcribe` cancelled while it still waits for the computer: it does not wait
+    /// out the connection's 15 s.
+    #[tokio::test]
+    async fn a_transcribe_cancelled_before_the_computer_answers() {
+        let mau = Mau { inner: Arc::new(inner()) };
+        let cancel = CancelToken::new();
+        let canceller = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            canceller.cancel();
+        });
+        let started = std::time::Instant::now();
+        let r = mau.transcribe(temp("cancelled-take"), vec![], Arc::new(News::default()), cancel).await;
+        assert!(matches!(&r, Err(MauError::Failed { message }) if message == "cancelled"), "{r:?}");
+        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+        mau.inner.stopped.send_replace(true);
+    }
+
+    /// What phones and hosts from before make of it: an old host fails to read the request
+    /// (and drops the stream); old phones never send it, so never see its replies.
+    #[test]
+    fn transcribe_on_the_wire() {
+        let req: Request = serde_json::from_str(r#"{"Transcribe":{"size":44}}"#).unwrap();
+        assert_eq!(req, Request::Transcribe { size: 44, languages: vec![] });
+        let r: Reply = serde_json::from_str(r#"{"Heard":{"heard":{"text":"hi"}}}"#).unwrap();
+        assert_eq!(r, Reply::Heard { heard: Heard { text: "hi".into(), language: None } });
+        assert_eq!(serde_json::to_string(&Reply::Transcribing).unwrap(), r#""Transcribing""#);
+    }
+
+    #[test]
+    fn the_phones_languages_as_whisper_reads_them() {
+        let tags = ["ru-RU", "en-US", "en-GB", "zh-Hans-CN", "iw", "nb_NO", "", "x-private-long", "pt", "fil-PH", "jv"].map(String::from);
+        assert_eq!(whisper_languages(&tags), ["ru", "en", "zh", "he", "no", "pt", "tl", "jw"]);
+        assert!(whisper_languages(&[]).is_empty());
     }
 }

@@ -131,6 +131,8 @@ fun NewSessionScreen(model: AppModel, preset: NewSessionPreset, close: () -> Uni
     val browsing = remember { mutableStateListOf<String>() }
     var picking by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableIntStateOf(0) }
+    /** The loads besides the folders' that have answered (empty when the link failed): Retry asks those again. */
+    val done = remember { mutableSetOf<Loads>() }
 
     val chosenHost = host.ifEmpty { null }
     val modelsHere = models.filter { it.agent == agent }
@@ -164,18 +166,36 @@ fun NewSessionScreen(model: AppModel, preset: NewSessionPreset, close: () -> Uni
         models = emptyList()
         past = emptyList()
         space = null
+        done.clear()
         coroutineScope {
             launch { loadFolders() }
-            launch { past = model.recent() }
-            launch { models = model.agentModels() }
+            launch { past = model.recent(); done += Loads.PAST }
+            launch { models = model.agentModels(); done += Loads.MODELS }
             launch {
                 val s = model.spaces()
                 if (chosenHost == preset.host) space = preset.space
                 spaces = s
+                done += Loads.SPACES
             }
         }
     }
-    LaunchedEffect(reload) { if (reload > 0) loadFolders() }
+    // Retry: the folders again, and what came back empty with them (the same failed link); not
+    // one still on its way, and nothing for a computer no longer chosen.
+    LaunchedEffect(reload) {
+        if (reload == 0) return@LaunchedEffect
+        val h = chosenHost
+        coroutineScope {
+            launch { loadFolders() }
+            if (models.isEmpty() && Loads.MODELS in done) launch { model.agentModels().let { if (model.newSessionHost == h) models = it } }
+            if (spaces.isEmpty() && Loads.SPACES in done) launch {
+                val s = model.spaces()
+                if (model.newSessionHost != h) return@launch
+                if (h == preset.host && space == null) space = preset.space
+                spaces = s
+            }
+            if (past.isEmpty() && Loads.PAST in done) launch { model.recent().let { if (model.newSessionHost == h) past = it } }
+        }
+    }
 
     fun resume(p: PastSession) {
         if (resuming != null || starting) return
@@ -277,6 +297,7 @@ fun NewSessionScreen(model: AppModel, preset: NewSessionPreset, close: () -> Uni
                         },
                         shape = SegmentedButtonDefaults.itemShape(i, agents.size),
                         modifier = Modifier.testTag("agent-$id"),
+                        colors = raisedSegment(),
                         icon = {},
                     ) { Text(name, maxLines = 1) }
                 }
@@ -344,6 +365,8 @@ fun NewSessionScreen(model: AppModel, preset: NewSessionPreset, close: () -> Uni
         }
     }
 }
+
+private enum class Loads { MODELS, SPACES, PAST }
 
 /** A few recent folders, the chosen one always among them, and "Other…" for the browser. */
 @Composable

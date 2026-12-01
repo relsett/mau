@@ -3,6 +3,7 @@ package com.relsett.mau
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Handler
 import android.os.Looper
 import com.relsett.mau.core.ConnState
@@ -18,6 +19,7 @@ import com.relsett.mau.core.Status
 import com.relsett.mau.core.debugLog
 import com.relsett.mau.core.setDebugLogging
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -61,8 +63,6 @@ class AppModel(
     val relays: RelayList = RelayList(null),
     /** What the app remembers that is no secret. */
     val prefs: Prefs = Prefs(null),
-    /** The phone's own network behind a VPN, for every link. */
-    private val physicalIP: () -> String? = { null },
 ) {
     private val _extras = MutableStateFlow<List<ExtraHost>>(emptyList())
     /** The computers paired besides the primary one (`connection`'s). */
@@ -90,6 +90,9 @@ class AppModel(
     val pairingError: MutableStateFlow<PairingError?> get() = connection.pairingError
     val sessions: StateFlow<List<SessionInfo>> get() = list.sessions
     val isDemo: Boolean get() = backend is DemoBackend
+    /** Started by a test (`Launch.isTest`): the list keeps no tab or folds of its own (`ListPrefs`). */
+    var isTest = false
+        private set
 
     /** What the primary listed last since launch (null: nothing yet, its cache stands). */
     private var primaryList: List<SessionInfo>? = null
@@ -107,6 +110,7 @@ class AppModel(
         list.extraStorages = { _extras.value.mapNotNull { it.storage } }
         connection.onState = { state ->
             admission(state)
+            confirmed(null, state)
         }
         // The host moved to another relay: the next launch looks for it there.
         connection.onTicket = { t ->
@@ -118,6 +122,7 @@ class AppModel(
             connection.setRelays(r)
             _extras.value.forEach { it.connection.setRelays(r) }
         }
+        watchLinks()
     }
 
     // The demo (from the pairing screen: Mau without a computer)
@@ -279,7 +284,7 @@ class AppModel(
         val host = Tickets.host(ticket) ?: ""
         // A test's other computers too have identities of their own, apart from the owner's.
         val account = if (testMode) "phone-key.test.$host" else ExtraHost.account(host)
-        return ExtraHost(ticket, name, Connection(platform?.secrets, scope, account, LinkSetup(relays, physicalIP)), storage(host))
+        return ExtraHost(ticket, name, Connection(platform?.secrets, scope, account, LinkSetup(relays)), storage(host))
     }
 
     /** Links a computer besides the primary: its list joins the merged one, the backend sends its sessions' requests to it. */
@@ -291,7 +296,11 @@ class AppModel(
             h.didList(sessions)
             publish()
         }
-        c.onState = { hostState(host, it) }
+        c.onState = {
+            hostState(host, it)
+            confirmed(host, it)
+        }
+        watchLink(c, host)
         c.onTicket = { t ->
             h.moved(t)
             saveHosts()
@@ -462,6 +471,8 @@ class AppModel(
         scope.launch { links.map { async { leave(it) } }.awaitAll() }
         connection.forgetIdentity()
         list.storage?.wipe()
+        // Photos and files sent: with no other computer, nothing is left to show them in.
+        if (!testMode && _extras.value.isEmpty()) Uploads.removeAll()
         list.use(null)
         primaryList = null
         publish()
@@ -589,6 +600,11 @@ class AppModel(
      */
     suspend fun newSession(agent: String, cwd: String, prompt: String?, resume: String? = null, space: String? = null, model: String? = null, host: String? = null): String {
         val id = offMain { backend.newSession(agent, cwd, prompt, resume, space, model, host) }
+        // A new session: what is kept under its id belongs to an earlier one (Herdr gives pane ids out again).
+        val store = store(id)
+        store.startedAnew()
+        // The first message shows at once, as one already on the computer; the transcript's copy takes its place.
+        if (!prompt.isNullOrEmpty() && resume == null) store.updateOutbox(store.outbox + Outgoing.new(prompt, deliveredAt = System.currentTimeMillis()))
         if (list.info(id) == null) {
             val now = System.currentTimeMillis()
             val onHost = host(id)
@@ -633,6 +649,286 @@ class AppModel(
             File(d, "mau-log.txt").also { it.writeText(debugLog()) }
         }
     }
+    // The session screens (ios/App/AppModel.swift: Watching, Messages)
+
+    private val _path = MutableStateFlow<List<String>>(emptyList())
+    /** The session screens open, in order ("<id>#<agent>" for a subagent's): every one of them is watched. */
+    val path: StateFlow<List<String>> = _path
+    /** The session on screen. */
+    val visible: String? get() = _path.value.lastOrNull()
+    /** Sessions to open, asked for from outside the screens (a test's MAU_DEMO_OPEN): the screens open them and set it back to null. */
+    val toOpen = MutableStateFlow<List<String>?>(null)
+    init {
+        // The files list (SessionFilesScreen) reads the live chat; the demo's seeds before its chat plays.
+        val seeds = chatOf
+        chatOf = { id -> store(id).items.ifEmpty { seeds(id) } }
+    }
+
+    /** The sessions watched now. */
+    private var watched = emptySet<String>()
+    /** Back from the background, the link not yet checked: the sessions watched then, per computer (null: the primary). */
+    private val awake = HashMap<String?, Set<String>>()
+
+    fun store(id: String): SessionStore = list.stores.store(id)
+    fun info(id: String): SessionInfo? = list.info(id)
+
+    /** The computer of the session has not answered for a while: what shows may be old (as it changes). */
+    fun lostFlow(id: String): StateFlow<Boolean> = link(id).lost
+
+    /** The session's computer is there now (the demo's always is). */
+    fun reaches(id: String): Boolean = isDemo || link(id).state.value is ConnState.Online
+
+    /** The session screens now on the back stack, in order. */
+    fun showing(ids: List<String>) {
+        if (ids == _path.value) return
+        _path.value = ids
+        syncWatches()
+    }
+
+    /** Every screen in `path` watches its session; one that closes stops. */
+    private fun syncWatches() {
+        val now = _path.value.toSet()
+        for (id in watched - now) {
+            val s = store(id)
+            stopWatch(s)
+            // Memory goes back to the newest items once the screen has slid away.
+            scope.launch {
+                delay(800)
+                if (id !in watched) s.releaseEarlier()
+            }
+        }
+        for (id in now - watched) startWatch(store(id))
+        watched = now
+        list.stores.evict(keeping = now)
+    }
+
+    private fun stopWatch(s: SessionStore) {
+        s.saveChat()
+        s.watcher?.stop()
+        s.watcher = null
+        s.generation += 1
+    }
+
+    private fun startWatch(s: SessionStore) {
+        s.watcher?.stop()
+        s.generation += 1
+        s.watcher = null
+        val watcher = backend.watch(s.id, s.chatFrom, s.chatKey, SessionBridge(s)) ?: return
+        s.gone = false
+        s.fresh = false
+        s.watchStarted = System.currentTimeMillis()
+        s.watcher = watcher
+    }
+
+    /** "Earlier" past what is kept: the watch starts over further back, and what it brings stays while the session is open. */
+    fun loadEarlier(s: SessionStore) {
+        val first = s.items.firstOrNull()?.idx ?: return
+        if (first == 0uL || s.watcher == null) return
+        val from = if (first > SessionStore.CACHED.toULong()) first - SessionStore.CACHED.toULong() else 0uL
+        s.floor = from
+        s.resume = from
+        startWatch(s)
+    }
+
+    /** The links' news for the watches: a new core object starts them over; a link down makes what shows stale. */
+    private fun watchLinks() {
+        watchLink(connection, null)
+        (backend as? LiveBackend)?.contextHost = { visible?.let(HostID::host) }
+    }
+
+    private fun watchLink(c: Connection, host: String?) {
+        c.onConnect = {
+            for (id in watched) if (HostID.host(id) == host) startWatch(store(id))
+        }
+        c.onDown = {
+            awake.remove(host)
+            for (s in list.stores.loaded) if (s.fresh && HostID.host(s.id) == host) s.fresh = false
+        }
+    }
+
+    /** Back from the background: until the computer answers, what its sessions show may be behind. */
+    private fun awoke(host: String?) {
+        awake[host] = watched.filter { HostID.host(it) == host }.toSet()
+        for (s in list.stores.loaded) if (HostID.host(s.id) == host) s.fresh = false
+    }
+
+    /**
+     * The computer answered after a wake and the link never dropped: the watches ran all along
+     * and what they sent meanwhile is here, so what shows is current.
+     */
+    private fun confirmed(host: String?, state: ConnState) {
+        if (state !is ConnState.Online) return
+        val open = awake.remove(host) ?: return
+        for (id in open.intersect(watched)) store(id).fresh = true
+    }
+
+    /** How a message's delivery ended. */
+    sealed interface Delivery {
+        data object Delivered : Delivery
+        /** It stays in the outbox with a Retry; why it did not go. */
+        data class Failed(val why: String) : Delivery
+    }
+
+    /** MAU_TEST_PHOTO: the composer starts with a picture attached (UI tests). */
+    var testPhoto = false
+
+    /** Words for what went wrong (set at launch: they come from the app's resources). */
+    var describe: (Throwable) -> String = { it.message ?: it.javaClass.simpleName }
+
+    /**
+     * Puts a message (and its attachments, names in `Uploads`) at the end of the session's
+     * outbox and delivers it. A command the agent asked you to run, a setting's slash command and
+     * what you type all go this way: nothing is lost.
+     */
+    fun send(text: String, s: SessionStore, images: List<String> = emptyList()): Deferred<Delivery>? {
+        val o = Outgoing.new(text, images.ifEmpty { null }, s.instance)
+        s.updateOutbox(s.outbox + o)
+        return deliver(o.id, s)
+    }
+
+    /**
+     * A dictation finished after its session's screen closed (`Dictation.elsewhere`): sent there
+     * with the draft before it, as Send would have, or left in the draft when dictations wait for edits.
+     */
+    fun dictated(spoken: String, id: String, sendAtOnce: Boolean) {
+        val s = store(id)
+        val text = Dictation.append(spoken, s.draft)
+        if (!sendAtOnce) {
+            s.draft = text
+            return
+        }
+        s.draft = ""
+        send(text.trimEnd('\n'), s)
+    }
+
+    /** Sends a failed message again, as of now. */
+    fun retry(id: java.util.UUID, s: SessionStore): Deferred<Delivery>? {
+        if (!s.retrying(id)) return null
+        return deliver(id, s)
+    }
+
+    /**
+     * The outcome goes to the session's store as it is when the delivery ends (`stores.current`):
+     * the one it started from may have been let go and made again from disk meanwhile.
+     */
+    private fun deliver(id: java.util.UUID, s: SessionStore): Deferred<Delivery>? {
+        val o = s.outbox.firstOrNull { it.id == id } ?: return null
+        SessionStore.inFlight += id
+        return scope.async {
+            try {
+                val remote = (o.remote ?: emptyList()).toMutableList()
+                val images = o.images ?: emptyList()
+                // Each one kept as it goes up: a retry uploads only the ones still missing.
+                for (name in images.drop(remote.size)) {
+                    val path = offMain { backend.upload(name, Uploads.file(name)?.path ?: name, s.id) }
+                    if (path.isNotEmpty()) s.storage?.let { st -> st.uploads = st.uploads + (path.substringAfterLast('/') to name) }
+                    remote += path
+                    val box = list.stores.current(s)
+                    box.updateOutbox(box.outbox.map { if (it.id == id) it.copy(remote = remote.toList()) else it })
+                }
+                val text = (listOf(o.text) + remote).filter { it.isNotEmpty() }.joinToString("\n\n")
+                offMain { backend.send(text, s.id, o.sentMs ?: System.currentTimeMillis()) }
+                // Claude and Codex write a chat, even if it is not there yet (a new session is listed as theirs from the start).
+                val known = info(s.id)
+                list.stores.current(s).delivered(id, chatless = known?.let { !it.hasChat && it.agent !in setOf("claude", "codex") } ?: true)
+                Uploads.delivered(images)
+                Delivery.Delivered
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                val why = describe(e)
+                list.stores.current(s).failed(id, why)
+                Delivery.Failed(why)
+            } finally {
+                SessionStore.inFlight -= id
+            }
+        }
+    }
+
+    /** Picks a choice of the question the session asks. */
+    fun answer(choice: com.relsett.mau.core.Choice, s: SessionStore) {
+        val question = s.question
+        scope.launch { runCatching { answer(choice.key, question, s) } }
+    }
+
+    /**
+     * Picks choice `key` of the question the session asks (`question`: its text, which the
+     * computer checks it still asks). Throws when that did not reach the computer.
+     */
+    suspend fun answer(key: String, question: String?, s: SessionStore) {
+        s.pendingChoice = key
+        try {
+            // As an answer, not a key: the computer walks the cursor to an option of a list
+            // without numbers (Claude's folder-trust question).
+            offMain { backend.answer(key, question, s.id) }
+        } catch (e: Exception) {
+            if (s.pendingChoice == key) s.pendingChoice = null
+            throw e
+        }
+    }
+
+    /** Fills in the agent's question form on the computer. Throws what went wrong, for the form to say. */
+    suspend fun answerForm(answers: List<com.relsett.mau.core.FormAnswer>, s: SessionStore) {
+        s.formSending = true
+        try {
+            offMain { backend.answerForm(answers, s.id) }
+        } catch (e: Exception) {
+            s.formSending = false
+            throw e
+        }
+    }
+
+    /** Claude takes your queued messages now instead of when its turn ends: what it runs moves to the background. */
+    fun sendNow(s: SessionStore) {
+        scope.launch { runCatching { offMain { backend.key("SendNow", s.id) } } }
+    }
+
+    /** Suggestions for the word being typed: the computer's list, or (offline, in the demo) the agent's usual commands. */
+    suspend fun complete(word: String, s: SessionStore, agent: String): List<com.relsett.mau.core.Completion> {
+        try {
+            return offMain { backend.complete(word, s.id) }
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+        }
+        if (!word.startsWith("/")) return emptyList()
+        return Composing.slashCommands(agent).filter { it.startsWith(word.lowercase()) && it != word }
+            .map { com.relsett.mau.core.Completion(it, it, "") }
+    }
+
+    /** Interrupts the agent's turn (Escape in its terminal). */
+    fun stop(s: SessionStore) {
+        s.stopping = true
+        scope.launch {
+            runCatching {
+                offMain { backend.key("Escape", s.id) }
+                // If the agent ignores it, offer Stop again.
+                delay(5_000)
+            }
+            s.stopping = false
+        }
+    }
+
+    /** Switches Claude's permission mode. Throws what went wrong, for the settings to say. */
+    suspend fun setMode(mode: String, s: SessionStore) = offMain { backend.setMode(mode, s.id) }
+
+    /** The end of a background task's output on the computer. */
+    suspend fun taskOutput(path: String): String = offMain { backend.taskOutput(path) }
+
+    /** A picture on the computer of `session` an agent's message points at, as a file here. */
+    suspend fun remoteImage(path: String, session: String): java.io.File? = try {
+        offMain { backend.image(path, HostID.host(session)) }
+    } catch (e: Exception) {
+        if (e is kotlinx.coroutines.CancellationException) throw e
+        null
+    }
+
+    /** Fetches the rest of a clipped tool call when it is opened. */
+    fun loadFull(idx: ULong, s: SessionStore) {
+        scope.launch { runCatching { offMain { backend.item(idx, s.id) } }.getOrNull()?.let(s::replace) }
+    }
+
+    /** The models the agents on the session's computer can switch to. */
+    suspend fun agentModels(session: String): List<com.relsett.mau.core.AgentModel> =
+        orNone { offMain { backend.agentModels(HostID.host(session)) } }
 
     // Kept across launches
 
@@ -689,11 +985,12 @@ class AppModel(
         if (hostsUnread) loadHosts()
         // The Keystore may have failed at launch.
         relays.ready()
-        _extras.value.forEach { it.connection.wake() }
-        connection.wake()
+        _extras.value.forEach { if (it.connection.wake()) awoke(it.host) }
+        if (connection.wake()) awoke(null)
     }
 
     fun didEnterBackground() {
+        list.stores.saveAll()
         connection.didEnterBackground()
         _extras.value.forEach { it.connection.didEnterBackground() }
     }
@@ -722,13 +1019,13 @@ class AppModel(
         /** The demo: nothing in it reaches the network, nothing is kept. */
         fun demoModel(
             ru: Boolean, empty: Boolean = false, lost: Boolean = false, hosts: Boolean = false,
-            prefs: Prefs = Prefs(null), slowRecent: Boolean = false,
+            prefs: Prefs = Prefs(null), slowRecent: Boolean = false, flags: Set<String> = emptySet(),
         ): AppModel {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
             val list = SessionList()
-            val m = AppModel(Connection(null, scope), list, DemoBackend(list, ru, slowRecent), null, scope, prefs = prefs)
+            val m = AppModel(Connection(null, scope), list, DemoBackend(list, ru, slowRecent, flags, scope), null, scope, prefs = prefs)
             m.ru = ru
-            DemoBackend.stage(m, ru, empty, lost)
+            DemoBackend.stage(m, ru, empty, lost, flags)
             if (hosts) DemoBackend.stageHost(m, ru)
             return m
         }
@@ -741,8 +1038,16 @@ class AppModel(
             // A test's launch (in the owner's app, on the owner's phone) remembers nothing of its own.
             val prefs = if (launch.isTest) Prefs(null) else kept
             Trace.start(context, launch.trace)
+            RemoteImages.dir = java.io.File(context.cacheDir, "remote-images")
+            Uploads.root = java.io.File(context.noBackupFilesDir, "uploads")
+            SessionStore.notInChat = context.getString(R.string.not_in_chat)
             if (launch.demo) {
-                return demoModel(ru, launch.demoEmpty, launch.demoLost, launch.demoHosts, prefs, launch.demoSlowRecent).also { it.openAtLaunch = launch.openRoute }
+                return demoModel(ru, launch.demoEmpty, launch.demoLost, launch.demoHosts, prefs, launch.demoSlowRecent, launch.demoFlags).also { m ->
+                    m.openAtLaunch = launch.openRoute
+                    m.describe = { it.sayFor(context) }
+                    m.testPhoto = launch.testPhoto
+                    if (launch.open.isNotEmpty()) m.toOpen.value = launch.open
+                }
             }
             val noBackup = context.noBackupFilesDir
             val platform = Platform(
@@ -757,12 +1062,16 @@ class AppModel(
             // phone they run in the owner's app, and forgetting a test host must leave the
             // identity the owner's computer knows.
             val relays = RelayList(platform.secrets)
-            val ip = PhysicalIP(context.getSystemService(ConnectivityManager::class.java))
-            val connection = Connection(platform.secrets, scope, if (launch.testMode) "phone-key.test" else "phone-key", LinkSetup(relays, ip::behindVPN))
+            val connection = Connection(platform.secrets, scope, if (launch.testMode) "phone-key.test" else "phone-key", LinkSetup(relays))
             val m = AppModel(
                 connection, SessionList(), LiveBackend(connection), platform, scope, launch.testMode, launch.admissionMs ?: ADMISSION_MS,
-                relays, prefs, ip::behindVPN,
+                relays, prefs,
             )
+            m.describe = { it.sayFor(context) }
+            m.testPhoto = launch.testPhoto
+            // Attachments of messages that never went and are gone from every outbox.
+            val unsent = listOf(MacStorage.root(noBackup), java.io.File(noBackup, "test-macs")).map(MacStorage::unsentUploads)
+            if (unsent.none { it == null }) Uploads.prune(unsent.flatMap { it!! }.toSet())
             m.ru = ru
             if (launch.testMode) {
                 launch.ticket?.let { t ->
@@ -774,6 +1083,7 @@ class AppModel(
             } else {
                 m.loadHosts()
             }
+            m.isTest = launch.isTest
             // A test's launch shows it only when asked (MAU_SHOW_GUIDE=1).
             m.openAtLaunch = launch.openRoute
             m._showingGuide.value = launch.showGuide ?: (!launch.testMode && m.guideAtLaunch(paired = m.ticket.value != null || m.extras.value.isNotEmpty() || m.hostsUnread))
@@ -788,17 +1098,19 @@ class AppModel(
         val main = Handler(Looper.getMainLooper())
         val callback = object : ConnectivityManager.NetworkCallback() {
             // The network there already is reported at once: that is not a change. One that
-            // comes after none (the app started offline) is.
-            private var last: Network? = cm.activeNetwork
+            // comes after none (the app started offline) is, and so is another one under a VPN.
+            private val current = cm.activeNetwork.let { DefaultNetwork(it, DefaultNetwork.transports(it?.let(cm::getNetworkCapabilities))) }
 
             override fun onAvailable(network: Network) {
-                if (network != last) main.post { networkChanged() }
-                last = network
+                if (current.now(network, null)) main.post { networkChanged() }
+            }
+
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                if (current.now(network, DefaultNetwork.transports(caps))) main.post { networkChanged() }
             }
 
             override fun onLost(network: Network) {
-                if (network == last) last = null
-                main.post { networkChanged() }
+                if (current.lost(network)) main.post { networkChanged() }
             }
         }
         runCatching { cm.registerDefaultNetworkCallback(callback) }

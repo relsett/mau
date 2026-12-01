@@ -112,12 +112,4 @@ class RelaysTest {
         assertEquals(elsewhere, list.complete(elsewhere))
         assertEquals("https://relay.example.com/", list.relayOf(bare)?.url)
     }
-
-    @Test fun theNetworkUnderAVPN() {
-        val wifi = PhysicalIP.Candidate(wifi = true, cellular = false, ipv4 = listOf("169.254.1.2", "192.168.1.20"))
-        val cell = PhysicalIP.Candidate(wifi = false, cellular = true, ipv4 = listOf("10.20.30.40"))
-        assertEquals("192.168.1.20", PhysicalIP.pick(listOf(cell, wifi)))
-        assertEquals("10.20.30.40", PhysicalIP.pick(listOf(cell, wifi.copy(ipv4 = emptyList()))))
-        assertNull(PhysicalIP.pick(emptyList()))
-    }
 }

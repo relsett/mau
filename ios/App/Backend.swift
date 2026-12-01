@@ -41,6 +41,9 @@ protocol Backend: AnyObject {
     func modelInfo(_ name: String) async throws -> ModelInfo
     func fetchModelFile(_ name: String, path: String, offset: UInt64, dest: String, progress: CopyProgress) async throws -> UInt64
     func keepDictation(id: String, at: Int64, text: String, engine: String, path: String) async throws
+    /// A take (16 kHz mono WAV at `path`) read by the computer `session` is on; `cancel` stops
+    /// it there (cancelling the Task does not reach the core).
+    func transcribe(_ path: String, for session: String, languages: [String], listener: TranscribeListener, cancel: CancelToken) async throws -> Heard
 }
 
 /// The real computers, through each one's `Connection`: the primary's, and one per other
@@ -164,6 +167,11 @@ final class LiveBackend: Backend {
 
     func keepDictation(id: String, at: Int64, text: String, engine: String, path: String) async throws {
         try await mau.keepDictation(id: id, at: at, text: text, engine: engine, path: path)
+    }
+
+    func transcribe(_ path: String, for session: String, languages: [String], listener: TranscribeListener, cancel: CancelToken) async throws -> Heard {
+        let (mau, _) = try route(session)
+        return try await mau.transcribe(path: path, languages: languages, listener: listener, cancel: cancel)
     }
 }
 

@@ -100,6 +100,14 @@ impl Backends {
         }
     }
 
+    /// Ctrl+U `times` over, at once: each deletes back to the start of the row it is on.
+    pub async fn kill_rows(&self, s: &Session, times: usize) -> Result<()> {
+        match s.backend {
+            Backend::Herdr => self.herdr()?.kill_rows(&s.pane, times).await,
+            Backend::Tmux => self.tmux.kill_rows(&s.pane, times).await,
+        }
+    }
+
     pub async fn key(&self, s: &Session, key: &str) -> Result<()> {
         match s.backend {
             Backend::Herdr => self.herdr()?.key(&s.pane, key).await,
@@ -289,7 +297,8 @@ impl Registry {
                     last_reply_ms: 0,
                     seen_ms: 0,
                     space: None,
-                    space_order: 0,
+                    space_order: pane.session_order,
+                    holder_group: Some(pane.session.clone()),
                     // The pane's own process: an agent quit and started again in it is the same
                     // session; tmux gives the pane id out again only after it restarts.
                     instance: Some(pane.pid.to_string()),
@@ -463,6 +472,7 @@ async fn herdr_session(herdr: &Herdr, a: crate::herdr::Agent, prev: &[Session], 
             space: Some(a.space_id).filter(|s| !s.is_empty()),
             space_order: a.space_number,
             instance,
+            holder_group: Some(a.space_label.clone()).filter(|l| !l.is_empty()),
         },
         backend: Backend::Herdr,
         pane: a.pane_id,
@@ -964,6 +974,7 @@ mod tests {
                 space: None,
                 space_order: 0,
                 instance: Some("term_a".into()),
+                holder_group: None,
             },
             backend: Backend::Herdr,
             pane: "w1:p1".into(),

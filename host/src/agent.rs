@@ -44,6 +44,19 @@ impl Kind {
         self == Kind::Codex
     }
 
+    /// How the first row of the agent's input box starts on screen, for the agents that put
+    /// text back into it on their own: Claude Code a prompt stopped before it was answered,
+    /// Oh My Pi the messages queued for the turn it stopped. A message typed after that text
+    /// would be joined to it, so the box is emptied first (see `clear_input_keys`). Codex sends
+    /// what was queued at once on Escape and leaves its composer empty.
+    pub fn input_box(self) -> Option<&'static str> {
+        match self {
+            Kind::Claude => Some("❯"),
+            Kind::Omp => Some("╰─"),
+            Kind::Codex => None,
+        }
+    }
+
     /// Whether the transcript says when a turn ends, reliably enough to overrule Herdr's
     /// "working" (which stayed on for minutes after Codex's short turns).
     pub fn transcript_ends_turns(self) -> bool {
@@ -138,6 +151,20 @@ const OMP: &[(&str, &str)] = &[
     ("export", "Export the session to HTML"),
 ];
 
+/// How many Ctrl+U presses empty an input box whose first row starts with `marker` on the
+/// screen `lines`. Ctrl+U deletes back to the start of a row as shown (a wrapped line takes one
+/// per row) and, at the start of a row, the line break before it: two per row, counted from
+/// the box down to the bottom of the screen (the footer too: a press too many does nothing),
+/// and one more. No box on screen: as for one row. The cursor is where the agent leaves it
+/// after Stop, at the end.
+pub fn clear_input_keys(lines: &[String], marker: &str) -> usize {
+    let rows = lines.iter().rposition(|l| l.trim_start().starts_with(marker)).map_or(1, |at| lines.len() - at);
+    (2 * rows + 1).min(CLEAR_MAX)
+}
+
+/// The most Ctrl+U presses sent at once (an input box of 40 rows).
+const CLEAR_MAX: usize = 81;
+
 /// "8-4-4-4-12" hex digits: a UUID as Claude and Codex write them.
 fn is_uuid(s: &str) -> bool {
     s.len() == 36 && s.char_indices().all(|(i, c)| if [8, 13, 18, 23].contains(&i) { c == '-' } else { c.is_ascii_hexdigit() })
@@ -157,5 +184,30 @@ mod tests {
             assert!(Kind::Codex.resume_args(bad).is_err(), "{bad}");
         }
         assert!(Kind::Omp.resume_args("anything").unwrap().is_empty());
+    }
+
+    fn rows(s: &str) -> Vec<String> {
+        s.lines().map(String::from).collect()
+    }
+
+    #[test]
+    fn a_stopped_prompt_in_the_box_is_cleared_row_by_row() {
+        // Claude Code after Stop: the prompt is back in the box, under the conversation.
+        let rule = "─".repeat(40);
+        let claude = rows(&format!(
+            "❯ an earlier message\n  Interrupted · What should Claude do instead?\n\n{rule}\n❯ Think about a name for the cat,\n  then write a poem\n{rule}\n  Opus 5.5 · proj\n  ⏵⏵ auto mode on (shift+tab to cycle)"
+        ));
+        let marker = Kind::Claude.input_box().unwrap();
+        // Two rows of text, the rule and two footer rows below.
+        assert_eq!(clear_input_keys(&claude, marker), 11);
+        // Oh My Pi: what was queued for the stopped turn, in the editor at the bottom.
+        let omp = rows(" π > model > 📁 ~/proj ▶─2%───┃──1M─\n╰─ and one about birds\n   and fish");
+        assert_eq!(clear_input_keys(&omp, Kind::Omp.input_box().unwrap()), 5);
+        // No box to see (a stand-in, another screen): one row.
+        assert_eq!(clear_input_keys(&rows("FAKE READY\n> work 30"), marker), 3);
+        // Never more than the most a box can hold.
+        let tall = rows(&format!("❯ a\n{}", "x\n".repeat(200)));
+        assert_eq!(clear_input_keys(&tall, marker), CLEAR_MAX);
+        assert_eq!(Kind::Codex.input_box(), None);
     }
 }

@@ -47,7 +47,7 @@
 </header>
 
 <h1>Privacy Policy</h1>
-<p class="muted">Effective November 29, 2026</p>
+<p class="muted">Effective December 1, 2026</p>
 
 <p>Mau is an iPhone and Apple Watch app that shows and controls the coding agents running on your
 Mac, together with <code>mau-host</code>, its companion program for the Mac. Mau has no accounts
@@ -124,7 +124,7 @@ store it.</p>
 <div class="table">
 <table>
 <tr><th>Event</th><th>Properties</th></tr>
-<tr><td><code>app_started</code></td><td>paired or not; dictation engine (on iPhone / OpenRouter); a watch paired or not; notifications allowed or not</td></tr>
+<tr><td><code>app_started</code></td><td>paired or not; dictation engine (on iPhone / on the computer / OpenRouter); a watch paired or not; notifications allowed or not</td></tr>
 <tr><td><code>active_day</code></td><td>days since installation, in ranges</td></tr>
 <tr><td><code>pair_started</code>, <code>pair_succeeded</code>, <code>pair_failed</code></td><td>QR code or pasted code; time taken, in ranges; failure reason (a fixed list)</td></tr>
 <tr><td><code>mac_forgotten</code></td><td>none</td></tr>
@@ -149,6 +149,10 @@ store it.</p>
     speech model is downloaded once by your Mac from Hugging Face and copied to your iPhone over
     the Mau connection; that download carries nothing about you or your recordings, though
     Hugging Face sees your Mac’s IP address.</li>
+  <li><strong>On the computer.</strong> Your recording goes from your iPhone to your own Mac over
+    the end-to-end encrypted Mau connection, and Whisper turns it into text there. Your Mac keeps
+    neither the recording nor the text unless you turn on “Keep recordings”. It downloads the
+    speech model once from Hugging Face, as above.</li>
   <li><strong>OpenRouter</strong> (only if you turn it on and enter your own OpenRouter API key).
     Your recording goes from your iPhone straight to <a href="https://openrouter.ai">OpenRouter</a>
     and the model provider you pick, under your OpenRouter account and its policies. We never see

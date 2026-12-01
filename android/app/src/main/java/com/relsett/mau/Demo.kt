@@ -7,11 +7,12 @@ import com.relsett.mau.core.Choice
 import com.relsett.mau.core.Completion
 import com.relsett.mau.core.Dir
 import com.relsett.mau.core.FormAnswer
+import com.relsett.mau.core.Heard
 import com.relsett.mau.core.Limit
 import com.relsett.mau.core.MauException
-import com.relsett.mau.core.ModelInfo
 import com.relsett.mau.core.PastSession
 import com.relsett.mau.core.Progress
+import com.relsett.mau.core.TranscribeListener
 import com.relsett.mau.core.RemoteFile
 import com.relsett.mau.core.Role
 import com.relsett.mau.core.SessionInfo
@@ -20,39 +21,137 @@ import com.relsett.mau.core.Space
 import com.relsett.mau.core.Status
 import com.relsett.mau.core.Tool
 import com.relsett.mau.core.ToolState
-import com.relsett.mau.core.Watcher
+import com.relsett.mau.core.WatcherInterface
+import com.relsett.mau.core.BgTask
+import com.relsett.mau.core.Meta
+import com.relsett.mau.core.PlanStep
+import com.relsett.mau.core.QuestionForm
+import com.relsett.mau.core.StepState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.io.File
 import java.util.UUID
 
 /**
  * The computer, played (ios/App/Demo.swift): "Try the demo" on the pairing screen, and the UI
- * tests' MAU_DEMO. Everything stays on the phone. The chats are here as data (`Demo.make`'s
- * seeds) for the session screen to show once it is ported.
+ * tests' MAU_DEMO. Everything stays on the phone. Its chats stream as a computer's would
+ * (`watch`); a message lands in the chat a moment after it is sent, a choice starts the agent
+ * working, Escape stops it.
  */
 class DemoBackend(
     private val list: SessionList,
     private val ru: Boolean,
     /** MAU_DEMO_SLOW_RECENT: a computer with many transcripts, for checking New Session doesn't wait on them. */
     private val slowRecent: Boolean = false,
+    /** The debug launch's MAU_DEMO_* asks for the chats (`Demo.make`). */
+    private val flags: Set<String> = emptySet(),
+    /** Where the played computer's news comes from (the main thread unless said; made when first needed). */
+    scope: CoroutineScope? = null,
 ) : Backend {
+    private val scope: CoroutineScope by lazy { scope ?: CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
+
     /** The demo's chats, by session id. */
-    val seeds: Map<String, Demo.Seed> = Demo.make(ru).second
+    val seeds: Map<String, Demo.Seed> = Demo.make(ru, flags = flags).second
 
-    // TODO(android-session): the chats are seeded into the session stores (SessionStore.swift).
-    override fun watch(session: String, chatFrom: ULong, chatKey: String?, listener: SessionListener): Watcher? = null
+    /** A chat as the played computer has it now, and who watches it. */
+    private class Chat(seed: Demo.Seed) {
+        val items = seed.items.toMutableList()
+        var status = seed.status
+        var choices = seed.choices
+        var activity = seed.activity
+        var question = seed.question
+        var form = seed.form
+        var meta = seed.meta
+        val watching = mutableListOf<SessionListener>()
 
-    // TODO(android-session): a message lands in the chat a moment later, as from the computer.
-    override suspend fun send(text: String, session: String, sentMs: Long) = delay(300)
+        val next: ULong get() = items.lastOrNull()?.let { it.idx + 1u } ?: 0u
+
+        fun state(l: SessionListener) = l.state(status, choices, activity, question, form)
+    }
+
+    private val chats = HashMap<String, Chat>()
+    /** Chats whose news has started coming. */
+    private val playing = HashSet<String>()
+
+    private fun chat(session: String): Chat = chats.getOrPut(session) { Chat(seeds[session] ?: Demo.Seed()) }
+
+    /** What the chat holds from `chatFrom` on (all of it, as a new transcript, for a key of another), then its state. */
+    override fun watch(session: String, chatFrom: ULong, chatKey: String?, listener: SessionListener): WatcherInterface {
+        val c = chat(session)
+        val again = chatKey == KEY
+        listener.chat(if (again) c.items.filter { it.idx >= chatFrom } else c.items.toList(), !again, KEY, c.next)
+        c.state(listener)
+        c.meta?.let(listener::meta)
+        c.watching += listener
+        // News the demo has in store for this chat (MAU_DEMO_LATER), as an agent at work.
+        if (playing.add(session)) Demo.later(session, flags, c.next)?.let { later ->
+            scope.launch {
+                for (item in later) {
+                    delay(500)
+                    if (c.items.any { it.idx == item.idx }) continue
+                    c.items += item
+                    for (l in c.watching.toList()) l.chat(listOf(item), false, null, c.next)
+                }
+            }
+        }
+        return object : WatcherInterface {
+            override fun stop() {
+                c.watching.remove(listener)
+            }
+        }
+    }
+
+    /** As the computer does it: it confirms at once, and the transcript has the message a moment later. */
+    override suspend fun send(text: String, session: String, sentMs: Long) {
+        delay(300)
+        scope.launch {
+            delay(1500)
+            val c = chat(session)
+            val item = ChatItem(c.next, Role.USER, text, null, System.currentTimeMillis(), null, false)
+            c.items += item
+            for (l in c.watching.toList()) l.chat(listOf(item), false, null, c.next)
+        }
+    }
+
+    private fun setState(session: String, status: Status, activity: String?) {
+        val c = chat(session)
+        c.status = status
+        c.choices = emptyList()
+        c.activity = activity
+        c.question = null
+        c.form = null
+        for (l in c.watching.toList()) c.state(l)
+    }
+
+    override suspend fun key(key: String, session: String) {
+        when (key) {
+            "SendNow" -> return
+            "Escape" -> {
+                delay(800)
+                setState(session, Status.IDLE, null)
+            }
+            else -> {
+                delay(600)
+                setState(session, Status.WORKING, "Working… 1s")
+            }
+        }
+    }
+
+    override suspend fun answer(key: String, question: String?, session: String) = key(key, session)
+    override suspend fun answerForm(answers: List<FormAnswer>, session: String) = key("1", session)
+
+    override suspend fun setMode(mode: String, session: String) {
+        val c = chat(session)
+        val meta = (c.meta ?: Meta(null, null, emptyList(), emptyList(), emptyList(), null)).copy(mode = mode)
+        c.meta = meta
+        for (l in c.watching.toList()) l.meta(meta)
+    }
 
     /** Photos stay on the phone in the demo. */
     override suspend fun upload(name: String, path: String, session: String) = ""
-
-    // TODO(android-session): Escape makes the agent idle, a choice starts it working.
-    override suspend fun key(key: String, session: String) = delay(600)
-    override suspend fun answer(key: String, question: String?, session: String) = key(key, session)
-    override suspend fun answerForm(answers: List<FormAnswer>, session: String) = key("1", session)
-    override suspend fun setMode(mode: String, session: String) {}
 
     /** None: the app falls back to the agent's usual commands. */
     override suspend fun complete(word: String, session: String): List<Completion> = throw MauException.Unreachable()
@@ -61,7 +160,12 @@ class DemoBackend(
         (1..40).joinToString("\n") { "Test Case 'test$it' passed (${(it % 7) + 9.5} seconds)." }
 
     override suspend fun item(idx: ULong, session: String): ChatItem = throw MauException.Unreachable()
-    override suspend fun image(path: String): File? = null
+    /** The pictures the demo's agent names: none, unless a test asks for one (MAU_DEMO_PICTURE). */
+    override suspend fun image(path: String, host: String?): File? {
+        if ("PICTURE" !in flags || path != Demo.PICTURE) return RemoteImages.cachedFile(path, host)
+        delay(300)
+        return Demo.picture(path)
+    }
 
     override suspend fun fileInfo(path: String, session: String): RemoteFile {
         val text = Demo.files[path] ?: throw MauException.Rejected("$path: not a file the agent named")
@@ -78,7 +182,7 @@ class DemoBackend(
     /** The new name shows at once; an empty one gives back the agent's own. */
     override suspend fun rename(session: String, title: String) {
         val (host, id) = HostID.split(session)
-        val own = (if (host == null) Demo.make(ru).first else Demo.server(ru)).firstOrNull { it.id == id }?.title ?: return
+        val own = (if (host == null) Demo.make(ru, flags = flags).first else Demo.server(ru)).firstOrNull { it.id == id }?.title ?: return
         val h = hosts().firstOrNull { it.host == host }
         if (h != null) h.didList(h.sessions.map { if (it.id == id) it.copy(title = title.ifEmpty { own }) else it })
         list.set(list.sessions.value.map { if (it.id == session) it.copy(title = title.ifEmpty { own }) else it })
@@ -114,17 +218,22 @@ class DemoBackend(
     override suspend fun newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, host: String?) =
         "demo:" + UUID.randomUUID().toString().take(4)
 
-    // Out of reach, as on iOS; a UI test's MAU_DEMO_MODEL plays the download (DemoModel.kt).
-    override suspend fun modelInfo(name: String): ModelInfo = DemoModel.info(name)
-    override suspend fun fetchModelFile(name: String, path: String, offset: ULong, dest: String, progress: Progress): ULong =
-        DemoModel.fetch(name, path, offset, dest, progress)
+    /** The demo's computer "reads" every take as the same request, after a moment. */
+    override suspend fun transcribe(path: String, session: String, languages: List<String>, listener: TranscribeListener): Heard {
+        listener.transcribing()
+        delay(1_200)
+        return Heard(Demo.t(ru, "Run the tests again and tell me which ones failed.", "Запусти тесты ещё раз и скажи, какие упали."), if (ru) "ru" else "en")
+    }
     override suspend fun keepDictation(id: String, at: Long, text: String, engine: String, path: String) = throw MauException.Unreachable()
 
     companion object {
+        /** The demo's one transcript key: a watch with another starts the chat over. */
+        const val KEY = "demo"
+
         /** Sets the stage: the sessions and the limits. */
-        fun stage(model: AppModel, ru: Boolean, empty: Boolean = false, lost: Boolean = false) {
+        fun stage(model: AppModel, ru: Boolean, empty: Boolean = false, lost: Boolean = false, flags: Set<String> = emptySet()) {
             model.connection.pretendOnline()
-            val sessions = if (empty) emptyList() else Demo.make(ru).first
+            val sessions = if (empty) emptyList() else Demo.make(ru, flags = flags).first
             // Oh My Pi is done with a reply not yet read: the list knew the session from before.
             model.list.set(sessions.map { if (it.id == Demo.UNREAD) it.copy(lastReplyMs = it.lastReplyMs - 60_000) else it })
             model.list.set(sessions)
@@ -154,6 +263,9 @@ object Demo {
         val choices: List<Choice> = emptyList(),
         val activity: String? = null,
         val question: String? = null,
+        val form: QuestionForm? = null,
+        /** Model, context, mode, plan and background tasks. */
+        val meta: Meta? = null,
     )
 
     val folders = listOf("/Users/me/src/mau", "/Users/me/src/website", "/Users/me/notes")
@@ -207,7 +319,7 @@ object Demo {
     }
 
     /** The sessions, and the chats of those that have one to show. */
-    fun make(ru: Boolean, now: Long = System.currentTimeMillis()): Pair<List<SessionInfo>, Map<String, Seed>> {
+    fun make(ru: Boolean, now: Long = System.currentTimeMillis(), flags: Set<String> = emptySet()): Pair<List<SessionInfo>, Map<String, Seed>> {
         fun t(en: String, rus: String) = t(ru, en, rus)
         // Herdr spaces in sidebar order: Mau 1, Notes 2, Website 3.
         val spaces = mapOf(
@@ -224,7 +336,7 @@ object Demo {
                 space = space?.first, spaceOrder = space?.third ?: 0u,
             )
         }
-        val list = listOf(
+        var list = listOf(
             info("demo:1", "claude", t("✳ Fix flaky login test on CI", "✳ Нестабильный тест логина на CI"), "/Users/me/src/mau", Status.BLOCKED, 40_000, seen = false),
             info("demo:2", "codex", t("Migrate settings screen to the new design system", "Перевести экран настроек на новую дизайн-систему"), "/Users/me/src/website", Status.WORKING, 5_000, seen = false),
             info(UNREAD, "omp", t("Speed up search on the docs site", "Ускорить поиск по документации"), "/Users/me/src/website", Status.IDLE, 1_500_000, seen = false),
@@ -237,6 +349,18 @@ object Demo {
             info("demo:10", "codex", t("Trip packing list", "Список вещей в поездку"), "/Users/me/notes", Status.IDLE, 900_000_000),
             info("demo:9", "claude", t("✳ Pricing page copy", "✳ Текст страницы с ценами"), "/Users/me/src/website", Status.IDLE, 10_000_000, seen = false),
         )
+        // Two holders for the tests of their tabs (MAU_DEMO_TMUX): tmux's sessions, by its own.
+        if ("TMUX" in flags) {
+            fun tmux(id: String, title: String, cwd: String, session: String, ago: Long) = SessionInfo(
+                id = id, backend = "tmux", agent = "claude", title = title, cwd = cwd, status = Status.IDLE,
+                activityMs = now - ago, hasChat = true, lastMessageMs = now - ago, lastReplyMs = now - ago,
+                seenMs = now, group = Format.folder(cwd), space = null, spaceOrder = 1u, holderGroup = session,
+            )
+            list = list + listOf(
+                tmux("demo:t1", "✳ Nightly backup script", "/Users/me/ops", "ops", 600_000),
+                tmux("demo:t2", "✳ Disk usage report", "/Users/me/ops/reports", "ops", 1_200_000),
+            )
+        }
         fun msg(i: Int, role: Role, text: String) = ChatItem(i.toULong(), role, text, null, now, null, false)
         /** An edit names its file (`file`, the computer's path). */
         fun step(i: Int, name: String, text: String, detail: String?, state: ToolState, output: String? = null, file: String? = null, agent: String? = null) =
@@ -351,7 +475,105 @@ object Demo {
                     "Готово: поиск отвечает за **38 мс** вместо 1,8 с, все 14 тестов проходят.")),
             ),
         )
-        val seeds = mapOf("demo:1" to first, "demo:2" to second, "demo:3" to third, UNREAD to pi, "demo:1#toolu_demo" to sub)
+        // What the computer says of their model, context, mode, plan and background tasks.
+        val resets = now + 2 * 3_600_000
+        val limits = listOf(Limit("5h", 34.0, resets), Limit("7d", 61.0, resets + 3 * 86_400_000))
+        val seeds = mutableMapOf(
+            "demo:1" to first.copy(meta = Meta("Opus 5.5", 42.0, limits, emptyList(), emptyList(), "plan")),
+            "demo:2" to second.copy(meta = Meta(
+                "gpt-6-astra", 18.0, listOf(Limit("7d", 10.0, resets)),
+                listOf(
+                    PlanStep(t("Audit the settings screens", "Разобрать экраны настроек"), StepState.DONE),
+                    PlanStep(t("Move colors and type to tokens", "Цвета и шрифты — в токены"), StepState.ACTIVE),
+                    PlanStep(t("Replace the old switches", "Заменить старые переключатели"), StepState.PENDING),
+                    PlanStep(t("Check dark mode", "Проверить тёмную тему"), StepState.PENDING),
+                ),
+                listOf(
+                    BgTask(t("Run the UI test suite", "Прогнать UI-тесты"), "command", now - 260_000, "t1", "/private/tmp/claude-demo/tasks/b1.output", "scripts/test-ios \"iPhone 18 Pro\""),
+                    BgTask(t("Wait for the build to finish", "Дождаться конца сборки"), "monitor", now - 90_000, "t2", "/private/tmp/claude-demo/tasks/m1.output", "until [ -f build/done ]; do sleep 5; done"),
+                ),
+                "default",
+            )),
+            "demo:3" to third,
+            UNREAD to pi.copy(meta = Meta("Sonnet 5", 27.0, emptyList(), emptyList(), emptyList(), null)),
+            "demo:5" to Seed(meta = Meta("gpt-6-astra", 9.0, emptyList(), emptyList(), emptyList(), null)),
+            "demo:1#toolu_demo" to sub,
+        )
+        // Debug launches (MAU_DEMO_*) for the UI tests: a long chat, a picture, a recap.
+        if ("LONG" in flags) seeds["demo:4"] = long(now)
+        if ("PICTURE" in flags || "RECAP" in flags) {
+            val items = third.items.toMutableList()
+            fun next() = items.size.toULong()
+            if ("RECAP" in flags) items += ChatItem(next(), Role.RECAP, t("Where things stand: the release notes are written, the page is not online yet.",
+                "Что сейчас: заметки написаны, страница ещё не выложена."), null, now, null, false)
+            if ("PICTURE" in flags) items += msg(next().toInt(), Role.ASSISTANT, t("Here is how the page looks: $PICTURE", "Так выглядит страница: $PICTURE"))
+            seeds["demo:3"] = third.copy(items = items)
+        }
+        if ("FORM" in flags) seeds["demo:1"] = seeds.getValue("demo:1").copy(form = form(ru))
         return list to seeds
+    }
+
+    /** MAU_DEMO_FORM: the agent's question form (Claude's AskUserQuestion). */
+    fun form(ru: Boolean) = QuestionForm(listOf(
+        com.relsett.mau.core.FormQuestion(t(ru, "Which login flow should the test cover?", "Какой вход должен проверять тест?"), t(ru, "Flow", "Вход"), false, listOf(
+            com.relsett.mau.core.FormOption(t(ru, "Password", "Пароль"), t(ru, "The classic email and password form", "Обычная форма с почтой и паролем")),
+            com.relsett.mau.core.FormOption(t(ru, "Magic link", "Ссылка на почту"), t(ru, "A one-time link sent by email", "Одноразовая ссылка в письме")),
+        )),
+        com.relsett.mau.core.FormQuestion(t(ru, "Where should it run?", "Где его запускать?"), t(ru, "Targets", "Платформы"), true, listOf(
+            com.relsett.mau.core.FormOption("iOS", ""),
+            com.relsett.mau.core.FormOption("Android", ""),
+            com.relsett.mau.core.FormOption("Web", ""),
+        )),
+    ))
+
+    /** The picture of MAU_DEMO_PICTURE. */
+    const val PICTURE = "/Users/me/notes/release-page.png"
+
+    /** Draws the demo's picture into the cache, as if fetched from the computer. */
+    fun picture(path: String): File? {
+        val f = RemoteImages.cachedFile(path) ?: RemoteImages.dir?.let { dir ->
+            dir.mkdirs()
+            val bitmap = android.graphics.Bitmap.createBitmap(600, 400, android.graphics.Bitmap.Config.ARGB_8888)
+            android.graphics.Canvas(bitmap).apply {
+                drawColor(0xFF1F57E8.toInt())
+                drawCircle(300f, 200f, 120f, android.graphics.Paint().apply { color = 0xFFFFFFFF.toInt() })
+            }
+            val out = File(dir, "demo-${path.hashCode()}.png")
+            out.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+            out
+        }
+        return f
+    }
+
+    /** MAU_DEMO_LATER: what comes into the long chat (demo:4) while you read it, one item at a time. */
+    fun later(session: String, flags: Set<String>, from: ULong): List<ChatItem>? {
+        if (session != "demo:4" || "LATER" !in flags) return null
+        val now = System.currentTimeMillis()
+        return (0 until 6).map { i ->
+            ChatItem(from + i.toULong(), if (i % 2 == 0) Role.TOOL else Role.ASSISTANT, if (i % 2 == 0) "$ cargo test relay" else "Later message ${i / 2 + 1}",
+                null, now, if (i % 2 == 0) Tool("Bash", ToolState.DONE, "test result: ok", null, emptyList()) else null, false)
+        }
+    }
+
+    /** MAU_DEMO_LONG: a long chat with every kind of row, of uneven heights (scrolling checks). */
+    fun long(now: Long): Seed {
+        val items = mutableListOf<ChatItem>()
+        fun add(role: Role, text: String, tool: Tool? = null, detail: String? = null) {
+            items += ChatItem(items.size.toULong(), role, text, detail, now - (400 - items.size) * 60_000L, tool, false)
+        }
+        for (turn in 0 until 60) {
+            add(Role.USER, if (turn % 3 == 0) "Turn $turn: why does the relay reconnect so slowly after the Mac sleeps? Look at the backoff and tell me what to change." else "Turn $turn: go on")
+            for (s in 0 until turn % 4 + 1) {
+                add(Role.TOOL, "$ rg -n backoff relay/src/client$s.rs", Tool("Bash", if (s == 2) ToolState.FAILED else ToolState.DONE,
+                    "relay/src/client.rs:41: let delay = backoff.next();", null, emptyList()), "rg -n backoff relay/src/client$s.rs")
+            }
+            when (turn % 4) {
+                0 -> add(Role.ASSISTANT, "## Turn $turn\nThe backoff doubles up to **60 s** and never resets after a good connection, so after a long sleep the first retry waits a full minute.\n\n```\nlet delay = min(self.delay * 2, Duration::from_secs(60)); // a long line that goes on past the edge of a phone screen\n```\n\n- reset the delay after a connection that lasted\n- cap it at 10 s while the app is in front")
+                1 -> add(Role.ASSISTANT, "Short answer $turn.")
+                2 -> add(Role.ASSISTANT, "| Case | Before | After |\n|---|---|---|\n| Wake | 60 s | 1 s |\n| Flaky Wi-Fi | 30 s | 4 s |\n\nPath: /Users/me/src/mau/relay/src/reconnect/backoff_strategy_with_a_very_long_name_$turn.rs")
+                else -> add(Role.ASSISTANT, "A longer paragraph that wraps over several lines on a phone, so its height is hard to guess before it is drawn. ".repeat(turn % 7 + 1))
+            }
+        }
+        return Seed(items = items)
     }
 }

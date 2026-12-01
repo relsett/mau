@@ -17,10 +17,15 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
-/** What every link takes from the phone besides its key: the relays, and the network under a VPN. */
-class LinkSetup(val relays: RelayList?, val physicalIP: () -> String?) {
+/**
+ * What every link takes from the phone besides its key: the relays. Never an address to bind
+ * to behind a VPN, as on iOS: Android sends every socket of the app into the VPN, whatever
+ * address it is bound to (unless the VPN lets apps bypass it), so the core's way around the
+ * tunnel only lost the relay for a while.
+ */
+class LinkSetup(val relays: RelayList?) {
     companion object {
-        val NONE = LinkSetup(null) { null }
+        val NONE = LinkSetup(null)
     }
 }
 
@@ -41,7 +46,7 @@ class Connection(
      * would push each other off the relay.
      */
     val baseAccount: String = "phone-key",
-    /** The relays to look for the computer on, and the network's address behind a VPN. */
+    /** The relays to look for the computer on. */
     private val setup: LinkSetup = LinkSetup.NONE,
 ) {
     private val _ticket = MutableStateFlow<String?>(null)
@@ -123,7 +128,7 @@ class Connection(
         val mau = try {
             // No push key yet (push comes with FCM). A code that names a relay of the list
             // without its token takes the list's.
-            Mau(setup.relays?.complete(ticket) ?: ticket, key, null, setup.physicalIP(), setup.relays?.all ?: emptyList(), bridge)
+            Mau(setup.relays?.complete(ticket) ?: ticket, key, null, null, setup.relays?.all ?: emptyList(), bridge)
         } catch (e: Exception) {
             pairingError.value = PairingError.NotACode
             return false to null
@@ -223,6 +228,7 @@ class Connection(
     // State
 
     private fun didChange(state: ConnState) {
+        traceLink(state)
         if (state is ConnState.Unpaired) _unpaired.value = true
         if (state !is ConnState.Online) onDown()
         setState(state)
@@ -247,6 +253,22 @@ class Connection(
         }
     }
 
+    /** The link's changes in MAU_TRACE's trace, not every ping's. */
+    private fun traceLink(state: ConnState) {
+        if (!Trace.on) return
+        val line = when (state) {
+            is ConnState.Online -> if (state.direct) "online direct" else "online relay"
+            is ConnState.Offline -> "offline ${state.reason}"
+            ConnState.Connecting -> "connecting"
+            ConnState.Unpaired -> "unpaired"
+        }
+        if (line == lastTraced) return
+        lastTraced = line
+        Trace.event("link $baseAccount: $line")
+    }
+
+    private var lastTraced: String? = null
+
     /** The host is on `relay` now (null: ours): the ticket says so from here on. */
     private fun relayMoved(relay: Relay?) {
         val old = _ticket.value ?: return
@@ -263,7 +285,8 @@ class Connection(
 
     /** The network changed: the core looks for the computer again at once. */
     fun networkChanged() {
-        mau?.setNetwork(setup.physicalIP())
+        Trace.event("link $baseAccount: network changed")
+        mau?.setNetwork(null)
     }
 
     /** Back in the foreground. Returns whether the app was away long enough that what is on screen may be old. */
