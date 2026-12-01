@@ -5,6 +5,20 @@ import android.icu.text.MeasureFormat
 import android.icu.util.Measure
 import android.icu.util.MeasureUnit
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -822,7 +836,8 @@ private fun age(ms: Long, now: Long, nowWord: String, locale: Locale): String {
 /**
  * A session in the list: its card says what it is; one sign at the edge says how it stands (the
  * waiting cat: waiting for you; the reading cat: working; the dozing cat: a reply to read). A tap
- * opens it; a long press renames or closes it, while its computer answers.
+ * opens it; a long press, or a swipe to the left (Rename and Close under it, as iOS's swipe
+ * actions), renames or closes it, while its computer answers.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -835,10 +850,35 @@ private fun SessionCard(
     val waiting = status == Status.BLOCKED && !stale
     val shape = RoundedCornerShape(Radius.card)
     var menu by remember { mutableStateOf(false) }
+    // How far the card is swiped to the left (0: closed; -reveal: its actions show).
+    val reveal = with(LocalDensity.current) { SWIPE_REVEAL.toPx() }
+    val swipe = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    fun settle(open: Boolean) = scope.launch { swipe.animateTo(if (open) -reveal else 0f) }
     Box(modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp)) {
+        if (swipe.value < 0f) {
+            Row(Modifier.matchParentSize(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                SwipeAction(Icons.Filled.Edit, stringResource(R.string.rename), p.fill, live, "swipe-rename") {
+                    settle(false)
+                    rename()
+                }
+                SwipeAction(Icons.Filled.Close, stringResource(R.string.close), p.danger, live, "swipe-close") {
+                    settle(false)
+                    close()
+                }
+            }
+        }
         Surface(
-            Modifier.fillMaxWidth().clip(shape)
-                .combinedClickable(onLongClick = { menu = true }, onClick = open)
+            Modifier.fillMaxWidth()
+                .offset { IntOffset(swipe.value.roundToInt(), 0) }
+                .draggable(
+                    rememberDraggableState { d -> scope.launch { swipe.snapTo((swipe.value + d).coerceIn(-reveal, 0f)) } },
+                    Orientation.Horizontal,
+                    onDragStopped = { v -> settle(if (abs(v) > FLING) v < 0 else swipe.value < -reveal / 2) },
+                )
+                .clip(shape)
+                // Open, a tap puts the card back rather than opening the session.
+                .combinedClickable(onLongClick = { menu = true }, onClick = { if (swipe.value < 0f) settle(false) else open() })
                 .testTag("session-row"),
             shape = shape,
             // Waiting for you: the one warm card in the list.
@@ -903,6 +943,28 @@ private fun SessionCard(
                 modifier = Modifier.testTag("menu-close"),
             )
         }
+    }
+}
+
+/** How far a card swipes to show its actions: two of them and the gaps. */
+private val SWIPE_REVEAL = 84.dp * 2 + 16.dp
+
+/** A swipe this fast (px/s) opens or closes the actions whatever the distance. */
+private const val FLING = 800f
+
+/** One of the actions under a swiped card: its icon and word on its colour, as on iOS. */
+@Composable
+private fun SwipeAction(icon: ImageVector, words: String, color: Color, enabled: Boolean, tag: String, act: () -> Unit) {
+    Column(
+        Modifier.width(84.dp).fillMaxHeight().clip(RoundedCornerShape(Radius.card))
+            .background(if (enabled) color else color.copy(alpha = 0.4f))
+            .clickable(enabled = enabled, role = Role.Button, onClick = act)
+            .testTag(tag),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+    ) {
+        Icon(icon, null, Modifier.size(22.dp), tint = Color.White)
+        Text(words, style = MaterialTheme.typography.labelSmall, color = Color.White, maxLines = 1)
     }
 }
 
