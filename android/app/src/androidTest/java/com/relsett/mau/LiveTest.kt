@@ -116,6 +116,10 @@ class LiveTest {
             compose.tag("confirm-move").performClick()
             compose.waitFor("relay-picker-", Ui.string(R.string.mau_relay), ms = 60_000)
             compose.waitUntil(60_000) { m.connection.state.value is com.relsett.mau.core.ConnState.Online }
+            // The phone's list as it was: the test's relay goes.
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                m.relays.state.value.own.filter { it.url.contains(name) }.forEach { m.relays.remove(it.url) }
+            }
         }
     }
 }
