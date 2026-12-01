@@ -249,10 +249,12 @@ class SessionList(
                     )
             }
             val all = out.values.toList()
-            // The primary's groups in the holder's order, then each other computer's; then the rest.
+            // The primary's groups in the holder's order, then each other computer's; then the
+            // folders. A holder's group without a place in its sidebar (a Herdr that gives no
+            // number) stays with its holder's, not among the folders.
             val onPrimary = { g: Group -> if (HostID.host(g.sessions[0].id) == null) 0 else 1 }
-            val ordered = all.filter { it.order > 0u }.sortedWith(compareBy(onPrimary, Group::order))
-            return ordered + all.filter { it.order == 0u }
+            val ordered = all.filterNot { it.byFolder }.sortedWith(compareBy(onPrimary, Group::order))
+            return ordered + all.filter { it.byFolder }
         }
 
         /** Every word of `query` is in the title, the folder path or the agent's name (case and accents aside). */
@@ -299,8 +301,8 @@ class SessionList(
 
         /**
          * On top until you have dealt with them: a question, a reply you have not read, a turn
-         * still running. Read and quiet, a session goes back to its space; untouched for days, into
-         * "Inactive" at the bottom. A search looks everywhere.
+         * still running. Read and quiet, a session goes back to its group; untouched for days, into
+         * "Inactive" at the bottom. A search looks in every group of the tab, Inactive too.
          */
         fun sections(shown: List<SessionInfo>, searching: Boolean, status: (SessionInfo) -> Status, unread: (SessionInfo) -> Boolean, now: Long): Sections {
             val quiet = shown.filter { status(it) != Status.BLOCKED && status(it) != Status.WORKING }
