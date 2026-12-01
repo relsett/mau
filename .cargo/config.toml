@@ -1,3 +1,7 @@
 [env]
-# See host/whisper-linux.cmake: lets the Linux host cross-build on a Mac.
-CMAKE_PROJECT_ggml_INCLUDE = { value = "host/whisper-linux.cmake", relative = true }
+# The CPU instructions whisper.cpp is built for (host/ggml.cmake), on the Mac and cross-built
+# for Linux alike.
+CMAKE_PROJECT_ggml_INCLUDE = { value = "host/ggml.cmake", relative = true }
+# The oldest macOS the host runs on, as Rust's own default: without it the C and C++ the host
+# builds (whisper.cpp among them) would target the macOS of the SDK that builds them.
+MACOSX_DEPLOYMENT_TARGET = "11.0"

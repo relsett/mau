@@ -1124,9 +1124,8 @@ async fn send_dictation(conn: &Connection, id: String, at: i64, text: String, en
     }
 }
 
-/// How long sending a take may take, and the longest the host may then stay silent (it
-/// answers every few seconds while it works).
-const TRANSCRIBE_SEND: Duration = Duration::from_secs(300);
+/// The longest the host may stay silent while it gets a take (it answers every few seconds,
+/// from while the take still arrives to the text).
 const TRANSCRIBE_STALL: Duration = Duration::from_secs(30);
 
 /// Languages as BCP 47 tags ("ru-RU", "zh-Hans-CN") or Java's old codes ("iw") turned into
@@ -1141,6 +1140,8 @@ fn whisper_languages(tags: &[String]) -> Vec<String> {
             "in" => "id",
             "ji" => "yi",
             "nb" => "no",
+            "jv" => "jw",
+            "fil" => "tl",
             c => c,
         }
         .to_string();
@@ -1151,33 +1152,39 @@ fn whisper_languages(tags: &[String]) -> Vec<String> {
     out
 }
 
-/// Sends the take and waits for its text, telling `listener` how the host gets on. A stream
-/// that ends without an answer is `Unreachable`.
+/// Sends the take and waits for its text, telling `listener` how the host gets on; the host's
+/// news comes while the take still goes, so a slow upload is not taken for silence. A stream
+/// that ends without an answer is `Unreachable`; the take not read here is `Failed`.
 async fn transcribe_on(conn: &Connection, path: &str, languages: Vec<String>, listener: &dyn TranscribeListener) -> Result<Heard> {
-    use tokio::io::AsyncReadExt;
-    let file = tokio::fs::File::open(path).await.map_err(failed)?;
-    let size = file.metadata().await.map_err(failed)?.len();
+    // All of it first (19 MB at most): a file that cannot be read is never blamed on the host.
+    let take = tokio::fs::read(path).await.map_err(failed)?;
+    let size = take.len() as u64;
     if size > proto::MAX_TRANSCRIBE {
         return Err(MauError::Failed { message: "longer than 10 minutes".into() });
     }
     let (mut send, mut recv) = conn.open_bi().await.map_err(|_| MauError::Unreachable)?;
     let sending = async {
         proto::write(&mut send, &Request::Transcribe { size, languages }).await?;
-        let mut body = tokio::io::BufReader::with_capacity(256 * 1024, file.take(size));
-        let sent = tokio::io::copy_buf(&mut body, &mut send).await?;
-        anyhow::ensure!(sent == size, "the take changed while it was sent");
+        send.write_all(&take).await?;
         send.finish()?;
         anyhow::Ok(())
     };
-    match tokio::time::timeout(TRANSCRIBE_SEND, sending).await {
-        Err(_) => return Err(MauError::TimedOut),
-        Ok(Err(_)) => return Err(MauError::Unreachable),
-        Ok(Ok(())) => {}
+    let hearing = hear_text(&mut recv, listener);
+    tokio::pin!(sending, hearing);
+    let mut sent = false;
+    loop {
+        tokio::select! {
+            r = &mut sending, if !sent => match r {
+                Ok(()) => sent = true,
+                Err(_) => return Err(MauError::Unreachable),
+            },
+            heard = &mut hearing => return heard,
+        }
     }
-    hear_text(&mut recv, listener).await
 }
 
-/// The host's answers to a `Transcribe`, up to the text.
+/// The host's answers to a `Transcribe`, up to the text. One this phone cannot read (a newer
+/// host's news) is passed over.
 async fn hear_text(recv: &mut (impl tokio::io::AsyncRead + Unpin), listener: &dyn TranscribeListener) -> Result<Heard> {
     loop {
         match tokio::time::timeout(TRANSCRIBE_STALL, proto::read::<Reply>(recv)).await {
@@ -1187,6 +1194,7 @@ async fn hear_text(recv: &mut (impl tokio::io::AsyncRead + Unpin), listener: &dy
             Ok(Ok(Some(Reply::Heard { heard }))) => return Ok(heard),
             Ok(Ok(Some(Reply::Err { message }))) => return Err(MauError::Rejected { message }),
             Ok(Ok(Some(other))) => return Err(unexpected(other)),
+            Ok(Err(e)) if e.downcast_ref::<serde_json::Error>().is_some() => {}
             Ok(Ok(None) | Err(_)) => return Err(MauError::Unreachable),
         }
     }
@@ -1502,6 +1510,16 @@ mod tests {
         assert!(matches!(hear_text(&mut body.as_slice(), &News::default()).await, Err(MauError::Failed { .. })));
     }
 
+    /// News a newer host sends that this phone does not know is passed over, not taken for an
+    /// old host.
+    #[tokio::test]
+    async fn a_newer_hosts_news_is_passed_over() {
+        let mut body = Vec::new();
+        proto::write(&mut body, &serde_json::json!({ "Queued": { "ahead": 2 } })).await.unwrap();
+        body.extend(frames(&[Reply::Heard { heard: Heard { text: "ok".into(), language: None } }]).await);
+        assert_eq!(hear_text(&mut body.as_slice(), &News::default()).await.unwrap().text, "ok");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_silent_host_times_out() {
         let (_host, mut phone) = tokio::io::duplex(1024);
@@ -1522,8 +1540,8 @@ mod tests {
 
     #[test]
     fn the_phones_languages_as_whisper_reads_them() {
-        let tags = ["ru-RU", "en-US", "en-GB", "zh-Hans-CN", "iw", "nb_NO", "", "x-private-long", "pt"].map(String::from);
-        assert_eq!(whisper_languages(&tags), ["ru", "en", "zh", "he", "no", "pt"]);
+        let tags = ["ru-RU", "en-US", "en-GB", "zh-Hans-CN", "iw", "nb_NO", "", "x-private-long", "pt", "fil-PH", "jv"].map(String::from);
+        assert_eq!(whisper_languages(&tags), ["ru", "en", "zh", "he", "no", "pt", "tl", "jw"]);
         assert!(whisper_languages(&[]).is_empty());
     }
 }

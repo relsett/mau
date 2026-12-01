@@ -93,6 +93,10 @@ struct Prep {
     /// Every file was checked against its hash since the host started.
     verified: bool,
     error: Option<String>,
+    /// Downloads (or checks) started since the host did, and how the last one that failed
+    /// did: kept, unlike `error`, for a request that did not get to report it.
+    attempt: u64,
+    failed: Option<String>,
 }
 
 #[derive(Default)]
@@ -143,6 +147,7 @@ impl Models {
             p.running = true;
             p.verified = false;
             p.done = 0;
+            p.attempt += 1;
             let me = self.clone();
             tokio::spawn(async move {
                 let r = me.download(v).await;
@@ -150,10 +155,14 @@ impl Models {
                 let p = preps.entry(v.name.to_string()).or_default();
                 p.running = false;
                 match r {
-                    Ok(()) => p.verified = true,
+                    Ok(()) => {
+                        p.verified = true;
+                        p.failed = None;
+                    }
                     Err(e) => {
                         eprintln!("model {}: {e:#}", v.name);
                         p.error = Some(format!("{e:#}"));
+                        p.failed = p.error.clone();
                     }
                 }
             });
@@ -167,6 +176,11 @@ impl Models {
             total,
             error,
         })
+    }
+
+    /// Which download (or check) of `variant` this is, and why the last one that failed did.
+    pub fn attempt(&self, variant: &str) -> (u64, Option<String>) {
+        self.preps.lock().unwrap().get(variant).map(|p| (p.attempt, p.failed.clone())).unwrap_or_default()
     }
 
     /// Gets the files the Mac does not have yet, and checks the ones it has: a file whose
@@ -364,6 +378,17 @@ mod tests {
         let p = models.preps.lock().unwrap()[v].clone();
         assert!(!p.running, "a failure does not start again by itself");
         assert!(p.error.is_none(), "so the next ask tries again");
+    }
+
+    /// A failure another request reported first is still known by the next attempt's number.
+    #[tokio::test]
+    async fn a_failure_outlives_its_report() {
+        let v = VARIANTS[0].name;
+        let models = Arc::new(Models::default());
+        models.preps.lock().unwrap().insert(v.to_string(), Prep { attempt: 1, error: Some("no network".into()), failed: Some("no network".into()), ..Default::default() });
+        assert_eq!(models.info(v).unwrap().error.as_deref(), Some("no network"));
+        assert_eq!(models.attempt(v), (1, Some("no network".into())));
+        assert_eq!(models.attempt("nothing yet"), (0, None));
     }
 
     #[tokio::test]
