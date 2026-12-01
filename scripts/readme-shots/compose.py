@@ -325,7 +325,17 @@ CAPTIONS = {
            "Любая сессия продолжается\nна компьютере с того же места",
            "Все агенты на одном экране,\nпо пространствам"],
 }
-STEPS = {"en": ["1 Install", "2 Scan", "3 Done"], "ru": ["1 Установите", "2 Отсканируйте", "3 Готово"]}
+# Slide 7: the lock screen with a notification and the Live Activity (the run's 11-lock, or a
+# ready screenshot in SHOTS_SLIDE7, "{lang}" in it for each language).
+NOTIFY = {"en": "Know when an agent\nneeds you", "ru": "Узнайте, когда агент\nвас ждёт"}
+STEPS = {"en": ["1 Install", "2 Scan"], "ru": ["1 Установите", "2 Отсканируйте"]}
+
+
+def inset(ansi, x, y, fs, crop, head, cols=112, rows=34, z=3):
+    """A piece of the laptop's screen, big enough to read, as a window with a title."""
+    where = "left:50%;transform:translateX(-50%)" if x is None else "left:%dpx" % x
+    return ('<div class="inset" style="%s;top:%dpx;z-index:%d;--fs:%.1fpx"><div class="inset-head" style="font-size:%dpx">%s</div>%s</div>'
+            % (where, y, z, fs, round(fs * 1.2), html.escape(head), terminal_html(ansi, cols, rows, crop)))
 
 
 def appstore(lang):
@@ -340,32 +350,39 @@ def appstore(lang):
     size = {"en": 84, "ru": 72}[lang]
 
     def top(text):
-        return cap(html.escape(text).replace("\n", "<br>"), 50, 160, size, 1220, align="center")
+        return cap(html.escape(text).replace("\n", "<br>"), 50, 150, size, 1220, align="center")
 
-    # 01 hero: Herdr big, the phone over its lower corner
-    body = top(c[0]) + laptop(L("l1-start"), 40, 430, 16.6) + phone(P("01-list"), 610, 1060, 680)
+    # 01 hero: Herdr on the laptop, the phone big over its corner
+    body = top(c[0]) + laptop(L("l1-start"), 40, 410, 11.6) + phone(P("01-list"), 400, 800, 880)
     outs.append(render("01-hero", W, H, body, out_dir))
-    # 02 setup: install, scan, done
+    # 02 setup: the install line and its code, then the phone that scans it
     s = STEPS[lang]
-    body = top(c[1]) + pill(s[0], 278, 420, 34) + laptop(L("l0-install"), 278, 480, 10.0, cols=120, rows=46)
-    body += pill(s[1], 50, 1150, 34) + phone(P("00-pair"), 50, 1210, 590)
-    body += pill(s[2], 680, 1150, 34) + phone(P("01-list"), 680, 1210, 590)
+    body = top(c[1]) + pill(s[0], 300, 400, 34) + laptop(L("l0-install"), None, 460, 9.6, crop=(0, 0, 112, 37), cols=120, rows=46)
+    body += pill(s[1], 270, 1010, 34) + phone(P("00-pair"), 255, 1070, 810)
     outs.append(render("02-setup", W, H, body, out_dir))
-    # 03 the question, answered on the phone; the laptop small, where the agent waits
-    body = top(c[2]) + laptop(L("l2-question"), None, 400, 7.4) + phone(P("02-question"), 210, 800, 900)
+    # 03 the question: the agent waits in Herdr, answered on the phone
+    q0 = last_rows_from(L("l2-question"), "Edit file", 18)
+    body = top(c[2]) + inset(L("l2-question"), None, 380, 21, (26, q0, 112, 34), "Herdr · website") + phone(P("02-question"), 215, 905, 890)
     outs.append(render("03-answer", W, H, body, out_dir))
     # 04 by voice
-    body = top(c[3]) + phone(P("04-voice-recording"), 185, 560, 950)
+    body = top(c[3]) + phone(P("04-voice-recording"), 120, 440, 1080)
     outs.append(render("04-voice", W, H, body, out_dir))
     # 05 a new agent in a Herdr workspace
-    body = top(c[4]) + phone(P("08-new-sheet"), 185, 560, 950)
+    body = top(c[4]) + phone(P("08-new-sheet"), 120, 440, 1080)
     outs.append(render("05-new-agent", W, H, body, out_dir))
-    # 06 back at the laptop: the new agent there and on the phone
-    body = top(c[5]) + laptop(L("l4-new"), None, 400, 7.4) + phone(P("09-new-chat"), 210, 800, 900)
+    # 06 back at the laptop: the agent the phone started, there in Herdr
+    n0 = max(last_rows_from(L("l4-new"), "> ", 5), 0)
+    n1 = min(last_rows_from(L("l4-new"), "esc to interrupt", 19) + 1, 34)
+    body = top(c[5]) + inset(L("l4-new"), None, 380, 21, (26, n0, 112, max(n1, n0 + 8)), "Herdr · mobile") + phone(P("09-new-chat"), 215, 905, 890)
     outs.append(render("06-back-at-the-laptop", W, H, body, out_dir))
-    # 07 the list by workspace
-    body = top(c[6]) + phone(P("10-list-after"), 185, 560, 950)
-    outs.append(render("07-workspaces", W, H, body, out_dir))
+    # 07 the agent needs you: the lock screen (SHOTS_SLIDE7, or the run's), else the list by workspace
+    real = os.environ.get("SHOTS_SLIDE7", "").replace("{lang}", lang) or P("11-lock")
+    if os.path.exists(real):
+        body = cap(html.escape(NOTIFY[lang]).replace("\n", "<br>"), 50, 150, size, 1220, align="center") + phone(real, 120, 440, 1080)
+        outs.append(render("07-notification", W, H, body, out_dir))
+    else:
+        body = top(c[6]) + phone(P("10-list-after"), 120, 440, 1080)
+        outs.append(render("07-workspaces", W, H, body, out_dir))
     # A contact sheet to look at them all at once.
     ims = [Image.open(o).convert("RGB").resize((330, 717), Image.LANCZOS) for o in outs]
     sheet = Image.new("RGB", (330 * len(ims) + 20 * (len(ims) + 1), 717 + 40), (200, 202, 208))

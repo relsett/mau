@@ -13,7 +13,9 @@
 # ("Mau Shots", iPhone 17 Pro Max). The agents are scripts/readme-shots/demo-agent installed
 # as claude, codex and omp: no real agent runs. Captures go to $SHOTS_RAW (default
 # build/readme-shots/raw/<lang>); then scripts/readme-shots/compose.py renders the frames
-# (SHOTS_README_OUT, SHOTS_STORE_OUT: where to).
+# (SHOTS_README_OUT, SHOTS_STORE_OUT: where to). The store's last slide is the lock screen: the
+# demo's Live Activity and a question's notification, sent here with `xcrun simctl push` as the
+# app's notification extension shows it (SHOTS_SLIDE7=<png, "{lang}" in it>: a ready one instead).
 # Needs tmux, herdr, Google Chrome (compose) and, in a fresh worktree, the core framework and
 # the Xcode project first: scripts/build-ios-core && (cd ios && xcodegen generate).
 cd "$(dirname "$0")/../.."
@@ -180,7 +182,7 @@ VIEW
   [ -n "$TICKET" ] || { tmux -L mau-shots capture-pane -p -t term; cat "$SB/host.log"; exit 1; }
 }
 
-sim() {
+sim() {  # sim <lang>
   UDID=$(xcrun simctl list devices | grep -m1 "Mau Shots (" | grep -oE '[0-9A-F-]{36}' || true)
   if [ -z "$UDID" ]; then
     UDID=$(xcrun simctl create "Mau Shots" com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max \
@@ -188,6 +190,15 @@ sim() {
   fi
   xcrun simctl boot "$UDID" 2>/dev/null || true
   xcrun simctl bootstatus "$UDID" >/dev/null
+  # The system in the set's language (the lock screen's date and words): set, then a restart.
+  if [ "$(xcrun simctl spawn "$UDID" defaults read -g AppleLanguages 2>/dev/null | tr -d ' \n()"')" != "$1" ]; then
+    xcrun simctl spawn "$UDID" defaults write -g AppleLanguages -array "$1"
+    xcrun simctl spawn "$UDID" defaults write -g AppleLocale "$([ "$1" = ru ] && echo ru_RU || echo en_US)"
+    sleep 2
+    xcrun simctl shutdown "$UDID"
+    xcrun simctl boot "$UDID"
+    xcrun simctl bootstatus "$UDID" >/dev/null
+  fi
   xcrun simctl ui "$UDID" appearance light
   # No swipe-typing introduction over the keyboard.
   for k in DidShowContinuousPathIntroduction; do
@@ -203,6 +214,21 @@ sim() {
   xcrun simctl uninstall "$UDID" com.relsett.mau 2>/dev/null || true
 }
 
+# The demo's question as a notification on the lock screen: what the app's notification
+# extension makes of the Mac's sealed push (host/src/push.rs `alert`, ios/Notify), sent from
+# here instead of through Apple. The session is the demo's "Fix flaky login test on CI".
+notify() {
+  local title body
+  if [ "$1" = ru ]; then title="Нестабильный тест логина на CI · mau"; body="Нужен ответ"
+  else title="Fix flaky login test on CI · mau"; body="Needs your answer"; fi
+  python3 -c "
+import json, sys
+t, b = sys.argv[1], sys.argv[2] + ': Do you want to make this edit to LoginTests.swift?'
+print(json.dumps({'aps': {'alert': {'title': t, 'body': b}, 'sound': 'default', 'thread-id': 'demo:1', 'category': 'mau.ask'}, 'session': 'demo:1'}))
+" "$title" "$body" > "$SB/notify.apns"
+  xcrun simctl push "$UDID" com.relsett.mau "$SB/notify.apns" >/dev/null
+}
+
 run_lang() {
   local lang=$1
   RAW=$RAWBASE/$lang
@@ -214,7 +240,7 @@ run_lang() {
   echo "[$lang] herdr up, host up"
   sleep 3
   laptop l1-start
-  sim
+  sim $lang
   VID=
   if [ -n "${SHOTS_VIDEO:-}" ] && [ "$lang" = en ]; then
     rm -rf "$RAWBASE/video"; mkdir -p "$RAWBASE/video"
@@ -223,7 +249,7 @@ run_lang() {
     for _ in $(seq 40); do [ -e "$RAWBASE/video/phone-t0" ] && break; sleep 0.5; done
   fi
   (cd ios && TEST_RUNNER_MAU_TICKET=$TICKET TEST_RUNNER_SHOT_DIR=$RAW/phone TEST_RUNNER_SYNC_DIR=$RAW/sync \
-    TEST_RUNNER_SHOT_LANG=$lang TEST_RUNNER_SHOT_PROMPT="$PROMPT" TEST_RUNNER_SHOT_VOICE="$VOICE" \
+    TEST_RUNNER_SHOT_LANG=$lang TEST_RUNNER_SHOT_LOCK=$([ -n "$VID" ] || echo 1) TEST_RUNNER_SHOT_PROMPT="$PROMPT" TEST_RUNNER_SHOT_VOICE="$VOICE" \
     xcodebuild test-without-building -scheme Mau -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$DD" \
     -only-testing:MauUITests/MauReadmeShots > "$RAW/xcode.log" 2>&1) &
   XB=$!
@@ -238,7 +264,7 @@ run_lang() {
       sleep 1; laptop l3-voice; echo "[$lang] voice"
       H workspace focus "$WS_website" >/dev/null; H agent focus "$PANE_website" >/dev/null 2>&1 || true
     fi
-    if [ -z "$got_q" ] && [ -e "$RAW/sync/question" ]; then laptop l2-question; got_q=1; echo "[$lang] question"; fi
+    if [ -z "$got_q" ] && [ -e "$RAW/sync/question" ]; then laptop l2-question; touch "$RAW/sync/question-laptop"; got_q=1; echo "[$lang] question"; fi
     if [ -z "$got_a" ] && [ -e "$RAW/sync/answered" ]; then laptop l3-answered; got_a=1; echo "[$lang] answered"; fi
     if [ -z "$got_s" ] && [ -e "$RAW/sync/started" ]; then
       got_s=1
@@ -261,8 +287,13 @@ for a in json.load(sys.stdin)['result']['agents']:
       sleep 1
       touch "$RAW/sync/laptop"
     fi
+    if [ -e "$RAW/sync/locked" ] && [ ! -e "$RAW/sync/pushed" ]; then
+      notify $lang; touch "$RAW/sync/pushed"; echo "[$lang] notification sent"
+    fi
     name_tabs
-    [ -e "$RAW/sync/done" ] && break
+    # The video ends with the story; the shots go on to the lock screen (testZLockScreen).
+    [ -n "$VID" ] && [ -e "$RAW/sync/done" ] && break
+    [ -e "$RAW/sync/end" ] && break
     kill -0 $XB 2>/dev/null || break
     sleep 1
   done
