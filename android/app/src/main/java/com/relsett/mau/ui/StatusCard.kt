@@ -231,7 +231,7 @@ fun TaskOutputView(model: AppModel, task: BgTask, store: SessionStore, dismiss: 
     Dialog(dismiss, DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize(), color = p.page) {
             Column {
-                TopBar(task.text, back = dismiss, close = stringResource(R.string.done))
+                TopBar(task.text, back = dismiss, done = stringResource(R.string.done))
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (running) {
                         Loader(14.dp)

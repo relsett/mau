@@ -5,6 +5,23 @@ import android.icu.text.MeasureFormat
 import android.icu.util.Measure
 import android.icu.util.MeasureUnit
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animate
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.mutableFloatStateOf
+import kotlinx.coroutines.Job
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -212,11 +229,15 @@ fun SessionsScreen(
         onOpen(id)
     }
 
+    // The card swiped open to its actions: one at a time, put back as the list scrolls.
+    var swiped by remember { mutableStateOf<String?>(null) }
     val rows: LazyListScope.(List<SessionInfo>, (SessionInfo) -> String?) -> Unit = { list, place ->
         items(list, key = { it.id }) { s ->
             val link = linkOf(s.id)
             SessionCard(
                 s, place(s), unread = isUnread(s), status = status(s), stale = link.lost, live = link.answers,
+                swiped = swiped == s.id,
+                onSwiped = { on -> if (on) swiped = s.id else if (swiped == s.id) swiped = null },
                 open = { open(s.id) },
                 rename = { renaming = s.id to Format.title(s.title) },
                 close = { closing = s },
@@ -227,7 +248,12 @@ fun SessionsScreen(
 
     val listState = rememberLazyListState()
     // While you scroll the list, nothing in it moves: the news waits for you to stop.
-    LaunchedEffect(listState) { snapshotFlow { listState.isScrollInProgress }.collect { model.list.freeze(it) } }
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress }.collect {
+            model.list.freeze(it)
+            if (it) swiped = null
+        }
+    }
     DisposableEffect(Unit) { onDispose { model.list.freeze(false) } }
 
     Box(Modifier.fillMaxSize()) {
@@ -822,12 +848,14 @@ private fun age(ms: Long, now: Long, nowWord: String, locale: Locale): String {
 /**
  * A session in the list: its card says what it is; one sign at the edge says how it stands (the
  * waiting cat: waiting for you; the reading cat: working; the dozing cat: a reply to read). A tap
- * opens it; a long press renames or closes it, while its computer answers.
+ * opens it; a long press, or a swipe to the left (Rename and Close under it, as iOS's swipe
+ * actions), renames or closes it, while its computer answers.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SessionCard(
     s: SessionInfo, place: String?, unread: Boolean, status: Status, stale: Boolean, live: Boolean,
+    swiped: Boolean, onSwiped: (Boolean) -> Unit,
     open: () -> Unit, rename: () -> Unit, close: () -> Unit, modifier: Modifier = Modifier,
 ) {
     val p = LocalPalette.current
@@ -835,10 +863,45 @@ private fun SessionCard(
     val waiting = status == Status.BLOCKED && !stale
     val shape = RoundedCornerShape(Radius.card)
     var menu by remember { mutableStateOf(false) }
+    // How far the card is swiped to the left (0: closed; -reveal: its actions show). Moved at
+    // once while dragged, animated only to where it settles.
+    val reveal = with(LocalDensity.current) { SWIPE_REVEAL.toPx() }
+    var dx by remember { mutableFloatStateOf(0f) }
+    val showsActions by remember { derivedStateOf { dx < 0f } }
+    val scope = rememberCoroutineScope()
+    var settling by remember { mutableStateOf<Job?>(null) }
+    fun settle(open: Boolean) {
+        settling?.cancel()
+        settling = scope.launch { animate(dx, if (open) -reveal else 0f) { v, _ -> dx = v } }
+        onSwiped(open)
+    }
+    // Another card swiped open, or the list scrolled: this one goes back.
+    LaunchedEffect(swiped) { if (!swiped && dx < 0f) settle(false) }
     Box(modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp)) {
+        if (showsActions) {
+            Row(Modifier.matchParentSize(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                SwipeAction(Icons.Filled.Edit, stringResource(R.string.rename), p.fill, live, "swipe-rename") {
+                    settle(false)
+                    rename()
+                }
+                SwipeAction(Icons.Filled.Close, stringResource(R.string.close), p.danger, live, "swipe-close") {
+                    settle(false)
+                    close()
+                }
+            }
+        }
         Surface(
-            Modifier.fillMaxWidth().clip(shape)
-                .combinedClickable(onLongClick = { menu = true }, onClick = open)
+            Modifier.fillMaxWidth()
+                .offset { IntOffset(dx.roundToInt(), 0) }
+                .draggable(
+                    rememberDraggableState { d -> dx = (dx + d).coerceIn(-reveal, 0f) },
+                    Orientation.Horizontal,
+                    onDragStarted = { settling?.cancel() },
+                    onDragStopped = { v -> settle(if (abs(v) > FLING) v < 0 else dx < -reveal / 2) },
+                )
+                .clip(shape)
+                // Open, a tap puts the card back rather than opening the session.
+                .combinedClickable(onLongClick = { menu = true }, onClick = { if (dx < 0f) settle(false) else open() })
                 .testTag("session-row"),
             shape = shape,
             // Waiting for you: the one warm card in the list.
@@ -903,6 +966,28 @@ private fun SessionCard(
                 modifier = Modifier.testTag("menu-close"),
             )
         }
+    }
+}
+
+/** How far a card swipes to show its actions: two of them and the gaps. */
+private val SWIPE_REVEAL = 84.dp * 2 + 16.dp
+
+/** A swipe this fast (px/s) opens or closes the actions whatever the distance. */
+private const val FLING = 800f
+
+/** One of the actions under a swiped card: its icon and word on its colour, as on iOS. */
+@Composable
+private fun SwipeAction(icon: ImageVector, words: String, color: Color, enabled: Boolean, tag: String, act: () -> Unit) {
+    Column(
+        Modifier.width(84.dp).fillMaxHeight().clip(RoundedCornerShape(Radius.card))
+            .background(if (enabled) color else color.copy(alpha = 0.4f))
+            .clickable(enabled = enabled, role = Role.Button, onClick = act)
+            .testTag(tag),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+    ) {
+        Icon(icon, null, Modifier.size(22.dp), tint = Color.White)
+        Text(words, style = MaterialTheme.typography.labelSmall, color = Color.White, maxLines = 1)
     }
 }
 

@@ -95,8 +95,9 @@ private fun Pairing(model: AppModel, adding: Boolean, scan: () -> Unit, close: (
             TextButton(close, Modifier.heightIn(min = 48.dp).testTag("pairing-cancel")) { Text(stringResource(R.string.cancel)) }
         } else {
             TextButton(model::startDemo, Modifier.heightIn(min = 48.dp).testTag("try-demo")) { Text(stringResource(R.string.try_demo)) }
-            // Said before the first connection starts the trial: how long, and what happens after it.
-            // 14 days is push/license.go's trialLength.
+            // Said before the first connection starts the trial: how long, and that a relay of your
+            // own is free. Not the purchase: Android has no way to make it yet. 14 days is
+            // push/license.go's trialLength.
             Text(
                 stringResource(R.string.trial_note),
                 Modifier.testTag("relay-price-note"),

@@ -10,7 +10,7 @@
     <string name="add_hint">Run “mau-host pair” on it and scan the code.</string>
     <string name="connecting_to">Connecting to %1$s…</string>
     <string name="connected_to">Connected to %1$s</string>
-    <string name="trial_note">Mau connects through our relay, free for 14 days. After that, it stops connecting until you make a one-time purchase or set up your own relay, which is free.</string>
+    <string name="trial_note">Mau connects through our relay, free for 14 days. Your own relay is always free.</string>
     <string name="not_a_code">Not a Mau code</string>
     <string name="refused">Your computer refused this phone. Scan a new code.</string>
     <string name="no_answer">Your computer didn\'t answer. Start mau-host and scan again.</string>

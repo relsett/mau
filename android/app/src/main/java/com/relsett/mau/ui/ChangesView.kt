@@ -69,7 +69,7 @@ fun ChangesView(model: AppModel, store: SessionStore, openFile: (String) -> Unit
     Dialog(dismiss, DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize(), color = p.page) {
             Column {
-                TopBar(pluralStringResource(R.plurals.n_files_changed, files.size, files.size), back = dismiss, close = androidx.compose.ui.res.stringResource(R.string.done))
+                TopBar(pluralStringResource(R.plurals.n_files_changed, files.size, files.size), back = dismiss, done = androidx.compose.ui.res.stringResource(R.string.done))
                 // A row per line, so only what is on screen is drawn: a file written whole can be tens of thousands of lines.
                 LazyColumn(Modifier.fillMaxSize().testTag("changes-list")) {
                     for (f in files) {
