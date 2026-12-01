@@ -376,6 +376,11 @@ async fn e2e_tmux_fake_agent() {
             == Some(ToolState::Failed)
     })
     .await;
+    // The stopped prompt is back in the agent's box: the next message still goes as itself.
+    on_screen("the stopped prompt back in the box", 5, &tmux, &id, "> work 30").await;
+    mau.send(id.clone(), "after the stop".into(), true, now_ms()).await.unwrap();
+    until("the message after Stop arrives alone", 10, || view.has(Role::Assistant, "ECHO: after the stop")).await;
+    assert!(view.has(Role::User, "after the stop"), "joined to the stopped prompt");
 
     // A long chat.
     mau.send(id.clone(), "chat 300".into(), true, now_ms()).await.unwrap();
@@ -439,6 +444,72 @@ async fn live_watch() {
     eprintln!("{} chat items, state {:?}, meta {:?}", view.chat.lock().unwrap().len(), view.state.lock().unwrap().0, view.meta.lock().unwrap());
     mau.stop();
     router.shutdown().await.unwrap();
+}
+
+/// Stop, then a message, with the real agent in a new Herdr session (closed at the end): the
+/// message reaches the agent alone, not joined to the stopped prompt put back in its box.
+/// `MAU_LIVE_AGENT=claude MAU_LIVE_CWD=~/mau-sandbox/run1 cargo test -p mau-host live_stop_then_send -- --ignored --nocapture`
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn live_stop_then_send() {
+    let agent = std::env::var("MAU_LIVE_AGENT").unwrap_or_else(|_| "claude".into());
+    let cwd = std::env::var("MAU_LIVE_CWD").expect("MAU_LIVE_CWD");
+    let mut bytes = [0u8; 32];
+    crate::getrandom(&mut bytes).unwrap();
+    let secret = iroh::SecretKey::from_bytes(&bytes);
+    let dir = std::env::temp_dir().join("mau-live");
+    std::fs::create_dir_all(&dir).unwrap();
+    let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(dir.clone()).secret().unwrap(), None);
+    let herdr = crate::herdr::Herdr::default();
+    let backends = Backends { tmux: Tmux::default(), herdr: Some(herdr.clone()) };
+    let router = crate::start(secret, None, backends, dir.clone()).await.unwrap();
+    let app = Arc::new(App::default());
+    let mau = Mau::new(ticket.clone(), None, None, None, vec![], app.clone()).unwrap();
+    until("online", 30, || *app.online.lock().unwrap()).await;
+    let id = mau.new_session(agent.clone(), cwd, None, None, None, None).await.unwrap();
+    let pane = id.trim_start_matches("herdr:").to_string();
+    let view = Arc::new(View::default());
+    let _w = mau.watch(id.clone(), 0, None, view.clone());
+    let stopped = "Think hard about the best name for a cat, then write a long poem about it";
+    let next = "Reply with the single word OK";
+    // Each step may fail; the session is closed all the same.
+    let run = async {
+        reached("idle", 30, || view.status() == Some(Status::Idle)).await?;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        mau.send(id.clone(), stopped.into(), true, now_ms()).await.map_err(|e| e.to_string())?;
+        reached("working", 20, || view.status() == Some(Status::Working)).await?;
+        // Oh My Pi puts back what was queued for the turn it stops (Claude Code goes on with it).
+        if agent == "omp" {
+            mau.send(id.clone(), "and one about birds".into(), true, now_ms()).await.map_err(|e| e.to_string())?;
+        }
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        mau.key(id.clone(), "Escape".into()).await.map_err(|e| e.to_string())?;
+        reached("stopped", 20, || view.status() == Some(Status::Idle)).await?;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let screen = herdr.read(&pane, 80, false).await.unwrap_or_default();
+        // Claude Code puts the prompt back only when stopped before it answered.
+        eprintln!("the stopped prompt back in the box: {}", screen.lines().any(|l| l.trim_start().starts_with(['❯', '╰']) && (l.contains("Think hard") || l.contains("birds"))));
+        mau.send(id.clone(), next.into(), true, now_ms()).await.map_err(|e| e.to_string())?;
+        reached("the next message, alone", 60, || view.has(Role::User, next)).await
+    };
+    let r = run.await;
+    mau.close(id.clone()).await.unwrap();
+    mau.stop();
+    router.shutdown().await.unwrap();
+    r.unwrap();
+}
+
+/// `until` that says it timed out instead of panicking.
+async fn reached(what: &str, secs: u64, mut f: impl FnMut() -> bool) -> Result<(), String> {
+    let started = Instant::now();
+    while !f() {
+        if started.elapsed() > Duration::from_secs(secs) {
+            return Err(format!("timed out waiting for: {what}"));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    eprintln!("  ok after {:.1}s: {what}", started.elapsed().as_secs_f64());
+    Ok(())
 }
 
 /// Starts a session through the real Herdr and opens it, as the phone does:
