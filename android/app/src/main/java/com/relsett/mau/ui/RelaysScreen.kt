@@ -80,7 +80,7 @@ fun RelaysScreen(model: AppModel, back: () -> Unit) {
     fun move(h: HostRef, url: String) {
         busy = h.id
         val relay = if (list.isOurs(url)) null else list.relay(url) ?: Relay(url, null)
-        scope.launch {
+        scope.launch(Dispatchers.Main) {
             try {
                 // The phone follows the computer there: it has to get in too.
                 if (withContext(Dispatchers.IO) { checkRelay(relay ?: Relay(list.ours, null)) } != RelayCheck.OK) {
@@ -202,7 +202,7 @@ private fun AddRelayDialog(model: AppModel, close: () -> Unit) {
         val relay = Relay(address, token.trim().ifEmpty { null })
         problem = null
         checking = true
-        scope.launch {
+        scope.launch(Dispatchers.Main) {
             val found = withContext(Dispatchers.IO) { checkRelay(relay) }
             checking = false
             when (found) {
