@@ -9,6 +9,9 @@ import WhisperKit
 enum VoiceEngine: String, CaseIterable, Identifiable {
     /// Whisper large-v3 turbo on the phone (WhisperKit, Core ML).
     case local
+    /// Whisper on the computer of the session dictated into: the take goes there over the Mau
+    /// link and its host reads it.
+    case computer
     /// A Gemini model through OpenRouter, with the user's own key.
     case openRouter
 
@@ -73,6 +76,7 @@ final class VoiceSettings {
         #endif
         return switch engine {
         case .local: LocalWhisper.shared.isDownloaded
+        case .computer: true
         case .openRouter: !apiKey.trimmingCharacters(in: .whitespaces).isEmpty
         }
     }
@@ -108,6 +112,21 @@ final class Dictation {
         var mac: MacStorage? = nil
         /// The transcription, stopped by Cancel.
         var run: Task<Void, Never>?
+        /// Its computer is getting the speech model ready: how much of it is there (0…1).
+        var preparing: Double?
+    }
+
+    /// A take for an engine: the file, and for the computer, whose it is and where to say how
+    /// it gets on.
+    struct Take {
+        let file: URL
+        let engine: VoiceEngine
+        /// The session it is for: its computer reads it.
+        let session: String
+        /// The app whose links reach that computer.
+        let app: AppModel?
+        /// The computer is getting its speech model ready (how much is there), or reads the take (nil).
+        let preparing: @MainActor @Sendable (Double?) -> Void
     }
 
     /// The session recording now. There is one microphone, so one recording at a time; once
@@ -124,7 +143,7 @@ final class Dictation {
     /// The composers on screen, by session: one takes the text into its field.
     @ObservationIgnored private var listeners: [String: (id: UUID, take: (String) -> Void)] = [:]
     /// Speech to text with the engine chosen when the take was done, unless a test says otherwise.
-    @ObservationIgnored var transcriber: (URL, VoiceEngine) async throws -> String = Dictation.transcribeWithEngine
+    @ObservationIgnored var transcriber: (Take) async throws -> String = Dictation.transcribeWithEngine
     /// Whisper on the phone runs one take at a time: the next waits for this one.
     @ObservationIgnored private var lastLocal: Task<Void, Never>?
 
@@ -145,6 +164,12 @@ final class Dictation {
     func phase(for session: String) -> Phase {
         if recording && owner == session { return .recording }
         return jobs[session]?.phase ?? .idle
+    }
+
+    /// How much of the speech model `session`'s computer has while its take waits for it.
+    func preparing(for session: String) -> Double? {
+        guard let job = jobs[session], job.phase == .transcribing else { return nil }
+        return job.preparing
     }
 
     /// Some take is being transcribed.
@@ -311,12 +336,14 @@ final class Dictation {
         }
     }
 
-    /// UI tests: MAU_FAKE_DICTATION="<text>|<seconds>" records nothing (no microphone) and
-    /// "transcribes" every take to the text after that many seconds.
-    static let fake: (text: String, seconds: Double)? = {
+    /// UI tests: MAU_FAKE_DICTATION="<text>|<seconds>[|<ready>]" records nothing (no
+    /// microphone) and "transcribes" every take to the text after that many seconds. On the
+    /// computer the demo's computer first gets its speech model ready for `ready` seconds; a real
+    /// computer is sent the text spoken by the phone's voice.
+    static let fake: (text: String, seconds: Double, ready: Double)? = {
         guard let v = ProcessInfo.processInfo.environment["MAU_FAKE_DICTATION"] else { return nil }
-        let parts = v.split(separator: "|", maxSplits: 1).map(String.init)
-        return (parts[0], parts.count > 1 ? Double(parts[1]) ?? 3 : 3)
+        let parts = v.split(separator: "|", maxSplits: 2).map(String.init)
+        return (parts[0], parts.count > 1 ? Double(parts[1]) ?? 3 : 3, parts.count > 2 ? Double(parts[2]) ?? 0 : 0)
     }()
 
     private func startFake() {
@@ -325,9 +352,14 @@ final class Dictation {
         FileManager.default.createFile(atPath: url.path, contents: Data(count: 44))
         take = url
         began()
-        transcriber = { _, _ in
-            try await Task.sleep(for: .seconds(fake.seconds))
-            return fake.text
+        transcriber = { take in
+            guard take.engine == .computer else {
+                try await Task.sleep(for: .seconds(fake.seconds))
+                return fake.text
+            }
+            // The computer's own way: the demo's plays it, a real one hears the text spoken.
+            if take.app?.isDemo == false { try await FakeSpeech.say(fake.text, into: take.file) }
+            return try await Dictation.transcribeWithEngine(take)
         }
     }
     #endif
@@ -372,13 +404,16 @@ final class Dictation {
         jobs[session] = job
         let engine = VoiceSettings.shared.engine
         let transcriber = transcriber
-        // Whisper on the phone: after the take before it. OpenRouter: at once.
+        // Whisper on the phone: after the take before it. The computer (it reads its own in
+        // turn) and OpenRouter: at once.
         let after = engine == .local ? lastLocal : nil
         let run = Task { @MainActor [weak self] in
             _ = await after?.value
             guard let self, self.jobs[session]?.id == job.id else { return }
             do {
-                let text = try await transcriber(take, engine)
+                let text = try await transcriber(Take(file: take, engine: engine, session: session, app: app) { [weak self] ready in
+                    self?.getting(ready, for: session, job: job.id)
+                })
                 guard self.jobs[session]?.id == job.id else { return }
                 self.jobs[session] = nil
                 Self.report(engine: engine, take: take, from: .app, text: text)
@@ -388,11 +423,18 @@ final class Dictation {
                 AppModel.log.notice("dictation: transcription failed: \(String(describing: error), privacy: .private)")
                 guard self.jobs[session]?.id == job.id else { return }
                 self.jobs[session]?.phase = .failed(error.userMessage)
+                self.jobs[session]?.preparing = nil
                 Self.report(engine: engine, take: take, from: .app, error: error)
             }
         }
         jobs[session]?.run = run
         if engine == .local { lastLocal = run }
+    }
+
+    /// What the computer says of `job` while it waits: heard only while the job is still that one.
+    private func getting(_ ready: Double?, for session: String, job: UUID) {
+        guard let j = jobs[session], j.id == job, j.phase == .transcribing, j.preparing != ready else { return }
+        jobs[session]?.preparing = ready
     }
 
     /// The text of a take: into the session's field when its composer is on screen, otherwise
@@ -410,11 +452,14 @@ final class Dictation {
     }
 
     /// The engine the take was done with.
-    static func transcribeWithEngine(_ take: URL, _ engine: VoiceEngine) async throws -> String {
+    static func transcribeWithEngine(_ take: Take) async throws -> String {
         let settings = VoiceSettings.shared
-        return switch engine {
-        case .local: try await LocalWhisper.shared.transcribe(fileURL: take)
-        case .openRouter: try await OpenRouter.transcribe(fileURL: take, key: settings.apiKey, model: settings.model)
+        switch take.engine {
+        case .local: return try await LocalWhisper.shared.transcribe(fileURL: take.file)
+        case .computer:
+            guard let app = take.app else { throw MauError.Unpaired }
+            return try await app.transcribe(take.file, for: take.session, preparing: take.preparing)
+        case .openRouter: return try await OpenRouter.transcribe(fileURL: take.file, key: settings.apiKey, model: settings.model)
         }
     }
 
@@ -1017,11 +1062,70 @@ extension LocalWhisper {
 }
 #endif
 
+#if DEBUG
+/// MAU_FAKE_DICTATION with a real computer (the phone tour): the text in the phone's own voice,
+/// as the take, so the computer has speech to read.
+@MainActor
+enum FakeSpeech {
+    private static let synthesizer = AVSpeechSynthesizer()
+
+    /// The buffers as they come, off the main thread.
+    private final class Sink: @unchecked Sendable {
+        var file: AVAudioFile?
+        var done = false
+    }
+
+    static func say(_ text: String, into take: URL) async throws {
+        let raw = take.deletingPathExtension().appendingPathExtension("caf")
+        defer { try? FileManager.default.removeItem(at: raw) }
+        let utterance = AVSpeechUtterance(string: text)
+        utterance.voice = AVSpeechSynthesisVoice(language: text.range(of: "\\p{Cyrillic}", options: .regularExpression) != nil ? "ru-RU" : "en-US")
+        try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+            synthesizer.write(utterance, toBufferCallback: writer(raw, c))
+        }
+        try WatchLink.toWav(raw, take)
+    }
+
+    /// Writes the buffers into `raw` as they come, off the main actor (the synthesizer calls it
+    /// on a queue of its own), and says when the last one is in.
+    nonisolated private static func writer(_ raw: URL, _ c: CheckedContinuation<Void, Error>) -> AVSpeechSynthesizer.BufferCallback {
+        let sink = Sink()
+        return { buffer in
+            guard !sink.done, let pcm = buffer as? AVAudioPCMBuffer else { return }
+            do {
+                if pcm.frameLength == 0 {
+                    sink.file = nil
+                    sink.done = true
+                    return c.resume()
+                }
+                if sink.file == nil {
+                    sink.file = try AVAudioFile(forWriting: raw, settings: pcm.format.settings,
+                                                commonFormat: pcm.format.commonFormat, interleaved: pcm.format.isInterleaved)
+                }
+                try sink.file?.write(from: pcm)
+            } catch {
+                sink.file = nil
+                sink.done = true
+                c.resume(throwing: error)
+            }
+        }
+    }
+}
+#endif
+
 /// Hands the core's copy progress to Swift.
 final class CopyProgress: Progress, @unchecked Sendable {
     private let update: @Sendable (UInt64) -> Void
     init(_ update: @escaping @Sendable (UInt64) -> Void) { self.update = update }
     func bytes(have: UInt64) { update(have) }
+}
+
+/// What the computer says of a take while it reads it, handed on to the app.
+final class TakeNews: TranscribeListener {
+    private let said: @Sendable (Double?) -> Void
+    init(_ said: @escaping @Sendable (Double?) -> Void) { self.said = said }
+    func preparing(done: UInt64, total: UInt64) { said(total > 0 ? min(1, Double(done) / Double(total)) : 0) }
+    func transcribing() { said(nil) }
 }
 
 /// The speech model compiling for this phone: a bar of time against how long it took last time

@@ -8,7 +8,7 @@ use std::{
 };
 
 use mau_core::{
-    ConnState, Listener, Mau, SessionListener,
+    CancelToken, ConnState, Listener, Mau, SessionListener,
     proto::{ChatItem, Choice, Meta, Role, SessionInfo, StepState, Status, ToolState},
 };
 
@@ -376,6 +376,11 @@ async fn e2e_tmux_fake_agent() {
             == Some(ToolState::Failed)
     })
     .await;
+    // The stopped prompt is back in the agent's box: the next message still goes as itself.
+    on_screen("the stopped prompt back in the box", 5, &tmux, &id, "> work 30").await;
+    mau.send(id.clone(), "after the stop".into(), true, now_ms()).await.unwrap();
+    until("the message after Stop arrives alone", 10, || view.has(Role::Assistant, "ECHO: after the stop")).await;
+    assert!(view.has(Role::User, "after the stop"), "joined to the stopped prompt");
 
     // A long chat.
     mau.send(id.clone(), "chat 300".into(), true, now_ms()).await.unwrap();
@@ -439,6 +444,72 @@ async fn live_watch() {
     eprintln!("{} chat items, state {:?}, meta {:?}", view.chat.lock().unwrap().len(), view.state.lock().unwrap().0, view.meta.lock().unwrap());
     mau.stop();
     router.shutdown().await.unwrap();
+}
+
+/// Stop, then a message, with the real agent in a new Herdr session (closed at the end): the
+/// message reaches the agent alone, not joined to the stopped prompt put back in its box.
+/// `MAU_LIVE_AGENT=claude MAU_LIVE_CWD=~/mau-sandbox/run1 cargo test -p mau-host live_stop_then_send -- --ignored --nocapture`
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn live_stop_then_send() {
+    let agent = std::env::var("MAU_LIVE_AGENT").unwrap_or_else(|_| "claude".into());
+    let cwd = std::env::var("MAU_LIVE_CWD").expect("MAU_LIVE_CWD");
+    let mut bytes = [0u8; 32];
+    crate::getrandom(&mut bytes).unwrap();
+    let secret = iroh::SecretKey::from_bytes(&bytes);
+    let dir = std::env::temp_dir().join("mau-live");
+    std::fs::create_dir_all(&dir).unwrap();
+    let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(dir.clone()).secret().unwrap(), None);
+    let herdr = crate::herdr::Herdr::default();
+    let backends = Backends { tmux: Tmux::default(), herdr: Some(herdr.clone()) };
+    let router = crate::start(secret, None, backends, dir.clone()).await.unwrap();
+    let app = Arc::new(App::default());
+    let mau = Mau::new(ticket.clone(), None, None, None, vec![], app.clone()).unwrap();
+    until("online", 30, || *app.online.lock().unwrap()).await;
+    let id = mau.new_session(agent.clone(), cwd, None, None, None, None).await.unwrap();
+    let pane = id.trim_start_matches("herdr:").to_string();
+    let view = Arc::new(View::default());
+    let _w = mau.watch(id.clone(), 0, None, view.clone());
+    let stopped = "Think hard about the best name for a cat, then write a long poem about it";
+    let next = "Reply with the single word OK";
+    // Each step may fail; the session is closed all the same.
+    let run = async {
+        reached("idle", 30, || view.status() == Some(Status::Idle)).await?;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        mau.send(id.clone(), stopped.into(), true, now_ms()).await.map_err(|e| e.to_string())?;
+        reached("working", 20, || view.status() == Some(Status::Working)).await?;
+        // Oh My Pi puts back what was queued for the turn it stops (Claude Code goes on with it).
+        if agent == "omp" {
+            mau.send(id.clone(), "and one about birds".into(), true, now_ms()).await.map_err(|e| e.to_string())?;
+        }
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        mau.key(id.clone(), "Escape".into()).await.map_err(|e| e.to_string())?;
+        reached("stopped", 20, || view.status() == Some(Status::Idle)).await?;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let screen = herdr.read(&pane, 80, false).await.unwrap_or_default();
+        // Claude Code puts the prompt back only when stopped before it answered.
+        eprintln!("the stopped prompt back in the box: {}", screen.lines().any(|l| l.trim_start().starts_with(['❯', '╰']) && (l.contains("Think hard") || l.contains("birds"))));
+        mau.send(id.clone(), next.into(), true, now_ms()).await.map_err(|e| e.to_string())?;
+        reached("the next message, alone", 60, || view.has(Role::User, next)).await
+    };
+    let r = run.await;
+    mau.close(id.clone()).await.unwrap();
+    mau.stop();
+    router.shutdown().await.unwrap();
+    r.unwrap();
+}
+
+/// `until` that says it timed out instead of panicking.
+async fn reached(what: &str, secs: u64, mut f: impl FnMut() -> bool) -> Result<(), String> {
+    let started = Instant::now();
+    while !f() {
+        if started.elapsed() > Duration::from_secs(secs) {
+            return Err(format!("timed out waiting for: {what}"));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    eprintln!("  ok after {:.1}s: {what}", started.elapsed().as_secs_f64());
+    Ok(())
 }
 
 /// Starts a session through the real Herdr and opens it, as the phone does:
@@ -608,4 +679,83 @@ async fn a_phone_moves_the_host_to_another_relay() {
 fn host_relay(host: &crate::Host) -> Option<String> {
     let endpoint = tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(host.endpoint()));
     endpoint.addr().relay_urls().next().map(|u| u.to_string())
+}
+
+#[derive(Default)]
+struct Waiting(Mutex<Vec<String>>);
+impl mau_core::TranscribeListener for Waiting {
+    fn preparing(&self, done: u64, total: u64) {
+        self.0.lock().unwrap().push(format!("preparing {done}/{total}"));
+    }
+    fn transcribing(&self) {
+        self.0.lock().unwrap().push("transcribing".into());
+    }
+}
+
+/// A take goes from the phone's core to the host, which reads it with its own Whisper; one
+/// the phone gives up on stops. Needs `iroh-relay`, a model file and a folder of its own
+/// (the model is linked into its Models):
+/// `MAU_CONFIG_DIR=$(mktemp -d) MAU_WHISPER_MODEL=<ggml-large-v3-turbo-q8_0.bin>
+/// MAU_WHISPER_CLIP=<16 kHz WAV> cargo test -p mau-host --release transcribe_over_link -- --ignored --nocapture`
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn transcribe_over_link() {
+    let dir = crate::paths::config_dir();
+    assert!(std::env::var_os("MAU_CONFIG_DIR").is_some(), "set MAU_CONFIG_DIR to a folder of its own");
+    let model = std::env::var("MAU_WHISPER_MODEL").expect("MAU_WHISPER_MODEL");
+    let clip = std::env::var("MAU_WHISPER_CLIP").expect("MAU_WHISPER_CLIP");
+    let name = crate::speech::MODEL;
+    let local = crate::models::Models::local(name, &format!("{name}.bin")).unwrap();
+    std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+    let _ = std::os::unix::fs::symlink(&model, &local);
+    let Some(relay) = LocalRelay::start(33463, &dir) else {
+        eprintln!("no iroh-relay: skipped");
+        return;
+    };
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut bytes = [0u8; 32];
+    crate::getrandom(&mut bytes).unwrap();
+    let secret = iroh::SecretKey::from_bytes(&bytes);
+    crate::relay::save(&dir, Some(&relay.relay())).unwrap();
+    let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(dir.clone()).secret().unwrap(), Some(&relay.relay()));
+    let host = crate::start(secret, None, Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None }, dir.clone()).await.unwrap();
+    let app = Arc::new(App::default());
+    let mau = Arc::new(Mau::new(ticket, None, None, None, vec![], app.clone()).unwrap());
+    until("online", 30, || *app.online.lock().unwrap()).await;
+
+    // Given up on while the host checks the model and reads it: nothing breaks.
+    let gave_up = tokio::time::timeout(Duration::from_millis(300), mau.transcribe(clip.clone(), vec!["en-US".into()], Arc::new(Waiting::default()), CancelToken::new())).await;
+    assert!(gave_up.is_err(), "it was quicker than that: {gave_up:?}");
+    // Cancelled as the iPhone does it (its calls are never dropped), once the host reads it:
+    // the call ends at once and drops its stream; the host stops the take at its next news.
+    let (cancel, waiting) = (CancelToken::new(), Arc::new(Waiting::default()));
+    let cancelled = tokio::spawn({
+        let (mau, clip, cancel, waiting) = (mau.clone(), clip.clone(), cancel.clone(), waiting.clone());
+        async move { mau.transcribe(clip, vec!["en-US".into()], waiting, cancel).await }
+    });
+    until("the host reads it", 30, || waiting.0.lock().unwrap().iter().any(|w| w == "transcribing")).await;
+    let started = Instant::now();
+    cancel.cancel();
+    match tokio::time::timeout(Duration::from_secs(1), cancelled).await.expect("the call did not end").unwrap() {
+        Err(mau_core::MauError::Failed { message }) if message == "cancelled" => eprintln!("cancelled in {:?}", started.elapsed()),
+        Ok(_) => eprintln!("read before the cancel: use a longer clip to see it cancelled"),
+        r => panic!("{r:?}"),
+    }
+
+    for _ in 0..2 {
+        let waiting = Arc::new(Waiting::default());
+        let started = Instant::now();
+        let heard = mau.transcribe(clip.clone(), vec!["ru-RU".into(), "en-US".into()], waiting.clone(), CancelToken::new()).await.unwrap();
+        eprintln!("{:.1}s, {:?}: {}", started.elapsed().as_secs_f64(), heard.language, heard.text);
+        eprintln!("  heard meanwhile: {:?}", waiting.0.lock().unwrap());
+        assert!(!heard.text.is_empty());
+        assert!(waiting.0.lock().unwrap().iter().any(|w| w == "transcribing"));
+    }
+    // Not a WAV: the host says so.
+    let junk = dir.join("junk.wav");
+    std::fs::write(&junk, b"not audio").unwrap();
+    let e = mau.transcribe(junk.to_string_lossy().into(), vec![], Arc::new(Waiting::default()), CancelToken::new()).await.unwrap_err();
+    assert!(matches!(&e, mau_core::MauError::Rejected { message } if message.contains("not a WAV")), "{e:?}");
+    mau.stop();
+    host.shutdown().await.unwrap();
 }

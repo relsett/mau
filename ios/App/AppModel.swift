@@ -1224,6 +1224,24 @@ final class AppModel {
 
     func modelInfo(_ name: String) async throws -> ModelInfo { try await backend.modelInfo(name) }
 
+    /// A take read by the computer `session` is on, in the phone's languages; `preparing` hears
+    /// how that computer's speech model gets on (nil once it reads the take).
+    func transcribe(_ take: URL, for session: String, preparing: @escaping @MainActor @Sendable (Double?) -> Void) async throws -> String {
+        // The core says it from its threads: heard here in the order it was said.
+        let (said, saying) = AsyncStream<Double?>.makeStream()
+        Task { @MainActor in for await ready in said { preparing(ready) } }
+        defer { saying.finish() }
+        let news = TakeNews { saying.yield($0) }
+        // Swift's calls into the core are not cancelled with their Task: the token stops the
+        // take on the computer, which then reads the next one.
+        let cancel = CancelToken()
+        return try await withTaskCancellationHandler {
+            try await backend.transcribe(take.path, for: session, languages: Locale.preferredLanguages, listener: news, cancel: cancel).text
+        } onCancel: {
+            cancel.cancel()
+        }
+    }
+
     func keepDictation(id: String, at: Int64, text: String, engine: String, path: String) async throws {
         try await backend.keepDictation(id: id, at: at, text: text, engine: engine, path: path)
     }

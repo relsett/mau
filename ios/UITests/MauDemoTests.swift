@@ -76,8 +76,8 @@ final class MauDemoTests: XCTestCase {
         let row = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier == 'session-row' AND label CONTAINS 'Release notes'"))
             .firstMatch
-        XCTAssertTrue(app.buttons["Workspaces"].waitForExistence(timeout: 10))
-        app.buttons["Workspaces"].tap()
+        XCTAssertTrue(app.buttons["tab-herdr"].waitForExistence(timeout: 10))
+        app.buttons["tab-herdr"].tap()
         // Further down the list, in its space.
         for _ in 0..<4 where !row.isHittable { app.swipeUp() }
         XCTAssertTrue(row.waitForExistence(timeout: 5))
@@ -122,8 +122,8 @@ final class MauDemoTests: XCTestCase {
         let row = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier == 'session-row' AND label CONTAINS 'Release notes'"))
             .firstMatch
-        XCTAssertTrue(app.buttons["Workspaces"].waitForExistence(timeout: 10))
-        app.buttons["Workspaces"].tap()
+        XCTAssertTrue(app.buttons["tab-herdr"].waitForExistence(timeout: 10))
+        app.buttons["tab-herdr"].tap()
         for _ in 0..<4 where !row.isHittable { app.swipeUp() }
         XCTAssertTrue(row.waitForExistence(timeout: 5))
         row.tap()
@@ -181,8 +181,8 @@ final class MauDemoTests: XCTestCase {
         let row = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier == 'session-row' AND label CONTAINS 'Release notes'"))
             .firstMatch
-        XCTAssertTrue(app.buttons["Workspaces"].waitForExistence(timeout: 10))
-        app.buttons["Workspaces"].tap()
+        XCTAssertTrue(app.buttons["tab-herdr"].waitForExistence(timeout: 10))
+        app.buttons["tab-herdr"].tap()
         for _ in 0..<4 where !row.isHittable { app.swipeUp() }
         XCTAssertTrue(row.waitForExistence(timeout: 5))
         row.tap()
@@ -196,18 +196,21 @@ final class MauDemoTests: XCTestCase {
         keep("files-kept-out")
     }
 
-    /// Recent on the left, Workspaces on the right; only Workspaces groups the sessions, and
-    /// the tab you pick is the one the app opens with next time. (Recent being the first one
-    /// shown is the default of `SessionsView.tab`: other tests here leave Workspaces picked.)
+    /// Recent on the left, then a tab for each holder; only a holder's tab groups the
+    /// sessions, and the tab you pick is the one the app opens with next time. (Recent being
+    /// the first one shown is the default of `SessionsView.tab`: other tests here leave Herdr
+    /// picked.)
     func testRecentAndWorkspaces() {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["MAU_DEMO"] = "1"
         app.launch()
-        let recent = app.buttons["tab-recent"], spaces = app.buttons["tab-spaces"]
+        let recent = app.buttons["tab-recent"], spaces = app.buttons["tab-herdr"]
         XCTAssertTrue(recent.waitForExistence(timeout: 10))
         XCTAssertLessThan(recent.frame.minX, spaces.frame.minX, "Recent is not on the left")
-        // A space's header: only Workspaces has them (below the sections on top: scroll to it).
+        // Herdr only: no tab for a holder with no sessions.
+        XCTAssertFalse(app.buttons["tab-tmux"].exists, "a tab for tmux without its sessions")
+        // A space's header: only a holder's tab has them (below the sections on top: scroll to it).
         let group = app.descendants(matching: .any).matching(identifier: "project").firstMatch
         let row = app.descendants(matching: .any)["session-row"]
         func findGroup() -> Bool {
@@ -220,16 +223,79 @@ final class MauDemoTests: XCTestCase {
         app.swipeDown(); app.swipeDown()
         spaces.tap()
         XCTAssertTrue(spaces.isSelected)
-        XCTAssertTrue(findGroup(), "Workspaces does not group")
+        XCTAssertTrue(findGroup(), "Herdr does not group")
         // Kept for the next launch.
         app.terminate()
         app.launch()
         XCTAssertTrue(spaces.waitForExistence(timeout: 10))
         XCTAssertTrue(spaces.isSelected, "the tab picked is not kept")
-        XCTAssertTrue(findGroup(), "Workspaces not shown again")
+        XCTAssertTrue(findGroup(), "Herdr not shown again")
         app.swipeDown(); app.swipeDown()
         recent.tap()
         XCTAssertTrue(recent.isSelected)
+    }
+
+    /// Sessions in Herdr and in tmux: a tab for each, each holding only its own sessions in its
+    /// own groups (tmux's by its session's name), Recent with all of them; a holder hidden in
+    /// Settings leaves the tabs and Recent, and the last one shown can't be hidden.
+    func testHolderTabs() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["MAU_DEMO"] = "1"
+        app.launchEnvironment["MAU_DEMO_TMUX"] = "1"
+        // Not as launch arguments: those would win over what the app keeps.
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        let herdr = app.buttons["tab-herdr"], tmux = app.buttons["tab-tmux"]
+        let tmuxSwitch = app.switches["holder-tmux"], herdrSwitch = app.switches["holder-herdr"]
+        func flip(_ toggle: XCUIElement) { toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap() }
+        XCTAssertTrue(herdr.waitForExistence(timeout: 10))
+        if !tmux.exists {
+            // A run before stopped with tmux hidden.
+            app.buttons["menu"].tap()
+            XCTAssertTrue(tmuxSwitch.waitForExistence(timeout: 5))
+            flip(tmuxSwitch)
+            app.buttons["settings-done"].tap()
+        }
+        XCTAssertTrue(tmux.waitForExistence(timeout: 10), "no tab for tmux")
+        app.buttons["tab-recent"].tap()
+        XCTAssertLessThan(herdr.frame.minX, tmux.frame.minX, "Herdr's tab is not before tmux's")
+        func row(_ title: String) -> XCUIElement {
+            app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier == 'session-row' AND label CONTAINS %@", title)).firstMatch
+        }
+        func header(_ name: String) -> XCUIElement {
+            app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier == 'project' AND label CONTAINS %@", name)).firstMatch
+        }
+        XCTAssertTrue(row("Nightly backup").waitForExistence(timeout: 10), "Recent leaves tmux out")
+        XCTAssertTrue(row("Fix flaky login").exists, "Recent leaves Herdr out")
+        tmux.tap()
+        XCTAssertTrue(header("ops").waitForExistence(timeout: 10), "tmux's session is not a group")
+        XCTAssertTrue(row("Disk usage").exists, "tmux's tab is missing a session")
+        XCTAssertFalse(row("Fix flaky login").exists, "Herdr's session in tmux's tab")
+        herdr.tap()
+        XCTAssertTrue(row("Fix flaky login").waitForExistence(timeout: 10))
+        XCTAssertFalse(row("Nightly backup").exists, "tmux's session in Herdr's tab")
+
+        // Hide tmux.
+        app.buttons["menu"].tap()
+        XCTAssertTrue(tmuxSwitch.waitForExistence(timeout: 5), "no switch for tmux in Settings")
+        flip(tmuxSwitch)
+        XCTAssertEqual(tmuxSwitch.value as? String, "0")
+        XCTAssertFalse(herdrSwitch.isEnabled, "the last holder shown can be hidden")
+        app.buttons["settings-done"].tap()
+        XCTAssertTrue(herdr.waitForExistence(timeout: 5))
+        XCTAssertFalse(tmux.exists, "a hidden holder keeps its tab")
+        app.buttons["tab-recent"].tap()
+        XCTAssertTrue(row("Fix flaky login").waitForExistence(timeout: 10))
+        XCTAssertFalse(row("Nightly backup").exists, "a hidden holder's session in Recent")
+        // Shown again, for the next run.
+        app.buttons["menu"].tap()
+        XCTAssertTrue(tmuxSwitch.waitForExistence(timeout: 5))
+        flip(tmuxSwitch)
+        app.buttons["settings-done"].tap()
+        XCTAssertTrue(tmux.waitForExistence(timeout: 5), "tmux's tab is not back")
     }
 
     /// The computer stops answering: a card with the sleeping cat says so over the list.
@@ -421,7 +487,7 @@ final class MauDemoTests: XCTestCase {
         app.buttons["menu-voice"].tap()
         let picker = app.descendants(matching: .any)["voice-engine"]
         XCTAssertTrue(picker.waitForExistence(timeout: 5))
-        let local = picker.buttons.element(boundBy: 0), cloud = picker.buttons.element(boundBy: 1)
+        let local = picker.buttons.element(boundBy: 0), cloud = picker.buttons.element(boundBy: 2)
         XCTAssertTrue(local.isSelected)
         cloud.tap()
         XCTAssertTrue(app.buttons["voice-cloud-cancel"].firstMatch.waitForExistence(timeout: 5), "no question before OpenRouter")
@@ -438,6 +504,63 @@ final class MauDemoTests: XCTestCase {
         XCTAssertFalse(app.buttons["voice-cloud-cancel"].firstMatch.waitForExistence(timeout: 2), "asked again")
         local.tap()
         app.buttons["voice-done"].tap()
+    }
+
+    /// On the computer: chosen in Voice (Whisper's download goes, as it is not needed), a take
+    /// waits while the demo's computer gets its speech model ready, then its text is sent. A new
+    /// phone starts on the phone's own Whisper. In English and Russian, back on the phone after.
+    func testDictationOnTheComputer() {
+        continueAfterFailure = false
+        for (lang, said) in [("en", "read on the computer"), ("ru", "прочитано на компьютере")] {
+            let app = XCUIApplication()
+            app.launchEnvironment["MAU_DEMO"] = "1"
+            app.launchEnvironment["MAU_VOICE_FRESH"] = "1"
+            app.launchEnvironment["MAU_FAKE_DICTATION"] = "\(said)|2|3"
+            app.launchArguments += ["-AppleLanguages", "(\(lang))", "-AppleLocale", lang == "ru" ? "ru_RU" : "en_US"]
+            app.launch()
+            XCTAssertTrue(app.buttons["menu"].waitForExistence(timeout: 10))
+            app.buttons["menu"].tap()
+            app.buttons["menu-voice"].tap()
+            let picker = app.descendants(matching: .any)["voice-engine"]
+            XCTAssertTrue(picker.waitForExistence(timeout: 5))
+            let local = picker.buttons.element(boundBy: 0), computer = picker.buttons.element(boundBy: 1)
+            XCTAssertTrue(local.isSelected, "a new phone is not on its own Whisper (\(lang))")
+            XCTAssertEqual(computer.label, lang == "ru" ? "На компьютере" : "On computer")
+            computer.tap()
+            XCTAssertTrue(computer.isSelected)
+            XCTAssertFalse(app.buttons["voice-download"].exists, "the phone's model shows for the computer")
+            XCTAssertFalse(app.staticTexts["Whisper"].exists, "the phone's model shows for the computer")
+            XCTAssertTrue(app.switches["voice-send-at-once"].exists)
+            keep("voice-computer-\(lang)")
+            // Done closes Settings too.
+            app.buttons["voice-done"].tap()
+
+            let row = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier == 'session-row'")).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 10))
+            row.tap()
+            XCTAssertTrue(app.buttons["mic"].waitForExistence(timeout: 5), "no microphone (\(lang))")
+            app.buttons["mic"].tap()
+            XCTAssertTrue(app.descendants(matching: .any)["recording"].waitForExistence(timeout: 5), "not recording")
+            app.buttons["dictation-done"].tap()
+            let ready = app.staticTexts["computer-preparing"]
+            XCTAssertTrue(ready.waitForExistence(timeout: 3), "no word of the computer getting ready (\(lang))")
+            XCTAssertTrue(ready.label.hasPrefix(lang == "ru" ? "Компьютер готовит модель речи…" : "Getting the speech model ready on your computer…"), ready.label)
+            XCTAssertTrue(ready.label.hasSuffix("%"), ready.label)
+            keep("dictation-computer-ready-\(lang)")
+            XCTAssertTrue(ready.waitForNonExistence(timeout: 6), "the computer stays getting ready")
+            XCTAssertTrue(app.buttons["transcribe-cancel"].exists, "not transcribing after getting ready")
+            let sent = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", said)).firstMatch
+            XCTAssertTrue(sent.waitForExistence(timeout: 8), "the computer's text was not sent (\(lang))")
+
+            app.navigationBars.buttons.firstMatch.tap()
+            app.buttons["menu"].tap()
+            app.buttons["menu-voice"].tap()
+            XCTAssertTrue(picker.waitForExistence(timeout: 5))
+            local.tap()
+            app.buttons["voice-done"].tap()
+            app.terminate()
+        }
     }
 
     /// The Herdr space for a new session is picked from a list and shows on its row.

@@ -27,6 +27,8 @@ final class MauUITests: XCTestCase {
         if env["MAU_TRACE"] == "1" { app.launchEnvironment["MAU_TRACE"] = "1" }
         // These tests read the sessions by space; Recent opens first (for this launch only).
         app.launchArguments += ["-sessionsTab2", "spaces"]
+        // Every holder shown, whatever a demo test left hidden.
+        app.launchArguments += ["-hiddenHolders", ""]
         // System alerts (local network, notifications) would block taps.
         addUIInterruptionMonitor(withDescription: "System alert") { alert in
             for label in ["Allow", "OK", "Allow While Using App", "Allow Paste"] where alert.buttons[label].exists {
@@ -182,6 +184,9 @@ final class MauUITests: XCTestCase {
         stop.tap()
         XCTAssertTrue(text(containing: "Interrupted").waitForExistence(timeout: long), "no interrupt note")
         XCTAssertTrue(stop.waitForNonExistence(timeout: 10), "Stop still shown")
+        // The stopped prompt is back in the agent's box: the next message still goes as itself.
+        send("after the stop")
+        XCTAssertTrue(text(containing: "ECHO: after the stop").waitForExistence(timeout: long), "joined to the stopped prompt")
     }
 
     func test8_opensAtBottomAndJumps() {
@@ -928,9 +933,9 @@ final class MauUITests: XCTestCase {
 
     /// The agent finishes while the list is on screen: its card's cat goes from reading to
     /// dozing and keeps moving, in Recent (where the card stays and changes in place) as in
-    /// Workspaces (where it moves to New replies); also when it finished while the app was away.
+    /// its holder's tab (tmux, where it moves to New replies); also when it finished while the app was away.
     func test37_dozingCatMovesInRecent() {
-        for (tab, away) in [("tab-recent", false), ("tab-recent", true), ("tab-spaces", false)] {
+        for (tab, away) in [("tab-recent", false), ("tab-recent", true), ("tab-tmux", false)] {
             let button = element(tab)
             XCTAssertTrue(button.waitForExistence(timeout: long), "no \(tab)")
             button.tap()
@@ -1062,7 +1067,8 @@ final class MauUITests: XCTestCase {
         let macRow = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier == 'session-row' AND label CONTAINS 'Fake session'")).firstMatch
         XCTAssertTrue(macRow.waitForExistence(timeout: long), "the Mac's session is not listed any more")
-        XCTAssertTrue(text(containing: "\(name) · server-project").waitForExistence(timeout: 10), "no group under the host's name")
+        // Its tmux session, "fake" like the Mac's: a group of its own, under the host's name.
+        XCTAssertTrue(text(containing: "\(name) · fake").waitForExistence(timeout: 10), "no group under the host's name")
         // The row above the list shows one host at a time, and all again.
         let chip = app.buttons.matching(NSPredicate(format: "identifier == 'host-chip' AND label CONTAINS %@", name)).firstMatch
         XCTAssertTrue(chip.waitForExistence(timeout: 5), "no \(name) above the list")

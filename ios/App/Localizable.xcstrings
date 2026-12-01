@@ -2898,16 +2898,6 @@
         }
       }
     },
-    "Workspaces": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Пространства"
-          }
-        }
-      }
-    },
     "Workspace": {
       "localizations": {
         "ru": {
@@ -3096,12 +3086,42 @@
         }
       }
     },
+    "It didn't reach the chat.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не дошло до чата."
+          }
+        }
+      }
+    },
     "It may be asleep. Everything here is as it was when it last answered.": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
             "value": "Наверное, он уснул. Здесь всё так, как было, когда он ответил в последний раз."
+          }
+        }
+      }
+    },
+    "Getting the speech model ready on your computer… %lld%%": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Компьютер готовит модель речи… %lld%%"
+          }
+        }
+      }
+    },
+    "On computer": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "На компьютере"
           }
         }
       }

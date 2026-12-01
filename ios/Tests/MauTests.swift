@@ -40,6 +40,20 @@ final class FakeBackend: Backend {
     func modelInfo(_ name: String) async throws -> ModelInfo { throw MauError.Unreachable }
     func fetchModelFile(_ name: String, path: String, offset: UInt64, dest: String, progress: CopyProgress) async throws -> UInt64 { 0 }
     func keepDictation(id: String, at: Int64, text: String, engine: String, path: String) async throws {}
+    /// The sessions whose computers were sent a take, and the tokens that stop them; each is
+    /// read as `heard` after `news`, or fails with `unheard`.
+    var transcribed: [String] = []
+    var cancels: [CancelToken] = []
+    var heard = Heard(text: "heard", language: "en")
+    var unheard: Error?
+    var news: (TranscribeListener) async throws -> Void = { _ in }
+    func transcribe(_ path: String, for session: String, languages: [String], listener: TranscribeListener, cancel: CancelToken) async throws -> Heard {
+        transcribed.append(session)
+        cancels.append(cancel)
+        try await news(listener)
+        if let e = unheard { throw e }
+        return heard
+    }
 }
 
 private func msg(_ idx: UInt64, _ role: Role, _ text: String, at: Int64 = 0) -> ChatItem {
@@ -110,9 +124,9 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertTrue(s.outbox.isEmpty)
     }
 
-    /// The transcript moved on to a newer message without this one: it goes, instead of
-    /// sitting under everything newer for a quarter of an hour.
-    func testMessageTheTranscriptSkippedGoesWhenANewerOneComes() {
+    /// The transcript moved on to a newer message without this one: it says it did not reach
+    /// the chat (Retry, Edit, Delete), instead of sitting as "Sent" under everything newer.
+    func testMessageTheTranscriptSkippedSaysSoWhenANewerOneComes() {
         let s = SessionStore(id: "s", storage: nil)
         s.apply([.chat([msg(0, .assistant, "hello")], false, "k", 1)])
         let sent = Date(timeIntervalSinceNow: -20)
@@ -121,9 +135,68 @@ final class SessionStoreTests: XCTestCase {
         s.delivered(o.id)
         // Something else of yours, a moment after it: may still come (typed on the Mac).
         s.apply([.chat([msg(1, .user, "typed on the Mac", at: Int64(sent.timeIntervalSince1970 * 1000) + 1000)], false, nil, 2)])
-        XCTAssertEqual(s.outbox.count, 1)
+        XCTAssertEqual(s.outbox.map(\.failed), [false])
         s.apply([.chat([msg(2, .user, "a later one", at: AppModel.nowMs)], false, nil, 3)])
+        XCTAssertEqual(s.outbox.map(\.failed), [true])
+        XCTAssertEqual(s.outbox.first?.error, String(localized: "It didn't reach the chat."))
+        // A copy that comes after all still takes its place.
+        s.apply([.chat([msg(3, .user, "lost in a dialog", at: AppModel.nowMs)], false, nil, 4)])
         XCTAssertTrue(s.outbox.isEmpty)
+    }
+
+    /// After Stop, Claude Code put the stopped prompt back and an older host typed the next
+    /// message after it: the chat has the two joined. That copy is this message's.
+    func testAMessageJoinedToAnotherIsTakenByThatCopy() {
+        let s = SessionStore(id: "s", storage: nil)
+        s.apply([.chat([msg(0, .assistant, "hello")], false, "k", 1)])
+        let sent = Date(timeIntervalSinceNow: -60)
+        let joined = Outgoing(text: "and now this", deliveredAt: sent, now: sent)
+        let short = Outgoing(text: "ok", deliveredAt: sent, now: sent)
+        s.outbox = [joined, short]
+        s.apply([.chat([msg(1, .user, "Write a poem about catsand now this", at: AppModel.nowMs)], false, nil, 2)])
+        XCTAssertEqual(s.outbox.map(\.text), ["ok"], "a short one is not taken for the end of a word")
+        // Queued ones Claude takes together.
+        let a = Outgoing(text: "first thing", deliveredAt: sent, now: sent)
+        let b = Outgoing(text: "second thing", deliveredAt: sent, now: sent)
+        s.outbox = [a, b]
+        s.apply([.chat([msg(2, .user, "first thing\nsecond thing", at: AppModel.nowMs)], false, nil, 3)])
+        XCTAssertTrue(s.outbox.isEmpty)
+    }
+
+    /// A message the Mac took before one that is already in the chat will not come: it says
+    /// so (Retry, Edit, Delete), and Retry sends it as new.
+    func testAMessagePassedByALaterOneSaysSo() {
+        let s = SessionStore(id: "s", storage: nil)
+        s.apply([.chat([msg(0, .assistant, "hello")], false, "k", 1)])
+        let sent = Date(timeIntervalSinceNow: -60)
+        let lost = Outgoing(text: "lost in a dialog", deliveredAt: sent + 1, now: sent)
+        let later = Outgoing(text: "a later one", deliveredAt: sent + 31, now: sent + 30)
+        // Its photos still going up: the Mac takes it after the later one.
+        let slow = Outgoing(text: "with photos", deliveredAt: sent + 40, now: sent + 2)
+        s.outbox = [lost, slow, later]
+        s.apply([.chat([msg(1, .user, "a later one", at: Int64((sent.timeIntervalSince1970 + 31) * 1000))], false, nil, 2)])
+        XCTAssertEqual(s.outbox.map(\.text), ["lost in a dialog", "with photos"])
+        XCTAssertEqual(s.outbox.map(\.failed), [true, false])
+        XCTAssertEqual(s.outbox[0].error, String(localized: "It didn't reach the chat."))
+        XCTAssertTrue(s.retrying(lost.id))
+        XCTAssertNil(s.outbox[0].deliveredAt)
+        XCTAssertFalse(s.outbox[0].failed)
+        XCTAssertGreaterThan(s.outbox[0].sentAt!, sent)
+    }
+
+    /// Confirmed a quarter of an hour ago and never in the chat: it says so once the agent is
+    /// not working (a long turn may still hold it queued).
+    func testAMessageNeverSeenForAQuarterOfAnHourSaysSo() {
+        let s = SessionStore(id: "s", storage: nil)
+        let old = Outgoing(text: "long ago", deliveredAt: Date(timeIntervalSinceNow: -1000), now: Date(timeIntervalSinceNow: -1001))
+        let recent = Outgoing(text: "just now", deliveredAt: Date())
+        s.outbox = [old, recent]
+        s.apply([.state(.working, [], nil, nil, nil)])
+        s.apply([.chat([msg(0, .assistant, "news")], false, "k", 1)])
+        XCTAssertEqual(s.outbox.map(\.failed), [false, false])
+        s.apply([.state(.idle, [], nil, nil, nil)])
+        s.apply([.chat([msg(1, .assistant, "done")], false, nil, 2)])
+        XCTAssertEqual(s.outbox.map(\.failed), [true, false])
     }
 
     /// Two messages queued while the agent worked come together when its turn ends: each
@@ -138,6 +211,7 @@ final class SessionStoreTests: XCTestCase {
         s.delivered(b.id)
         s.apply([.chat([msg(1, .user, "first", at: AppModel.nowMs)], false, nil, 2)])
         XCTAssertEqual(s.outbox.map(\.text), ["second"])
+        XCTAssertEqual(s.outbox.map(\.failed), [false], "sent after the first: it comes next")
         s.apply([.chat([msg(2, .user, "second", at: AppModel.nowMs)], false, nil, 3)])
         XCTAssertTrue(s.outbox.isEmpty)
         XCTAssertEqual(s.tookOver, [1, 2])
@@ -610,7 +684,7 @@ final class DictationTests: XCTestCase {
     }
 
     func testTextOfAClosedSessionIsSentThereWithItsDraft() async throws {
-        dictation.transcriber = { _, _ in "run the tests" }
+        dictation.transcriber = { _ in "run the tests" }
         model.store("tmux:%1").draft = "first"
         dictation.transcribe(take(), for: "tmux:%1")
         try await until("sent") { fake.sent.count == 1 }
@@ -625,10 +699,10 @@ final class DictationTests: XCTestCase {
         VoiceSettings.shared.engine = .openRouter
         defer { VoiceSettings.shared.engine = engine }
         let gate = AsyncStream<Void>.makeStream()
-        dictation.transcriber = { url, _ in
+        dictation.transcriber = { take in
             // The first take waits until the second one is under way too.
-            if url.lastPathComponent.hasPrefix("test-a") { for await _ in gate.stream { break } }
-            return url.lastPathComponent.hasPrefix("test-a") ? "for A" : "for B"
+            if take.file.lastPathComponent.hasPrefix("test-a") { for await _ in gate.stream { break } }
+            return take.file.lastPathComponent.hasPrefix("test-a") ? "for A" : "for B"
         }
         let a = Dictation.takes.appendingPathComponent("test-a-\(UUID().uuidString).wav")
         FileManager.default.createFile(atPath: a.path, contents: Data(count: 44))
@@ -647,7 +721,7 @@ final class DictationTests: XCTestCase {
     }
 
     func testOpenComposerTakesTheText() async throws {
-        dictation.transcriber = { _, _ in "into the field" }
+        dictation.transcriber = { _ in "into the field" }
         var got: [String] = []
         let me = UUID()
         dictation.listen("tmux:%2", id: me) { got.append($0) }
@@ -659,24 +733,24 @@ final class DictationTests: XCTestCase {
 
     func testWaitingForEditsLeavesItInTheDraft() async throws {
         VoiceSettings.shared.sendAtOnce = false
-        dictation.transcriber = { _, _ in "check this" }
+        dictation.transcriber = { _ in "check this" }
         dictation.transcribe(take(), for: "tmux:%3")
         try await until("in the draft") { model.store("tmux:%3").draft == "check this" }
         XCTAssertTrue(fake.sent.isEmpty)
     }
 
     func testFailureStaysWithItsSessionAndRetries() async throws {
-        dictation.transcriber = { _, _ in throw VoiceError.message("offline") }
+        dictation.transcriber = { _ in throw VoiceError.message("offline") }
         dictation.transcribe(take(), for: "tmux:%4")
         try await until("failed") { dictation.phase(for: "tmux:%4") == .failed("offline") }
         XCTAssertEqual(dictation.phase(for: "tmux:%5"), .idle)
-        dictation.transcriber = { _, _ in "again" }
+        dictation.transcriber = { _ in "again" }
         dictation.retry(for: "tmux:%4")
         try await until("sent") { fake.sent.map(\.text) == ["again"] }
     }
 
     func testTextIsDroppedWhenItsPlaceIsGone() async throws {
-        dictation.transcriber = { _, _ in
+        dictation.transcriber = { _ in
             try await Task.sleep(for: .milliseconds(50))
             return "lost"
         }
@@ -694,8 +768,99 @@ final class DictationTests: XCTestCase {
         XCTAssertEqual(model.store("tmux:%1").draft, "")
     }
 
+    /// On the computer: the take goes to the computer of the session it is for (its own, from
+    /// its id), and the text comes back to that session.
+    func testTheComputerOfTheSessionReadsItsTake() async throws {
+        let engine = VoiceSettings.shared.engine
+        VoiceSettings.shared.engine = .computer
+        defer { VoiceSettings.shared.engine = engine }
+        XCTAssertTrue(VoiceSettings.shared.isReady, "the computer needs nothing on the phone")
+        fake.heard = Heard(text: "from the computer", language: "en")
+        dictation.transcribe(take(), for: "tmux:%2")
+        try await until("sent") { fake.sent.count == 1 }
+        XCTAssertEqual(fake.transcribed, ["tmux:%2"])
+        XCTAssertEqual(fake.sent.first?.session, "tmux:%2")
+        XCTAssertEqual(fake.sent.first?.text, "from the computer")
+    }
+
+    /// The computer's first take waits for its speech model: the session sees how much of it is
+    /// there, and then the take being read.
+    func testTheComputerGettingReadyIsShown() async throws {
+        let engine = VoiceSettings.shared.engine
+        VoiceSettings.shared.engine = .computer
+        defer { VoiceSettings.shared.engine = engine }
+        let step = AsyncStream<Void>.makeStream()
+        fake.news = { listener in
+            var steps = step.stream.makeAsyncIterator()
+            listener.preparing(done: 420, total: 1000)
+            _ = await steps.next()
+            listener.transcribing()
+            _ = await steps.next()
+        }
+        dictation.transcribe(take(), for: "tmux:%3")
+        try await until("getting ready") { dictation.preparing(for: "tmux:%3") == 0.42 }
+        XCTAssertEqual(dictation.phase(for: "tmux:%3"), .transcribing)
+        XCTAssertNil(dictation.preparing(for: "tmux:%1"), "another session's take is not waiting")
+        step.continuation.yield()
+        try await until("reading") { dictation.preparing(for: "tmux:%3") == nil }
+        XCTAssertEqual(dictation.phase(for: "tmux:%3"), .transcribing)
+        step.continuation.yield()
+        try await until("sent") { fake.sent.map(\.text) == ["heard"] }
+    }
+
+    /// A computer from before transcription is told to update; its other refusals are said as
+    /// it words them; a failed take keeps no model progress.
+    func testTheComputersFailuresInWords() async throws {
+        let engine = VoiceSettings.shared.engine
+        VoiceSettings.shared.engine = .computer
+        defer { VoiceSettings.shared.engine = engine }
+        fake.unheard = MauError.Outdated
+        fake.news = { $0.preparing(done: 1, total: 2) }
+        dictation.transcribe(take(), for: "tmux:%4")
+        try await until("failed") { dictation.phase(for: "tmux:%4") == .failed("Update Mau on your computer: run the install command again.") }
+        XCTAssertNil(dictation.preparing(for: "tmux:%4"))
+        fake.unheard = MauError.Rejected(message: "speech model: no space left")
+        dictation.retry(for: "tmux:%4")
+        try await until("refused") { dictation.phase(for: "tmux:%4") == .failed("speech model: no space left") }
+        fake.unheard = nil
+        dictation.retry(for: "tmux:%4")
+        try await until("sent") { fake.sent.map(\.text) == ["heard"] }
+        XCTAssertEqual(fake.transcribed, ["tmux:%4", "tmux:%4", "tmux:%4"])
+    }
+
+    /// With no app to reach a computer through, the take fails at once (and is kept for a retry).
+    func testNoComputerNoTake() async throws {
+        let take = take()
+        let news: @MainActor @Sendable (Double?) -> Void = { _ in }
+        do {
+            _ = try await Dictation.transcribeWithEngine(Dictation.Take(file: take, engine: .computer, session: "tmux:%1", app: nil, preparing: news))
+            XCTFail("transcribed without a computer")
+        } catch {
+            XCTAssertEqual(error.userMessage, MauError.Unpaired.message)
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: take.path))
+    }
+
+    /// Cancel on a take the computer reads: the core is told to stop it there (cancelling the
+    /// Task alone never reaches the core).
+    func testCancelStopsTheTakeOnTheComputer() async throws {
+        let engine = VoiceSettings.shared.engine
+        VoiceSettings.shared.engine = .computer
+        defer { VoiceSettings.shared.engine = engine }
+        let never = AsyncStream<Void>.makeStream()
+        fake.news = { _ in for await _ in never.stream {} }
+        dictation.transcribe(take(), for: "tmux:%6")
+        try await until("on the computer") { fake.cancels.count == 1 }
+        XCTAssertFalse(fake.cancels[0].isCancelled())
+        dictation.cancel(for: "tmux:%6")
+        try await until("told to stop") { fake.cancels[0].isCancelled() }
+        never.continuation.finish()
+        XCTAssertEqual(dictation.phase(for: "tmux:%6"), .idle)
+        XCTAssertTrue(fake.sent.isEmpty)
+    }
+
     func testCancelledTakeSendsNothing() async throws {
-        dictation.transcriber = { _, _ in
+        dictation.transcriber = { _ in
             try await Task.sleep(for: .milliseconds(100))
             return "never"
         }
@@ -886,5 +1051,40 @@ final class RecentOrderTests: XCTestCase {
                     at("asks-older", 50, .blocked)]
         XCTAssertEqual(SessionsView.recentOrder(list, status: \.status).map(\.id),
                        ["asks", "asks-older", "new", "old-quiet"])
+    }
+}
+
+/// The holders' tabs: in their fixed order, one only where sessions are, Recent when the tab
+/// picked has gone.
+final class HoldersTests: XCTestCase {
+    private func s(_ backend: String) -> SessionInfo {
+        SessionInfo(id: UUID().uuidString, backend: backend, agent: "claude", title: "", cwd: "/a", status: .idle, activityMs: 0,
+                    hasChat: true, lastMessageMs: 1, lastReplyMs: 0, seenMs: 0, group: "", space: nil, spaceOrder: 0)
+    }
+
+    func testTabsInTheirOrderAndOnlyWhereSessionsAre() {
+        XCTAssertEqual(Holders.present([s("tmux"), s("herdr"), s("tmux")]), ["herdr", "tmux"])
+        XCTAssertEqual(Holders.present([s("zellij"), s("tmux"), s("codex-app")]), ["codex-app", "tmux", "zellij"])
+        XCTAssertEqual(Holders.present([]), [])
+    }
+
+    @MainActor func testTheTabShownFallsBackToRecent() {
+        XCTAssertEqual(SessionsView.current("tmux", holders: ["herdr", "tmux"]), "tmux")
+        XCTAssertEqual(SessionsView.current("tmux", holders: ["herdr"]), "recent")
+        // Workspaces, picked before the holders had tabs: the first holder's.
+        XCTAssertEqual(SessionsView.current("spaces", holders: ["herdr", "tmux"]), "herdr")
+        XCTAssertEqual(SessionsView.current("spaces", holders: []), "recent")
+    }
+
+    /// A holder hidden while another ran, now the only one there: shown, not an empty list.
+    func testHidingNeverHidesEverything() {
+        XCTAssertEqual(Holders.hiding("tmux", of: [s("herdr"), s("tmux")]), ["tmux"])
+        XCTAssertEqual(Holders.hiding("tmux", of: [s("tmux")]), [])
+        XCTAssertEqual(Holders.hiding("herdr\ntmux", of: [s("herdr"), s("tmux")]), [])
+    }
+
+    func testHiddenRoundTrips() {
+        XCTAssertEqual(Holders.hidden(Holders.raw(["tmux", "herdr"])), ["tmux", "herdr"])
+        XCTAssertEqual(Holders.hidden(""), [])
     }
 }

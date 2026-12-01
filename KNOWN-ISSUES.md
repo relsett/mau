@@ -5,6 +5,28 @@ the PR that fixes it. Say where it was seen and what is known about the cause.
 
 ## App and host
 
+### Our relay's datacenter is out of reach from some networks at times
+From the owner's home ISP (MGTS, Moscow) relay.driftstatic.com (Yandex Cloud KZ) stops answering
+for minutes now and then, while the server itself is fine and other networks reach it. The phone
+then has no way to a computer it is not on one LAN with. Once the path is back, so is the app,
+within one try and one reconnect delay (about 35 s at worst; each try dials the relay afresh). A fix is a
+second relay elsewhere in the list.
+- Seen: the owner's Android phone, 2026-12-01.
+- Code: `core/src/client.rs` (`run`, `BACKOFF_LAST`).
+
+### Behind a VPN on Android, one Wi-Fi for another is not heard at once
+The app hears of a network change behind a VPN only from the transports of the VPN's network
+(`DefaultNetwork`): Wi-Fi gone or back, cellular instead. Moving from one Wi-Fi to another
+keeps them the same, so the core finds the old path dead by its ping (up to about 23 s).
+- Code: `android/app/src/main/java/com/relsett/mau/DefaultNetwork.kt`, `AppModel.watchNetwork`.
+
+### On iOS behind a VPN, a relay-only link still leaves for the physical network once
+A connection that stays on the relay for 30 s behind a VPN moves to the physical interface once
+per network for a direct path. Where that network cannot reach the relay, the link is down for
+up to `MOVE_TIMEOUT` (8 s) before it goes back. Trying the move beside the live connection,
+switching only when it connects, would avoid that.
+- Code: `core/src/client.rs` (`Ways::move_for_direct`).
+
 ### The host keeps a push token Apple says belongs to another app
 The push server answers `400 DeviceTokenNotForTopic` for a token from an app with another
 bundle ID (here most likely an install from before the rename to `com.relsett.mau`). The host
@@ -13,6 +35,16 @@ this Mac's `~/Library/Logs/mau-host.log` by 2026-12-01. Notifications still reac
 through its good token. New installs have no such token; a fix is to forget a token on
 `DeviceTokenNotForTopic` (and on `BadDeviceToken` in both environments), in a host release.
 - Code: `host/src/push.rs` (`post`, `Sent::Gone`).
+
+### A watch reply the phone gives up on is still read by the computer
+With dictation on the computer, a reply from the watch that the watch drops (its Cancel) or
+that the phone stops waiting for (its background time ran out) is only marked `cancelled` on
+the phone: its Task goes on, so the core's `CancelToken` is never cancelled, the computer reads
+the whole take and its next take waits behind it. The text is thrown away. A fix is to keep each
+reply's Task by id and cancel it on `.cancel` and in `expired`, without telling the watch of
+a failure twice and without reporting the cancel as `dictation_failed`.
+- Seen: review of PR #28 (2026-12-01); from before it.
+- Code: `ios/App/WatchLink.swift` (`case .cancel`, `expired`, `reply`).
 
 ### The phone tour's tap on Save in the Rename alert doesn't land
 In the phone tour (`tidy` in testD and testE) the list's Rename alert still showed the new
@@ -76,6 +108,33 @@ saying the latest release cannot be downloaded. Release only after the repositor
 
 ## Tests and tooling
 
+### The Android tour after `scripts/test-android`: "The computer forgot this phone"
+Every test launch on Android (`MAU_UNPAIRED`, `MAU_TICKET`) keeps its key under the same test
+identity (`phone-key.test`). `ComputersTest` forgets a computer at its end, and `forget()` wipes
+that identity, so the tour's kept code (`~/.config/mau/android-tour-ticket`, already used) no
+longer belongs to the key the tour pairs with: the list says "The computer forgot this phone",
+the host log says `refused: not paired`, and the tour passes with "the Mac did not answer"
+notes in every step. Run the tour after the UI suite with `FRESH=1`; then it passes clean.
+- Seen: release regression 2026-12-01 (`run=rel2`; `FRESH=1 … run=rel3` passed, no notes).
+- Code: `android/app/src/main/java/com/relsett/mau/AppModel.kt` (`forget`, `"phone-key.test"`),
+  `Connection.kt` (`forgetIdentity`), `ComputersTest.kt`, `scripts/phone-test-android`.
+
+### Four watch UI tests fail on main and develop
+`scripts/test-watch`: testB_phoneAwaySaysSoAfterTwoMisses (no "not reachable" in 20 s),
+testC_noMacSaysHowToPair (no "Pair iPhone"), testD_aLostMacSaysHowOldTheListIs (the line reads
+"Can't reach the computer., Updated 10 min ago", the test wants "No connection to the Mac") and
+testE_aChatStillLoadingShowsASpinner (no `chat-loading`). A, F and G pass. The tests look older
+than the watch's words now; nothing under `ios/Watch` differs between main and develop.
+- Seen: watch simulator 2026-12-02 (develop 61b1130 and main 198f3da, the same four).
+- Code: `ios/WatchUITests/MauWatchUITests.swift`, `ios/Watch/`.
+
+### `test99_forgetTheMacRevokesThePhone` fails with `SECOND=1`
+With a second computer paired (`SECOND=1 scripts/test-ios`, needed for test39 and test40),
+forgetting the first leaves the list of the second, not the pairing screen the test waits for:
+"no pairing screen after Forget". Without `SECOND=1` it passes. Fails the same way on main.
+- Seen: simulator 2026-12-01 (develop 61b1130 and main 198f3da).
+- Code: `ios/UITests/MauUITests.swift` (`test99_forgetTheMacRevokesThePhone`).
+
 ### Android `PairingTest.aComputerThatDoesNotAnswer` sometimes never pairs on the emulator
 The test copies a code (`Ui.copy`), then taps Paste code. Android 13+ shows its clipboard
 preview in the bottom left right after a copy, and on a 1080-wide screen its buttons lie over
@@ -86,6 +145,24 @@ passed 8 in a row the same hour, though neither the scanner nor pairing differ b
 there. A fix is to wait for the preview to go, or paste without the system clipboard.
 - Code: `android/app/src/androidTest/java/com/relsett/mau/PairingTest.kt`, `Ui.kt` (`copy`).
 
+### Android UI tests: polling the screen can lose a change the app makes meanwhile
+On the Xiaomi 17 Pro Max (HyperOS 3), `ComposerTest.questionForm` failed about 1 run in 2: after
+Answer, the demo cleared the form and set the session working on the main thread, the store
+held `form=null, status=WORKING`, yet the screen never recomposed (the semantics tree still had
+the form and no working line; advancing the test clock, `sendApplyNotifications` and 3 s more
+changed nothing; writing `status` again brought it up to date at once). By hand, the same steps
+never failed (6 of 6), and with the test waiting on the model alone (`Ui.settle`, the main thread
+only) and then checking the screen, it passed 20 of 20 and 16 of 16. So the test's own polling of
+the tree from the instrumentation thread, at the moment the app writes, loses that write's
+invalidation (a Compose test-harness race, not seen in the app). `questionForm` now settles on
+the model first; another test that waits on the screen for a change the demo makes in the
+background can still hit it: wait with `Ui.settle` first.
+The same phone's tour saw the list's search field stay empty after `performTextReplacement`,
+`performTextInput` and even `input text` while the live list kept changing (by hand it takes text
+every time), so `PhoneTour.tidy` finds its row by the card naming the run's folder instead.
+- Seen: phone e6c3e55c, 2026-12-01 (compose ui-test 1.8.3).
+- Code: `android/app/src/androidTest/java/com/relsett/mau/Ui.kt` (`settle`), `ComposerTest.kt` (`questionForm`), `PhoneTour.kt` (`tidy`).
+
 ### The tour leaves sandbox sessions open in Herdr
 `tidy()` does not find the sandbox row in the list ("sandbox row not in the list") and
 `testZ_cleanup` passes anyway: one full tour left 12 panes under `~/mau-sandbox/run11`.
@@ -93,6 +170,18 @@ Until fixed, after a tour run `herdr pane list` and `herdr pane close` every pan
 `cwd` is under `~/mau-sandbox` (only those).
 - Seen: phone tour 2026-11-24 and 2026-11-25 (`testP_agentFiles`, `testR_runCommand`).
 - Code: `ios/UITests/MauPhoneTour.swift` (`tidy`, `find`, `testZ_cleanup`).
+
+### `MauPhoneTour/testK_dozingCatInRecent`: "the sandbox card never showed finished in Recent"
+The step starts a Claude session in the sandbox, sends "sleep 20, then reply", goes back to
+Recent and waits 2 minutes for the card to say Finished. The reply comes (the chat shows "cat
+done" a minute in), yet the card the host sends still says Working when the step gives up,
+while other cards in the same list turn Finished. Herdr itself says `done` about 20 s after the
+turn (`herdr agent get`), and a fresh scan (`mau-host list`) says Idle, also when the box is
+emptied with Ctrl+U first as the host does; so it is in what the running host keeps for a
+session the phone has just had open. Main's app fails the same against the same host.
+- Seen: phone tour 2026-12-01 and 02 (run60, run61 with develop's app; run64 with main's app),
+  host develop 61b1130.
+- Code: `host/src/sessions.rs` (`scan_herdr`, `herdr_session`, `add_transcripts`).
 
 ### Tour steps that pass with notes
 - `testN1_photo`: "no picture attached": needs a Debug build with `MAU_TEST_PHOTO=1`
@@ -102,6 +191,11 @@ Until fixed, after a tour run `herdr pane list` and `herdr pane close` every pan
   not necessarily one with the messages it looks for (tea or coffee, a colour, a picture).
 - `testO_answerForm`: "no omp-ask session": it needs a session already waiting on a form
   (`FORM_SESSION`, `~/mau-sandbox/omp-ask` by default).
+- `testN8_dictateOnComputer` fails, not just notes, in the whole tour's Release build: the phone's
+  voice saying the message (`FakeSpeech`) is Debug only, so the take is the room and Whisper
+  makes up a phrase ("the computer's text did not reach Claude"). It passes with
+  `CONFIG=Debug scripts/phone-test -b MauPhoneTour/testN8_dictateOnComputer,MauPhoneTour/testZ_cleanup`
+  (2026-12-02, run65).
 
 ### `scripts/test-ios` stops after 15 minutes
 The watchdog waits 900 s for the summary line, then kills xcodebuild. The whole UI suite
@@ -149,3 +243,9 @@ show "FAKE READY" within 20 s; run again alone, it passed.
 entry labelled "Host", fails. The rest of the test (paste, connect, both hosts listed) passes.
 - Seen: simulator 2026-11-26 (branch ios-harden, which does not touch this).
 - Code: `ios/UITests/MauUITests.swift` (`test39_addHostByPaste`), `ios/App/AppModel.swift` (`primaryName`).
+
+### `the_phone_answers_a_permission_prompt_through_its_waiting_hook` failed once in a full run
+`cargo test --workspace` failed it once (`host/src/hooks.rs:681`); alone and in two more full
+runs it passed. Likely timing under load.
+- Seen: Mac 2026-12-01 (branch holder-tabs, which does not touch hooks).
+- Code: `host/src/hooks.rs`.

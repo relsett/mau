@@ -10,7 +10,7 @@
     <string name="add_hint">Run “mau-host pair” on it and scan the code.</string>
     <string name="connecting_to">Connecting to %1$s…</string>
     <string name="connected_to">Connected to %1$s</string>
-    <string name="trial_note">Mau connects through our relay, free for 14 days. After that, it stops connecting until you make a one-time purchase or set up your own relay, which is free.</string>
+    <string name="trial_note">Mau connects through our relay, free for 14 days. Your own relay is always free.</string>
     <string name="not_a_code">Not a Mau code</string>
     <string name="refused">Your computer refused this phone. Scan a new code.</string>
     <string name="no_answer">Your computer didn\'t answer. Start mau-host and scan again.</string>
@@ -55,6 +55,97 @@
     <!-- The names a computer has until its code or you give it one -->
     <string name="host_default">Host</string>
     <string name="server_default">Server</string>
+    <!-- The session screen and its chat (ui/Session*, ui/Chat*) -->
+    <string name="earlier">Earlier</string>
+    <string name="no_messages">No messages</string>
+    <string name="no_chat">No chat</string>
+    <string name="latest">Latest</string>
+    <plurals name="n_new">
+        <item quantity="one">%d new</item>
+        <item quantity="other">%d new</item>
+    </plurals>
+    <string name="show_all">Show all</string>
+    <string name="copy">Copy</string>
+    <string name="select_text">Select text</string>
+    <string name="run_again">Run again</string>
+    <string name="run_again_q">Run it again?</string>
+    <string name="run_command">Run %1$s</string>
+    <string name="today">Today</string>
+    <string name="yesterday">Yesterday</string>
+    <string name="recap">Recap</string>
+    <string name="subagent">Subagent</string>
+    <plurals name="n_failed">
+        <item quantity="one">%d failed</item>
+        <item quantity="other">%d failed</item>
+    </plurals>
+    <plurals name="n_steps">
+        <item quantity="one">%d step</item>
+        <item quantity="other">%d steps</item>
+    </plurals>
+    <string name="working_dots">Working…</string>
+    <string name="stopping">Stopping…</string>
+    <string name="cut_off">Cut off while working</string>
+    <string name="session_ended">Session ended</string>
+    <string name="in_background">In the background</string>
+    <string name="n_in_background">%1$d in background</string>
+    <string name="stop">Stop</string>
+    <plurals name="n_files_changed">
+        <item quantity="one">%d file changed</item>
+        <item quantity="other">%d files changed</item>
+    </plurals>
+    <plurals name="n_more_lines">
+        <item quantity="one">%d more line</item>
+        <item quantity="other">%d more lines</item>
+    </plurals>
+    <string name="show_files">Show files</string>
+    <string name="session_settings">Session settings</string>
+    <string name="context">Context</string>
+    <string name="compact">Compact</string>
+    <string name="mode">Mode</string>
+    <string name="model">Model</string>
+    <string name="effort">Effort</string>
+    <string name="effort_low">Low</string>
+    <string name="effort_medium">Medium</string>
+    <string name="effort_high">High</string>
+    <string name="effort_max">Max</string>
+    <string name="mode_ask">Ask</string>
+    <string name="mode_edits">Edits</string>
+    <string name="mode_plan">Plan</string>
+    <string name="mode_auto">Auto</string>
+    <string name="model_when_done">The model and effort can be changed once the agent is done.</string>
+    <string name="agents_name">The agent\'s name</string>
+    <string name="rename_failed">Couldn\'t rename the session</string>
+    <string name="no_output">No output</string>
+    <string name="finished">Finished</string>
+    <string name="open_link_q">Open %1$s?</string>
+    <string name="cant_open_link">Mau can\'t open this link</string>
+    <string name="open">Open</string>
+    <string name="copy_link">Copy link</string>
+    <string name="tap_to_load">Tap to load</string>
+    <string name="photo">Photo</string>
+    <string name="search">Search</string>
+    <string name="updating">Updating…</string>
+    <string name="offline">Offline</string>
+    <string name="cant_reach">Can\'t reach the computer</string>
+    <string name="sent">Sent</string>
+    <!-- The composer and answering (ui/Composer.kt, ui/QuestionCard.kt) -->
+    <string name="message">Message</string>
+    <string name="send">Send</string>
+    <string name="attach">Attach</string>
+    <string name="file">File</string>
+    <string name="remove">Remove</string>
+    <string name="not_attached">Not attached</string>
+    <string name="too_large">%1$s is over %2$d MB.</string>
+    <string name="queued">Queued</string>
+    <string name="send_now">Send now</string>
+    <string name="retry">Retry</string>
+    <string name="not_in_chat">It didn\'t reach the chat.</string>
+    <string name="edit">Edit</string>
+    <string name="delete">Delete</string>
+    <string name="your_answer">Your answer</string>
+    <string name="answer">Answer</string>
+    <string name="next">Next</string>
+    <string name="ok">OK</string>
     <!-- Everywhere -->
     <string name="cancel">Cancel</string>
     <string name="done">Done</string>

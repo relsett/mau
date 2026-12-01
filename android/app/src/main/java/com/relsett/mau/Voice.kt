@@ -1,11 +1,12 @@
 package com.relsett.mau
 
 import android.content.Context
+import android.os.LocaleList
 import android.util.Log
 import com.relsett.mau.core.MauException
+import com.relsett.mau.core.TranscribeListener
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -28,17 +29,40 @@ import kotlin.math.abs
 import kotlin.math.sin
 import kotlinx.coroutines.Job as CoJob
 
-// Dictation (ios/App/Voice.swift): record a take, turn it into text with Whisper on the phone
-// (whisper.cpp, LocalWhisper.kt) or OpenRouter with your key, and hand the text to the session.
+// Dictation (ios/App/Voice.swift): record a take, turn it into text with Whisper on the computer
+// the session is on, or OpenRouter with your key, and hand the text to the session.
 
 enum class VoiceEngine(val raw: String) {
-    /** Whisper large-v3 turbo on the phone (whisper.cpp). */
-    LOCAL("local"),
+    /** Whisper large-v3 turbo on the computer of the session: the take goes there over the Mau link. */
+    COMPUTER("computer"),
     /** A Gemini model through OpenRouter, with the user's own key. */
     OPEN_ROUTER("openRouter");
 
     companion object {
-        fun of(raw: String?) = entries.firstOrNull { it.raw == raw }
+        /** "local" (Whisper on the phone, gone) is the computer now. */
+        fun of(raw: String?) = if (raw == "local") COMPUTER else entries.firstOrNull { it.raw == raw }
+    }
+}
+
+/** What dictation needs of Whisper's habits, wherever it runs. */
+object Speech {
+    /** Takes are 16 kHz, Whisper's rate. */
+    const val RATE = 16_000
+
+    /** Whisper invents these on silence or noise; they are never what was said. */
+    val hallucinations = setOf(
+        "продолжение следует", "субтитры сделал dimatorzok", "субтитры создавал dimatorzok",
+        "спасибо за просмотр", "редактор субтитров а синецкая корректор а егорова",
+        "thank you for watching", "thanks for watching", "you", "sigh", "music", "музыка",
+    )
+
+    fun clean(text: String): String {
+        val trimmed = text.trim()
+        val key = trimmed.lowercase()
+            .replace(Regex("[^\\p{L}\\p{N}\\s]"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        return if (key in hallucinations) "" else trimmed
     }
 }
 
@@ -56,12 +80,8 @@ sealed interface Words {
     }
 
     companion object {
-        fun of(e: Throwable): Words = when {
-            e is VoiceException -> e.words
-            // A host from before Android's model knows only the iPhone's: it needs an update.
-            e is MauException.Rejected && e.text.startsWith("unknown model") -> Res(R.string.error_outdated)
-            else -> Error(e)
-        }
+        // A host too old to transcribe is `MauException.Outdated`: "Update Mau on your computer…".
+        fun of(e: Throwable): Words = if (e is VoiceException) e.words else Error(e)
     }
 }
 
@@ -74,7 +94,7 @@ class VoiceException(val words: Words) : Exception(words.toString())
 class VoiceSettings(private val prefs: Prefs, private val secrets: SecretStore?, private val keyAccount: String = "openrouter") {
     private val key = runCatching { secrets?.read(keyAccount) }.getOrNull() ?: ""
     private val hasKey = key.isNotEmpty()
-    private val chosen = VoiceEngine.of(prefs.voiceEngine) ?: if (hasKey) VoiceEngine.OPEN_ROUTER else VoiceEngine.LOCAL
+    private val chosen = VoiceEngine.of(prefs.voiceEngine) ?: if (hasKey) VoiceEngine.OPEN_ROUTER else VoiceEngine.COMPUTER
 
     private val _engine = MutableStateFlow(chosen)
     val engine: StateFlow<VoiceEngine> = _engine
@@ -129,15 +149,14 @@ class VoiceSettings(private val prefs: Prefs, private val secrets: SecretStore?,
  * A take on its way to text, one recording at a time (Dictation in Voice.swift). There is one
  * microphone: once a recording is done its take becomes its session's job, and the microphone is
  * free for the next. Takes go on when their session's screen closes; the text goes to the session
- * all the same (`deliver`). Whisper on the phone takes them one after another, OpenRouter side by
- * side. On the main thread.
+ * all the same (`deliver`). Takes go side by side (a computer reads its own one after another).
+ * On the main thread.
  */
 class Dictation(
     private val scope: CoroutineScope,
     /** Takes live here until their text is out: one left behind can be transcribed on the next launch. */
     val takes: File,
     private val settings: VoiceSettings,
-    private val whisper: LocalWhisper?,
     private val kept: KeptDictations?,
     private val recorder: () -> Recorder = ::MicRecorder,
     /** MAU_FAKE_DICTATION (UI tests): no microphone, a set text after a while. */
@@ -152,16 +171,32 @@ class Dictation(
         data class Failed(val words: Words) : Phase
     }
 
-    /** "<text>|<seconds>": every take "transcribes" to the text after that many seconds. */
-    data class Fake(val text: String, val seconds: Double) {
+    /**
+     * "<text>|<seconds>[|<ready>]": every take "transcribes" to the text after that many seconds,
+     * the computer first getting its speech model ready for `ready` seconds.
+     */
+    data class Fake(val text: String, val seconds: Double, val ready: Double = 0.0) {
         companion object {
             fun parse(v: String?): Fake? {
                 if (v.isNullOrEmpty()) return null
-                val parts = v.split("|", limit = 2)
-                return Fake(parts[0], parts.getOrNull(1)?.toDoubleOrNull() ?: 3.0)
+                val parts = v.split("|", limit = 3)
+                return Fake(parts[0], parts.getOrNull(1)?.toDoubleOrNull() ?: 3.0, parts.getOrNull(2)?.toDoubleOrNull() ?: 0.0)
             }
         }
     }
+
+    /** A take for an engine: the file, and for the computer, whose it is and where to say how it gets on. */
+    class Take(
+        val file: File,
+        val engine: VoiceEngine,
+        /** The session it is for: its computer reads it. */
+        val session: String,
+        val backend: Backend?,
+        /** The computer is getting its speech model ready: `done` of `total` bytes. */
+        val preparing: (Long, Long) -> Unit,
+        /** It has the model and reads the take. */
+        val transcribing: () -> Unit,
+    )
 
     /** What the screens see. */
     data class State(
@@ -172,13 +207,19 @@ class Dictation(
         val jobs: Map<String, Phase> = emptyMap(),
         /** A take from an earlier run whose text never came out. */
         val leftover: File? = null,
+        /** Takes waiting for their computer's speech model: how much of it is there (0…1), by session. */
+        val preparing: Map<String, Float> = emptyMap(),
     ) {
         /** The phase as `session` sees it: its recording, or its take on the way to text. */
         fun phase(session: String): Phase = if (recording && owner == session) Phase.Recording else jobs[session] ?: Phase.Idle
         val transcribing: Boolean get() = jobs.values.any { it == Phase.Transcribing }
     }
 
-    private class Job(val id: Long, val take: File, var phase: Phase, val app: AppModel?, val mac: MacStorage?, var run: CoJob? = null)
+    private class Job(
+        val id: Long, val take: File, var phase: Phase, val app: AppModel?, val mac: MacStorage?, var run: CoJob? = null,
+        /** Its computer is getting the speech model ready: how much is there. */
+        var preparing: Float? = null,
+    )
 
     private var owner: String? = null
     private var recording = false
@@ -196,7 +237,7 @@ class Dictation(
     /** The app on screen: text for a session whose composer is closed goes to it, if it is still the one. */
     var current: AppModel? = null
     /** Speech to text with the engine chosen when the take was done, unless a test says otherwise. */
-    var transcriber: suspend (File, VoiceEngine) -> String = { take, engine -> transcribeWithEngine(take, engine) }
+    var transcriber: suspend (Take) -> String = { transcribeWithEngine(it) }
     /**
      * Where the text of a session whose composer is closed goes (`AppModel.dictated` on iOS): into
      * its draft, or sent at once. The session screen's pull request points it at its own drafts and outbox.
@@ -204,7 +245,6 @@ class Dictation(
     var elsewhere: (AppModel, String, String) -> Unit = ::dictated
 
     private val listeners = mutableMapOf<String, Pair<Any, (String) -> Unit>>()
-    private var lastLocal: CoJob? = null
     private var nextId = 0L
     private var rec: Recorder? = null
     private var take: File? = null
@@ -227,7 +267,10 @@ class Dictation(
     }
 
     private fun publish() {
-        _state.value = State(owner, recording, jobs.mapValues { it.value.phase }, leftover)
+        _state.value = State(
+            owner, recording, jobs.mapValues { it.value.phase }, leftover,
+            jobs.mapNotNull { (session, job) -> job.preparing?.let { session to it } }.toMap(),
+        )
     }
 
     /** The composer of `session` is on screen and takes its text; `id` tells one composer from another. */
@@ -290,7 +333,6 @@ class Dictation(
                 rec = r
                 take = f
                 began()
-                whisper?.preload(app?.backend)
             } catch (e: Exception) {
                 Log.i("mau", "dictation: recording failed: $e")
                 owner = null
@@ -328,7 +370,14 @@ class Dictation(
                 delay(50)
             }
         }
-        transcriber = { _, _ ->
+        transcriber = { t ->
+            // The computer's first take: its speech model comes first.
+            val steps = (fake.ready * 10).toInt()
+            for (i in 0 until steps) {
+                t.preparing(i * 100L, steps * 100L)
+                delay(100)
+            }
+            t.transcribing()
             delay((fake.seconds * 1000).toLong())
             fake.text
         }
@@ -399,13 +448,18 @@ class Dictation(
         publish()
         val engine = settings.engine.value
         val transcriber = transcriber
-        // Whisper on the phone: after the take before it. OpenRouter: at once.
-        val after = if (engine == VoiceEngine.LOCAL) lastLocal else null
-        val run = scope.launch(start = CoroutineStart.LAZY) {
-            after?.join()
-            if (jobs[session]?.id != job.id) return@launch
+        // Said from the core's threads: heard here, on the main thread, while the job is still this one.
+        fun getting(ready: Float?) {
+            scope.launch {
+                if (jobs[session]?.id != job.id || job.phase != Phase.Transcribing || job.preparing == ready) return@launch
+                job.preparing = ready
+                publish()
+            }
+        }
+        val preparing = { done: Long, total: Long -> getting(if (total > 0) (done.toFloat() / total).coerceIn(0f, 1f) else 0f) }
+        val run = scope.launch {
             try {
-                val text = transcriber(take, engine)
+                val text = transcriber(Take(take, engine, session, app?.backend ?: current?.backend, preparing) { getting(null) })
                 if (jobs[session]?.id != job.id) return@launch
                 jobs.remove(session)
                 publish()
@@ -417,12 +471,11 @@ class Dictation(
                 Log.i("mau", "dictation: transcription failed: ${e.javaClass.simpleName}")
                 if (jobs[session]?.id != job.id) return@launch
                 job.phase = Phase.Failed(Words.of(e))
+                job.preparing = null
                 publish()
             }
         }
         job.run = run
-        if (engine == VoiceEngine.LOCAL) lastLocal = run
-        run.start()
     }
 
     /**
@@ -459,9 +512,19 @@ class Dictation(
         }
     }
 
-    private suspend fun transcribeWithEngine(take: File, engine: VoiceEngine): String = when (engine) {
-        VoiceEngine.LOCAL -> whisper?.transcribe(current?.backend, take) ?: throw VoiceException(Words.Res(R.string.voice_download_first))
-        VoiceEngine.OPEN_ROUTER -> OpenRouter.transcribe(take, settings.apiKey.value, settings.model.value)
+    private suspend fun transcribeWithEngine(take: Take): String = when (take.engine) {
+        VoiceEngine.COMPUTER -> {
+            val backend = take.backend ?: throw MauException.Unreachable()
+            val heard = withContext(Dispatchers.IO) { backend.transcribe(take.file.path, take.session, phoneLanguages(), Waiting(take)) }
+            heard.text
+        }
+        VoiceEngine.OPEN_ROUTER -> OpenRouter.transcribe(take.file, settings.apiKey.value, settings.model.value)
+    }
+
+    /** What the computer does while it is waited for. */
+    private class Waiting(private val take: Take) : TranscribeListener {
+        override fun preparing(done: ULong, total: ULong) = take.preparing(done.toLong(), total.toLong())
+        override fun transcribing() = take.transcribing()
     }
 
     /** Lets everything go (a test's launch replaces it). */
@@ -475,6 +538,9 @@ class Dictation(
         const val BARS = 24
         /** A job with no take: the microphone was refused or did not start. */
         private const val NONE = "none.wav"
+
+        /** The phone's languages, most preferred first, as BCP 47 tags (the core turns them into Whisper's). */
+        fun phoneLanguages(): List<String> = LocaleList.getDefault().toLanguageTags().split(',').filter { it.isNotEmpty() }
 
         /** What is in the field with what was said after it. */
         fun append(spoken: String, text: String): String =
@@ -643,13 +709,15 @@ object OpenRouter {
  * Dictation's parts for the app: one per process, kept apart from the owner's settings and files
  * for a test's launch.
  */
-class Voice private constructor(context: Context, launch: Launch) {
+class Voice private constructor(context: Context, private val launch: Launch) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val fake = Dictation.Fake.parse(launch.fakeDictation)
     val settings: VoiceSettings
-    val whisper: LocalWhisper
     val dictation: Dictation
     val kept: KeptDictations
+    /** MAU_TRANSCRIBE_FILE has been sent to the computer (once a launch). */
+    private var debugTranscribed = false
+    private val external = context.getExternalFilesDir(null)
 
     init {
         val test = launch.isTest
@@ -660,42 +728,62 @@ class Voice private constructor(context: Context, launch: Launch) {
         val account = if (test) "openrouter.test" else "openrouter"
         if (test) secrets.write("", account)
         settings = VoiceSettings(prefs, secrets, account)
-        DemoModel.enabled = launch.demoModel
-        var dictation: Dictation? = null
-        whisper = LocalWhisper(
-            File(base, "models"),
-            prefs,
-            scope,
-            engine = { settings.engine.value },
-            transcribing = { dictation?.state?.value?.transcribing == true },
-            loader = if (launch.demoModel) { _ -> DemoModel.Stand(fake?.text ?: "") } else LocalWhisper.WHISPER,
-            override = launch.whisperModel?.let(::File),
-        )
         kept = KeptDictations(File(base, "kept"), settings, scope)
-        this.dictation = Dictation(scope, File(base, "takes"), settings, whisper, kept, fake = fake)
-        dictation = this.dictation
-        if (BuildConfig.DEBUG) launch.transcribeFile?.let { whisper.debugTranscribe(File(it), File(context.getExternalFilesDir(null), "transcribe.txt")) }
+        this.dictation = Dictation(scope, File(base, "takes"), settings, kept, fake = fake)
+        // A session whose composer is closed: its draft, or sent with it through the outbox.
+        this.dictation.elsewhere = { app, session, spoken -> app.dictated(spoken, session, settings.sendAtOnce.value) }
+        // The model Whisper on the phone used (874 MB), from builds before dictation went to the computer.
+        if (!test) scope.launch(Dispatchers.IO) { File(context.noBackupFilesDir, "models").deleteRecursively() }
     }
 
     /** Ready to transcribe without asking anything first; otherwise the mic opens Voice settings. */
     val isReady: Boolean get() = fake != null || when (settings.engine.value) {
-        VoiceEngine.LOCAL -> whisper.isDownloaded
+        VoiceEngine.COMPUTER -> true
         VoiceEngine.OPEN_ROUTER -> settings.apiKey.value.isNotBlank()
     }
 
     /** The app is in front with `app` on screen: kept takes go to its computer. */
     fun foreground(app: AppModel) {
         dictation.current = app
-        whisper.keep()
         kept.flush(app)
+        if (BuildConfig.DEBUG) launch.transcribeFile?.let { debugTranscribe(app, File(it)) }
     }
 
-    /** The app went to the background: the model's memory is let go, unless a take is using it. */
-    fun background() = whisper.unload()
+    /**
+     * MAU_TRANSCRIBE_FILE=<wav> (debug): the primary computer transcribes it, and the text, the
+     * language and how long it took go to transcribe.txt in the app's external files (adb pull).
+     */
+    private fun debugTranscribe(app: AppModel, wav: File) {
+        if (debugTranscribed) return
+        debugTranscribed = true
+        val out = File(external, "transcribe.txt")
+        scope.launch {
+            var started = System.currentTimeMillis()
+            var heard: Result<com.relsett.mau.core.Heard>
+            // The computer may not be there yet (a launch that pairs first): asked again for a while.
+            var tries = 0
+            do {
+                if (tries > 0) delay(3_000)
+                started = System.currentTimeMillis()
+                heard = runCatching {
+                    withContext(Dispatchers.IO) {
+                        app.backend.transcribe(wav.path, HostID.qualify("debug", null), Dictation.phoneLanguages(), object : TranscribeListener {
+                            override fun preparing(done: ULong, total: ULong) {}
+                            override fun transcribing() {}
+                        })
+                    }
+                }
+                val e = heard.exceptionOrNull()
+            } while (++tries < 20 && (e is MauException.Unreachable || e is MauException.Unpaired))
+            val ms = System.currentTimeMillis() - started
+            val line = heard.fold({ "${it.language}\t${ms} ms\t${it.text}" }, { "failed\t${ms} ms\t${it.javaClass.simpleName}: ${it.message}" })
+            runCatching { out.writeText(line + "\n") }
+            Log.i("mau", "dictation: debug transcription done in $ms ms")
+        }
+    }
 
     private fun close() {
         dictation.close()
-        whisper.close()
         scope.cancel()
     }
 

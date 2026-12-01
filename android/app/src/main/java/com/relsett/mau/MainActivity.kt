@@ -28,6 +28,5 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         model.didEnterBackground()
-        Voice.get(this).background()
     }
 }

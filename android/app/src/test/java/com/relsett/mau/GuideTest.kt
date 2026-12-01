@@ -60,4 +60,50 @@ class GuideTest {
         assertEquals("End", blocks.last().text)
         assertTrue(blocks.filter { it.text != null }.all { it.text!!.lines().size <= 120 })
     }
+
+    /** The notices read as sentences on a phone: a wrapped paragraph is one line; lists, links and rules keep theirs. */
+    @Test fun noticesRunOnAsSentences() {
+        val text = """
+            Permission is hereby granted, free of charge, to any person obtaining a copy
+            of this software and associated documentation files (the "Software"), to deal
+            in the Software without restriction.
+
+            Copyright (c) 2007-2025 Timothy Wall, Matthias Bläsing and contributors here
+            JNA is dual-licensed.
+            ${"=".repeat(78)}
+            1. Swift packages (iPhone app)
+            2. Speech model
+            WhisperKit 1.1.1 (Argmax OSS), MIT License, a package that is wrapped right
+            https://github.com/argmaxinc/argmax-oss-swift.git
+        """.trimIndent()
+        assertEquals(listOf(
+            "Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the \"Software\"), to deal in the Software without restriction.",
+            "",
+            "Copyright (c) 2007-2025 Timothy Wall, Matthias Bläsing and contributors here",
+            "JNA is dual-licensed.",
+            "=".repeat(78),
+            "1. Swift packages (iPhone app)",
+            "2. Speech model",
+            "WhisperKit 1.1.1 (Argmax OSS), MIT License, a package that is wrapped right",
+            "https://github.com/argmaxinc/argmax-oss-swift.git",
+        ), com.relsett.mau.ui.Notices.reflow(text).lines())
+    }
+
+    /** The repository's notices: each crate keeps its own line, in the table and in the lists. */
+    @Test fun theCratesKeepTheirLines() {
+        val file = java.io.File("../../THIRD_PARTY_NOTICES")
+        org.junit.Assume.assumeTrue(file.exists())
+        val text = file.readText()
+        val rows = text.lines().count { Regex("""^ +[AH]{1,2} +[\w.-]+ \d""").containsMatchIn(it) }
+        val lines = com.relsett.mau.ui.Notices.reflow(text).lines()
+        assertTrue(rows > 100)
+        assertEquals(rows, lines.count { Regex("""^[AH]{1,2} · [\w.-]+ \d[^·]* · [^·]+$""").containsMatchIn(it) })
+        val listed = text.lines().count { Regex("""^ +[\w.-]+ \d+\.\d+\S*: """).containsMatchIn(it) }
+        assertEquals(listed, lines.count { Regex("""^[\w.-]+ \d+\.\d+\S*: """).containsMatchIn(it) })
+        // The MPL's boxed passage reads as prose, not as a table.
+        assertTrue(lines.none { it.startsWith("*") && it.endsWith("*") && it.length > 2 })
+        assertTrue(lines.any { it.startsWith("Covered Software is provided under this License on an \"as is\" basis") })
+        // Prose still runs on: the MIT license's first sentence is one line.
+        assertTrue(lines.any { it.startsWith("Permission is hereby granted, free of charge, to any person obtaining a copy of this software") })
+    }
 }

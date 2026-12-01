@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Speech engine: Whisper on the phone, or OpenRouter with your key.
+/// Speech engine: Whisper on the phone or on the computer, or OpenRouter with your key.
 struct VoiceSettingsView: View {
     @Environment(\.dismiss) private var dismiss
     /// Pushed in Settings: Done closes Settings' sheet.
@@ -23,6 +23,7 @@ struct VoiceSettingsView: View {
                 Section {
                     Picker("Engine", selection: engine) {
                         Text("On iPhone").tag(VoiceEngine.local)
+                        Text("On computer").tag(VoiceEngine.computer)
                         Text("OpenRouter").tag(VoiceEngine.openRouter)
                     }
                     .pickerStyle(.segmented)
@@ -32,6 +33,7 @@ struct VoiceSettingsView: View {
                 }
                 switch settings.engine {
                 case .local: local
+                case .computer: EmptyView()
                 case .openRouter: cloud
                 }
                 Section {
