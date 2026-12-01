@@ -40,6 +40,18 @@ final class FakeBackend: Backend {
     func modelInfo(_ name: String) async throws -> ModelInfo { throw MauError.Unreachable }
     func fetchModelFile(_ name: String, path: String, offset: UInt64, dest: String, progress: CopyProgress) async throws -> UInt64 { 0 }
     func keepDictation(id: String, at: Int64, text: String, engine: String, path: String) async throws {}
+    /// The sessions whose computers were sent a take; each is read as `heard` after `news`, or
+    /// fails with `unheard`.
+    var transcribed: [String] = []
+    var heard = Heard(text: "heard", language: "en")
+    var unheard: Error?
+    var news: (TranscribeListener) async throws -> Void = { _ in }
+    func transcribe(_ path: String, for session: String, languages: [String], listener: TranscribeListener) async throws -> Heard {
+        transcribed.append(session)
+        try await news(listener)
+        if let e = unheard { throw e }
+        return heard
+    }
 }
 
 private func msg(_ idx: UInt64, _ role: Role, _ text: String, at: Int64 = 0) -> ChatItem {
@@ -610,7 +622,7 @@ final class DictationTests: XCTestCase {
     }
 
     func testTextOfAClosedSessionIsSentThereWithItsDraft() async throws {
-        dictation.transcriber = { _, _ in "run the tests" }
+        dictation.transcriber = { _ in "run the tests" }
         model.store("tmux:%1").draft = "first"
         dictation.transcribe(take(), for: "tmux:%1")
         try await until("sent") { fake.sent.count == 1 }
@@ -625,10 +637,10 @@ final class DictationTests: XCTestCase {
         VoiceSettings.shared.engine = .openRouter
         defer { VoiceSettings.shared.engine = engine }
         let gate = AsyncStream<Void>.makeStream()
-        dictation.transcriber = { url, _ in
+        dictation.transcriber = { take in
             // The first take waits until the second one is under way too.
-            if url.lastPathComponent.hasPrefix("test-a") { for await _ in gate.stream { break } }
-            return url.lastPathComponent.hasPrefix("test-a") ? "for A" : "for B"
+            if take.file.lastPathComponent.hasPrefix("test-a") { for await _ in gate.stream { break } }
+            return take.file.lastPathComponent.hasPrefix("test-a") ? "for A" : "for B"
         }
         let a = Dictation.takes.appendingPathComponent("test-a-\(UUID().uuidString).wav")
         FileManager.default.createFile(atPath: a.path, contents: Data(count: 44))
@@ -647,7 +659,7 @@ final class DictationTests: XCTestCase {
     }
 
     func testOpenComposerTakesTheText() async throws {
-        dictation.transcriber = { _, _ in "into the field" }
+        dictation.transcriber = { _ in "into the field" }
         var got: [String] = []
         let me = UUID()
         dictation.listen("tmux:%2", id: me) { got.append($0) }
@@ -659,24 +671,24 @@ final class DictationTests: XCTestCase {
 
     func testWaitingForEditsLeavesItInTheDraft() async throws {
         VoiceSettings.shared.sendAtOnce = false
-        dictation.transcriber = { _, _ in "check this" }
+        dictation.transcriber = { _ in "check this" }
         dictation.transcribe(take(), for: "tmux:%3")
         try await until("in the draft") { model.store("tmux:%3").draft == "check this" }
         XCTAssertTrue(fake.sent.isEmpty)
     }
 
     func testFailureStaysWithItsSessionAndRetries() async throws {
-        dictation.transcriber = { _, _ in throw VoiceError.message("offline") }
+        dictation.transcriber = { _ in throw VoiceError.message("offline") }
         dictation.transcribe(take(), for: "tmux:%4")
         try await until("failed") { dictation.phase(for: "tmux:%4") == .failed("offline") }
         XCTAssertEqual(dictation.phase(for: "tmux:%5"), .idle)
-        dictation.transcriber = { _, _ in "again" }
+        dictation.transcriber = { _ in "again" }
         dictation.retry(for: "tmux:%4")
         try await until("sent") { fake.sent.map(\.text) == ["again"] }
     }
 
     func testTextIsDroppedWhenItsPlaceIsGone() async throws {
-        dictation.transcriber = { _, _ in
+        dictation.transcriber = { _ in
             try await Task.sleep(for: .milliseconds(50))
             return "lost"
         }
@@ -694,8 +706,81 @@ final class DictationTests: XCTestCase {
         XCTAssertEqual(model.store("tmux:%1").draft, "")
     }
 
+    /// On the computer: the take goes to the computer of the session it is for (its own, from
+    /// its id), and the text comes back to that session.
+    func testTheComputerOfTheSessionReadsItsTake() async throws {
+        let engine = VoiceSettings.shared.engine
+        VoiceSettings.shared.engine = .computer
+        defer { VoiceSettings.shared.engine = engine }
+        XCTAssertTrue(VoiceSettings.shared.isReady, "the computer needs nothing on the phone")
+        fake.heard = Heard(text: "from the computer", language: "en")
+        dictation.transcribe(take(), for: "tmux:%2")
+        try await until("sent") { fake.sent.count == 1 }
+        XCTAssertEqual(fake.transcribed, ["tmux:%2"])
+        XCTAssertEqual(fake.sent.first?.session, "tmux:%2")
+        XCTAssertEqual(fake.sent.first?.text, "from the computer")
+    }
+
+    /// The computer's first take waits for its speech model: the session sees how much of it is
+    /// there, and then the take being read.
+    func testTheComputerGettingReadyIsShown() async throws {
+        let engine = VoiceSettings.shared.engine
+        VoiceSettings.shared.engine = .computer
+        defer { VoiceSettings.shared.engine = engine }
+        let step = AsyncStream<Void>.makeStream()
+        fake.news = { listener in
+            var steps = step.stream.makeAsyncIterator()
+            listener.preparing(done: 420, total: 1000)
+            _ = await steps.next()
+            listener.transcribing()
+            _ = await steps.next()
+        }
+        dictation.transcribe(take(), for: "tmux:%3")
+        try await until("getting ready") { dictation.preparing(for: "tmux:%3") == 0.42 }
+        XCTAssertEqual(dictation.phase(for: "tmux:%3"), .transcribing)
+        XCTAssertNil(dictation.preparing(for: "tmux:%1"), "another session's take is not waiting")
+        step.continuation.yield()
+        try await until("reading") { dictation.preparing(for: "tmux:%3") == nil }
+        XCTAssertEqual(dictation.phase(for: "tmux:%3"), .transcribing)
+        step.continuation.yield()
+        try await until("sent") { fake.sent.map(\.text) == ["heard"] }
+    }
+
+    /// A computer from before transcription is told to update; its other refusals are said as
+    /// it words them; a failed take keeps no model progress.
+    func testTheComputersFailuresInWords() async throws {
+        let engine = VoiceSettings.shared.engine
+        VoiceSettings.shared.engine = .computer
+        defer { VoiceSettings.shared.engine = engine }
+        fake.unheard = MauError.Outdated
+        fake.news = { $0.preparing(done: 1, total: 2) }
+        dictation.transcribe(take(), for: "tmux:%4")
+        try await until("failed") { dictation.phase(for: "tmux:%4") == .failed("Update Mau on your computer: run the install command again.") }
+        XCTAssertNil(dictation.preparing(for: "tmux:%4"))
+        fake.unheard = MauError.Rejected(message: "speech model: no space left")
+        dictation.retry(for: "tmux:%4")
+        try await until("refused") { dictation.phase(for: "tmux:%4") == .failed("speech model: no space left") }
+        fake.unheard = nil
+        dictation.retry(for: "tmux:%4")
+        try await until("sent") { fake.sent.map(\.text) == ["heard"] }
+        XCTAssertEqual(fake.transcribed, ["tmux:%4", "tmux:%4", "tmux:%4"])
+    }
+
+    /// With no app to reach a computer through, the take fails at once (and is kept for a retry).
+    func testNoComputerNoTake() async throws {
+        let take = take()
+        let news: @MainActor @Sendable (Double?) -> Void = { _ in }
+        do {
+            _ = try await Dictation.transcribeWithEngine(Dictation.Take(file: take, engine: .computer, session: "tmux:%1", app: nil, preparing: news))
+            XCTFail("transcribed without a computer")
+        } catch {
+            XCTAssertEqual(error.userMessage, MauError.Unpaired.message)
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: take.path))
+    }
+
     func testCancelledTakeSendsNothing() async throws {
-        dictation.transcriber = { _, _ in
+        dictation.transcriber = { _ in
             try await Task.sleep(for: .milliseconds(100))
             return "never"
         }

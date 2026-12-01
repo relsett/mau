@@ -487,7 +487,7 @@ final class MauDemoTests: XCTestCase {
         app.buttons["menu-voice"].tap()
         let picker = app.descendants(matching: .any)["voice-engine"]
         XCTAssertTrue(picker.waitForExistence(timeout: 5))
-        let local = picker.buttons.element(boundBy: 0), cloud = picker.buttons.element(boundBy: 1)
+        let local = picker.buttons.element(boundBy: 0), cloud = picker.buttons.element(boundBy: 2)
         XCTAssertTrue(local.isSelected)
         cloud.tap()
         XCTAssertTrue(app.buttons["voice-cloud-cancel"].firstMatch.waitForExistence(timeout: 5), "no question before OpenRouter")
@@ -504,6 +504,63 @@ final class MauDemoTests: XCTestCase {
         XCTAssertFalse(app.buttons["voice-cloud-cancel"].firstMatch.waitForExistence(timeout: 2), "asked again")
         local.tap()
         app.buttons["voice-done"].tap()
+    }
+
+    /// On the computer: chosen in Voice (Whisper's download goes, as it is not needed), a take
+    /// waits while the demo's computer gets its speech model ready, then its text is sent. A new
+    /// phone starts on the phone's own Whisper. In English and Russian, back on the phone after.
+    func testDictationOnTheComputer() {
+        continueAfterFailure = false
+        for (lang, said) in [("en", "read on the computer"), ("ru", "прочитано на компьютере")] {
+            let app = XCUIApplication()
+            app.launchEnvironment["MAU_DEMO"] = "1"
+            app.launchEnvironment["MAU_VOICE_FRESH"] = "1"
+            app.launchEnvironment["MAU_FAKE_DICTATION"] = "\(said)|2|3"
+            app.launchArguments += ["-AppleLanguages", "(\(lang))", "-AppleLocale", lang == "ru" ? "ru_RU" : "en_US"]
+            app.launch()
+            XCTAssertTrue(app.buttons["menu"].waitForExistence(timeout: 10))
+            app.buttons["menu"].tap()
+            app.buttons["menu-voice"].tap()
+            let picker = app.descendants(matching: .any)["voice-engine"]
+            XCTAssertTrue(picker.waitForExistence(timeout: 5))
+            let local = picker.buttons.element(boundBy: 0), computer = picker.buttons.element(boundBy: 1)
+            XCTAssertTrue(local.isSelected, "a new phone is not on its own Whisper (\(lang))")
+            XCTAssertEqual(computer.label, lang == "ru" ? "На компьютере" : "On computer")
+            computer.tap()
+            XCTAssertTrue(computer.isSelected)
+            XCTAssertFalse(app.buttons["voice-download"].exists, "the phone's model shows for the computer")
+            XCTAssertFalse(app.staticTexts["Whisper"].exists, "the phone's model shows for the computer")
+            XCTAssertTrue(app.switches["voice-send-at-once"].exists)
+            keep("voice-computer-\(lang)")
+            // Done closes Settings too.
+            app.buttons["voice-done"].tap()
+
+            let row = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier == 'session-row'")).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 10))
+            row.tap()
+            XCTAssertTrue(app.buttons["mic"].waitForExistence(timeout: 5), "no microphone (\(lang))")
+            app.buttons["mic"].tap()
+            XCTAssertTrue(app.descendants(matching: .any)["recording"].waitForExistence(timeout: 5), "not recording")
+            app.buttons["dictation-done"].tap()
+            let ready = app.staticTexts["computer-preparing"]
+            XCTAssertTrue(ready.waitForExistence(timeout: 3), "no word of the computer getting ready (\(lang))")
+            XCTAssertTrue(ready.label.hasPrefix(lang == "ru" ? "Компьютер готовит модель речи…" : "Getting the speech model ready on your computer…"), ready.label)
+            XCTAssertTrue(ready.label.hasSuffix("%"), ready.label)
+            keep("dictation-computer-ready-\(lang)")
+            XCTAssertTrue(ready.waitForNonExistence(timeout: 6), "the computer stays getting ready")
+            XCTAssertTrue(app.buttons["transcribe-cancel"].exists, "not transcribing after getting ready")
+            let sent = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", said)).firstMatch
+            XCTAssertTrue(sent.waitForExistence(timeout: 8), "the computer's text was not sent (\(lang))")
+
+            app.navigationBars.buttons.firstMatch.tap()
+            app.buttons["menu"].tap()
+            app.buttons["menu-voice"].tap()
+            XCTAssertTrue(picker.waitForExistence(timeout: 5))
+            local.tap()
+            app.buttons["voice-done"].tap()
+            app.terminate()
+        }
     }
 
     /// The Herdr space for a new session is picked from a list and shows on its row.
