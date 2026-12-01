@@ -13,6 +13,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Modifier
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavGraphBuilder
@@ -114,10 +116,14 @@ private fun Workspace(model: AppModel) {
     val nav = rememberNavController()
     LaunchedEffect(Unit) { model.openAtLaunch?.let { model.openAtLaunch = null; nav.navigate(it) } }
     SessionsOnScreen(model, nav)
+    // The list's and Settings' (which hides holders from it); a test on a computer keeps none.
+    val context = LocalContext.current
+    val listPrefs = remember(model) { if (model.isTest && !model.isDemo) ListPrefs(null) else ListPrefs.of(context, demo = model.isDemo) }
     NavHost(nav, startDestination = Routes.SESSIONS) {
         composable(Routes.SESSIONS) {
             SessionsScreen(
                 model,
+                listPrefs,
                 openSettings = { nav.navigate(Routes.SETTINGS) },
                 onOpen = { id -> nav.navigate(Routes.session(id)) },
                 onNewSession = { host, folder, space -> nav.navigate(Routes.newSession(folder, space, host, groupName(model, host, folder, space))) },
@@ -143,7 +149,7 @@ private fun Workspace(model: AppModel) {
             }
         }
         composable(Routes.SETTINGS) {
-            SettingsScreen(model, back = { nav.popUntil(Routes.SETTINGS) }, open = { nav.navigate(it) })
+            SettingsScreen(model, listPrefs, back = { nav.popUntil(Routes.SETTINGS) }, open = { nav.navigate(it) })
         }
         composable(Routes.VOICE) { VoiceSettingsScreen(back = { nav.popUntil(Routes.VOICE) }) }
         composable(Routes.COMPUTERS) {

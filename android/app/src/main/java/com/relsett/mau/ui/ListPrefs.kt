@@ -8,19 +8,31 @@ import androidx.compose.runtime.setValue
 
 /**
  * What the sessions list keeps across launches (@AppStorage in ios/App/SessionsView.swift): the
- * tab, the groups folded to their header, and the computer picked above the list. Nothing in it
- * says what a session is called; group keys are the computer's space ids and folder paths, and
- * they stay on the phone (no backup).
+ * tab, the holders hidden in Settings, the groups folded to their header, and the computer picked
+ * above the list. Nothing in it says what a session is called; group keys are the computer's
+ * space ids, tmux sessions and folder paths, and they stay on the phone (no backup). One for the
+ * list and Settings, which hides holders from it.
  */
 class ListPrefs(private val prefs: SharedPreferences?) {
-    enum class Tab { Recent, Spaces }
-
-    var tab by mutableStateOf(prefs?.getString(TAB, null)?.let { runCatching { Tab.valueOf(it) }.getOrNull() } ?: Tab.Recent)
+    /**
+     * "recent": one list of what ran lately, or a holder's sessions grouped its way (`Holders`).
+     * "spaces", from before the holders had tabs (Workspaces), is the first holder's.
+     */
+    var tab by mutableStateOf(prefs?.getString(TAB, null)?.let(::fromBefore) ?: RECENT)
         private set
 
-    fun choose(t: Tab) {
+    fun choose(t: String) {
         tab = t
-        prefs?.edit()?.putString(TAB, t.name)?.apply()
+        prefs?.edit()?.putString(TAB, t)?.apply()
+    }
+
+    /** Holders hidden in Settings: their tab and their sessions, everywhere in the list. */
+    var hidden by mutableStateOf(prefs?.getStringSet(HIDDEN, null)?.toSet() ?: emptySet())
+        private set
+
+    fun show(holder: String, on: Boolean) {
+        hidden = if (on) hidden - holder else hidden + holder
+        prefs?.edit()?.putStringSet(HIDDEN, hidden)?.apply()
     }
 
     /** Groups folded to their header, by `SessionList.Group.key`. */
@@ -42,8 +54,25 @@ class ListPrefs(private val prefs: SharedPreferences?) {
     }
 
     companion object {
+        const val RECENT = "recent"
+        private const val SPACES = "spaces"
+
+        /** The tab to show: the one picked while its holder is there, else Recent. */
+        fun current(tab: String, holders: List<String>): String {
+            if (tab == SPACES) return holders.firstOrNull() ?: RECENT
+            return if (tab in holders) tab else RECENT
+        }
+
+        /** The tabs as they were kept before the holders had theirs ("Recent", "Spaces"). */
+        private fun fromBefore(kept: String) = when (kept) {
+            "Recent" -> RECENT
+            "Spaces" -> SPACES
+            else -> kept
+        }
+
         /** A new key, as on iOS ("sessionsTab2"): Recent is the default. */
         private const val TAB = "sessionsTab2"
+        private const val HIDDEN = "hiddenHolders"
         private const val FOLDED = "foldedGroups"
         private const val HOST = "hostFilter"
         const val FILE = "list"
