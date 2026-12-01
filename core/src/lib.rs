@@ -12,7 +12,7 @@ uniffi::setup_scaffolding!();
 
 pub mod proto;
 mod client;
-pub use client::{Attachment, ChatCache, ConnState, Listener, Progress, Mau, SessionListener, TranscribeListener, Watcher};
+pub use client::{Attachment, CancelToken, ChatCache, ConnState, Listener, Progress, Mau, SessionListener, TranscribeListener, Watcher};
 pub use proto::{Heard, Relay};
 
 /// In-app debug log: iroh's own tracing kept in a ring buffer so the phone can attach it to a

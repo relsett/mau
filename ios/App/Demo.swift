@@ -115,7 +115,7 @@ final class DemoBackend: Backend {
 
     /// The demo's computer "reads" every take as the same request, after a moment; with
     /// MAU_FAKE_DICTATION, as that says (its speech model first, if it says so).
-    func transcribe(_ path: String, for session: String, languages: [String], listener: TranscribeListener) async throws -> Heard {
+    func transcribe(_ path: String, for session: String, languages: [String], listener: TranscribeListener, cancel: CancelToken) async throws -> Heard {
         var text = Demo.t("Run the tests again and tell me which ones failed.", "Запусти тесты ещё раз и скажи, какие упали.")
         var seconds = 1.2
         #if DEBUG
