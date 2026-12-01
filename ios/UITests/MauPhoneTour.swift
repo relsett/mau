@@ -784,14 +784,16 @@ final class MauPhoneTour: XCTestCase {
     func testK_dozingCatInRecent() {
         let sub = ProcessInfo.processInfo.environment["SANDBOX_SUB"] ?? "mau-sandbox"
         let recent = element("tab-recent")
-        // First the cards already there (only looked at): every finished, unread one dozes.
+        // First the cards already there (only looked at): a finished, unread one dozes. A note,
+        // not a failure: a computer that stopped answering, or Reduce Motion, holds its cat still.
         if wait(recent, 10) { recent.tap(); sleep(2) } else { note("no Recent tab") }
-        let still = dozingCards().filter { !moves($0) }.map(\.label)
-        for l in still { say("cat still: \(l)") }
-        XCTAssertTrue(still.isEmpty, "\(still.count) dozing cats stand still in Recent")
+        for l in dozingCards().filter({ !moves($0) }).map(\.label) { note("cat still in Recent: \(l)") }
 
         // Then one that finishes while Recent is on screen.
-        guard startSandbox(agent: "Claude", title: "sandbox", first: "Reply with exactly: cat hello") else { return }
+        guard startSandbox(agent: "Claude", title: "sandbox", first: "Reply with exactly: cat hello") else {
+            // Start may have been tapped before it gave up.
+            return tidy(name: sub)
+        }
         _ = waitFor("cat hello", 120, "cat-first")
         send("Run the shell command `sleep 20` with Bash, then reply with exactly: cat done")
         dismissKeyboard()
@@ -813,7 +815,10 @@ final class MauPhoneTour: XCTestCase {
             }
             if card == nil { sleep(2) }
         }
-        guard let card else { note("cat: the sandbox card never finished in Recent"); shot("cat-no-card"); tidy(name: sub); return }
+        guard let card else {
+            XCTFail("the sandbox card never showed finished in Recent"); shot("cat-no-card")
+            return tidy(name: sub)
+        }
         sleep(2); shot("cat-dozing")
         XCTAssertTrue(moves(card), "the dozing cat stands still in Recent after its agent finished")
         tidy(name: sub)
@@ -826,12 +831,12 @@ final class MauPhoneTour: XCTestCase {
         }
     }
 
-    /// The element's picture changes within five seconds (a cat that moves).
+    /// The cat's corner of a card changes within five seconds (`MauUITests.trailing`).
     private func moves(_ e: XCUIElement) -> Bool {
-        let first = e.screenshot().pngRepresentation
+        let first = MauUITests.trailing(e.screenshot().image, 72)
         for _ in 0..<20 {
             usleep(250_000)
-            if e.screenshot().pngRepresentation != first { return true }
+            if MauUITests.trailing(e.screenshot().image, 72) != first { return true }
         }
         return false
     }
