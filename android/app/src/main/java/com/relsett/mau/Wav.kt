@@ -39,6 +39,21 @@ object Wav {
         file.write(header(data))
     }
 
+    /**
+     * Sets the sizes in the header of a take whose recording was cut short (the app was
+     * stopped before it could), from the file's length. A header that is right stays as it is.
+     */
+    fun repair(file: File) {
+        RandomAccessFile(file, "rw").use { f ->
+            if (f.length() < HEADER) return
+            val head = ByteArray(HEADER)
+            f.readFully(head)
+            if (String(head, 0, 4) != "RIFF" || String(head, 36, 4) != "data") return
+            val said = ByteBuffer.wrap(head).order(ByteOrder.LITTLE_ENDIAN).getInt(40)
+            if (said.toLong() != f.length() - HEADER) finish(f)
+        }
+    }
+
     /** How long a take is, from its size. */
     fun seconds(file: File): Double = (file.length() - HEADER).coerceAtLeast(0) / BYTES_PER_SECOND.toDouble()
 
@@ -59,9 +74,10 @@ object Wav {
         while (b.remaining() >= 8) {
             val id = String(data, b.position(), 4)
             b.position(b.position() + 4)
-            val size = b.int
+            val size = b.int.toLong() and 0xffffffffL
             val start = b.position()
-            val end = minOf(data.size.toLong(), start.toLong() + (size.toLong() and 0xffffffffL)).toInt()
+            // A data chunk that says it is empty or runs past the file (a recording cut short) goes to its end.
+            val end = if (id == "data" && (size == 0L || start + size > data.size)) data.size else minOf(data.size.toLong(), start + size).toInt()
             when (id) {
                 "fmt " -> {
                     format = b.short.toInt()

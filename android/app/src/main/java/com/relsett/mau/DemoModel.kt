@@ -53,8 +53,8 @@ object DemoModel {
 
     /** The model "loaded": every take is `text`. */
     class Stand(private val text: String) : LocalWhisper.Model {
-        override fun transcribe(samples: FloatArray, language: String, threads: Int) = text to language
-        override fun abort() {}
+        override fun transcribe(samples: FloatArray, language: String, threads: Int, call: Long) = text to language
+        override fun abort(call: Long) {}
         override fun close() {}
     }
 }

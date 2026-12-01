@@ -43,6 +43,22 @@ class WavTest {
         assertArrayEquals(floatArrayOf(2000 / 32768f, -3000 / 32768f), Wav.samples(wav), 1e-6f)
     }
 
+    /** The app stopped mid-recording: the header says nothing is there, the samples are. */
+    @Test fun aTakeCutShortReadsToItsEnd() {
+        val f = tmp()
+        f.writeBytes(Wav.header(0) + Wav.bytes(shortArrayOf(16384, -16384, 0)))
+        assertArrayEquals(floatArrayOf(0.5f, -0.5f, 0f), Wav.samples(f), 1e-6f)
+        Wav.repair(f)
+        val le = ByteBuffer.wrap(f.readBytes()).order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals(6, le.getInt(40))
+        assertEquals(42, le.getInt(4))
+        assertArrayEquals(floatArrayOf(0.5f, -0.5f, 0f), Wav.samples(f), 1e-6f)
+        // One that is right stays as it is.
+        val before = f.readBytes()
+        Wav.repair(f)
+        assertArrayEquals(before, f.readBytes())
+    }
+
     @Test fun onlySixteenKilohertzSixteenBit() {
         val h = Wav.header(4, rate = 44_100) + ByteArray(4)
         assertThrows(IOException::class.java) { Wav.samples(h) }

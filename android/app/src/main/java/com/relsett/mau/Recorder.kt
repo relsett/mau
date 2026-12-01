@@ -36,11 +36,17 @@ class MicRecorder : Recorder {
             r.release()
             throw IOException("the microphone did not start")
         }
-        val out = RandomAccessFile(file, "rw")
-        out.setLength(0)
-        out.write(Wav.header(0))
-        r.startRecording()
-        if (r.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+        val out = try {
+            RandomAccessFile(file, "rw").apply {
+                setLength(0)
+                write(Wav.header(0))
+            }
+        } catch (e: IOException) {
+            r.release()
+            throw e
+        }
+        val started = runCatching { r.startRecording() }.isSuccess && r.recordingState == AudioRecord.RECORDSTATE_RECORDING
+        if (!started) {
             r.release()
             out.close()
             throw IOException("the microphone is busy")
@@ -62,6 +68,8 @@ class MicRecorder : Recorder {
             } finally {
                 runCatching { Wav.finish(out) }
                 out.close()
+                // Here, once nothing reads from it any more.
+                r.release()
             }
         }, "mau-recorder").apply { start() }
     }
@@ -70,7 +78,6 @@ class MicRecorder : Recorder {
         running = false
         record?.let { runCatching { it.stop() } }
         thread?.join(2_000)
-        record?.release()
         record = null
         thread = null
     }

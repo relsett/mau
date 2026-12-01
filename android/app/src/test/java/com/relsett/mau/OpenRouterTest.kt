@@ -120,5 +120,8 @@ class OpenRouterTest {
         assertEquals("", OpenRouter.transcribe(take, "k", "m", endpoint))
         reply = """{"choices":[]}"""
         assertEquals("", OpenRouter.transcribe(take, "k", "m", endpoint))
+        // Nothing said: a JSON null, never the word "null".
+        reply = """{"choices":[{"message":{"role":"assistant","content":null}}]}"""
+        assertEquals("", OpenRouter.transcribe(take, "k", "m", endpoint))
     }
 }
