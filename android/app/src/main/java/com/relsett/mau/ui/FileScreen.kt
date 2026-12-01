@@ -166,7 +166,7 @@ fun FileScreen(model: AppModel, session: String, path: String, back: () -> Unit)
                 }
                 Box(Modifier.fillMaxSize().testTag("file-content")) {
                     when (ph.kind) {
-                        Kind.MARKDOWN -> MarkdownFile(ph.file) { url -> if (SafeLinks.opens(url)) link = url }
+                        Kind.MARKDOWN -> MarkdownFile(ph.file) { link = it }
                         Kind.TEXT -> TextFile(ph.file)
                         Kind.WEB -> WebFile(ph.file, remote) { link = it }
                         Kind.IMAGE -> ImageFile(ph.file)
@@ -182,8 +182,9 @@ fun FileScreen(model: AppModel, session: String, path: String, back: () -> Unit)
             onDismissRequest = { link = null },
             title = { Text(stringResource(R.string.open_q, android.net.Uri.parse(url).host ?: url)) },
             text = { Text(url.take(400)) },
+            // Another app's scheme is never opened from here, only copied (SafeLinks).
             confirmButton = {
-                TextButton({
+                if (SafeLinks.opens(url)) TextButton({
                     link = null
                     Outside.open(context, url)
                 }) { Text(stringResource(R.string.file_open)) }
@@ -212,6 +213,9 @@ enum class Kind { MARKDOWN, TEXT, WEB, IMAGE, PDF, OTHER }
 
 private val markdownExtensions = setOf("md", "markdown", "mdown", "mkd")
 
+/** Past this a Markdown file shows as text: drawn as the chat draws it, all at once, it would stall. */
+private const val MARKDOWN_MAX = 256L shl 10
+
 private val textExtensions = setOf(
     "md", "markdown", "mdown", "mkd", "txt", "log", "csv", "tsv", "json", "jsonl", "yaml", "yml", "toml", "xml", "ipynb",
     "rs", "swift", "kt", "kts", "java", "py", "js", "ts", "tsx", "jsx", "go", "rb", "sh", "zsh", "c", "h", "cpp", "m", "css", "sql", "diff", "patch",
@@ -224,7 +228,8 @@ fun kind(file: File): Kind {
         e in setOf("html", "htm", "xhtml", "svg") -> Kind.WEB
         e in setOf("png", "jpg", "jpeg", "gif", "webp", "heic", "bmp") -> Kind.IMAGE
         e == "pdf" -> Kind.PDF
-        e in markdownExtensions -> if (readText(file) != null) Kind.MARKDOWN else Kind.OTHER
+        // A big one as text: in pieces, it stays quick.
+        e in markdownExtensions && file.length() <= MARKDOWN_MAX -> if (readText(file) != null) Kind.MARKDOWN else Kind.OTHER
         // Too big or not UTF-8: another app may read it.
         e in textExtensions -> if (readText(file) != null) Kind.TEXT else Kind.OTHER
         e in AgentFiles.documents -> Kind.OTHER
@@ -242,7 +247,7 @@ fun readText(file: File): String? {
     return runCatching { decoder.decode(java.nio.ByteBuffer.wrap(data)).toString() }.getOrNull()
 }
 
-/** Markdown as the chat shows it, selectable; a web or mail link asks first (`link`). */
+/** Markdown as the chat shows it, selectable; a link asks first (`link`: open a web or mail one, copy any). */
 @Composable
 private fun MarkdownFile(file: File, link: (String) -> Unit) {
     var text by remember(file) { mutableStateOf<String?>(null) }
