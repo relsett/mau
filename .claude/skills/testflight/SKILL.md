@@ -28,7 +28,7 @@ Do the whole chain yourself; don't ask the user how to deliver it.
    `gh pr create --base develop --head main --title "Build N into develop" --body ""` and
    `gh pr merge <n> --merge` (never `--delete-branch`).
 6. Tell the user in one line: build N is uploaded and what's in it since the last build
-   (`git log --oneline <previous "Build" commit>..HEAD --first-parent`).
+   (`git log --oneline <previous "Build" commit>..HEAD --merges`: the pull requests merged since).
 
 The key IDs, issuer and team come from `~/.config/mau/release.env`; the key itself is in
 `~/.appstoreconnect/private_keys/`. Never print or commit them.

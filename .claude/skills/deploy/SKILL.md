@@ -33,7 +33,7 @@ source ~/.config/mau/release.env
 relay/deploy                          # when relay/ changed
 DRY_RUN=1 push/deploy && push/deploy  # when push/ changed; keeps the APNs key on the server
 UPLOAD=1 scripts/release-host         # build, sign, notarize, publish the GitHub release host-v<version>
-scripts/local-host                    # put main's host back on this Mac (release-host rewrites dist/)
+(cd ../mau-develop && scripts/local-host)   # put develop's host back on this Mac (release-host rewrites dist/)
 ```
 
 The host's download is the GitHub release `host-v<version>` of this repository (`version` in
