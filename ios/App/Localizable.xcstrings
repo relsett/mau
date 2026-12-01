@@ -3095,6 +3095,26 @@
           }
         }
       }
+    },
+    "Getting the speech model ready on your computer… %lld%%": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Компьютер готовит модель речи… %lld%%"
+          }
+        }
+      }
+    },
+    "On computer": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "На компьютере"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
