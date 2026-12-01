@@ -40,14 +40,16 @@ final class FakeBackend: Backend {
     func modelInfo(_ name: String) async throws -> ModelInfo { throw MauError.Unreachable }
     func fetchModelFile(_ name: String, path: String, offset: UInt64, dest: String, progress: CopyProgress) async throws -> UInt64 { 0 }
     func keepDictation(id: String, at: Int64, text: String, engine: String, path: String) async throws {}
-    /// The sessions whose computers were sent a take; each is read as `heard` after `news`, or
-    /// fails with `unheard`.
+    /// The sessions whose computers were sent a take, and the tokens that stop them; each is
+    /// read as `heard` after `news`, or fails with `unheard`.
     var transcribed: [String] = []
+    var cancels: [CancelToken] = []
     var heard = Heard(text: "heard", language: "en")
     var unheard: Error?
     var news: (TranscribeListener) async throws -> Void = { _ in }
-    func transcribe(_ path: String, for session: String, languages: [String], listener: TranscribeListener) async throws -> Heard {
+    func transcribe(_ path: String, for session: String, languages: [String], listener: TranscribeListener, cancel: CancelToken) async throws -> Heard {
         transcribed.append(session)
+        cancels.append(cancel)
         try await news(listener)
         if let e = unheard { throw e }
         return heard
@@ -777,6 +779,24 @@ final class DictationTests: XCTestCase {
             XCTAssertEqual(error.userMessage, MauError.Unpaired.message)
         }
         XCTAssertTrue(FileManager.default.fileExists(atPath: take.path))
+    }
+
+    /// Cancel on a take the computer reads: the core is told to stop it there (cancelling the
+    /// Task alone never reaches the core).
+    func testCancelStopsTheTakeOnTheComputer() async throws {
+        let engine = VoiceSettings.shared.engine
+        VoiceSettings.shared.engine = .computer
+        defer { VoiceSettings.shared.engine = engine }
+        let never = AsyncStream<Void>.makeStream()
+        fake.news = { _ in for await _ in never.stream {} }
+        dictation.transcribe(take(), for: "tmux:%6")
+        try await until("on the computer") { fake.cancels.count == 1 }
+        XCTAssertFalse(fake.cancels[0].isCancelled())
+        dictation.cancel(for: "tmux:%6")
+        try await until("told to stop") { fake.cancels[0].isCancelled() }
+        never.continuation.finish()
+        XCTAssertEqual(dictation.phase(for: "tmux:%6"), .idle)
+        XCTAssertTrue(fake.sent.isEmpty)
     }
 
     func testCancelledTakeSendsNothing() async throws {
