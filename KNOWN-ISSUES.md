@@ -14,6 +14,16 @@ through its good token. New installs have no such token; a fix is to forget a to
 `DeviceTokenNotForTopic` (and on `BadDeviceToken` in both environments), in a host release.
 - Code: `host/src/push.rs` (`post`, `Sent::Gone`).
 
+### A watch reply the phone gives up on is still read by the computer
+With dictation on the computer, a reply from the watch that the watch drops (its Cancel) or
+that the phone stops waiting for (its background time ran out) is only marked `cancelled` on
+the phone: its Task goes on, so the core's `CancelToken` is never cancelled, the computer reads
+the whole take and its next take waits behind it. The text is thrown away. A fix is to keep each
+reply's Task by id and cancel it on `.cancel` and in `expired`, without telling the watch of
+a failure twice and without reporting the cancel as `dictation_failed`.
+- Seen: review of PR #28 (2026-12-01); from before it.
+- Code: `ios/App/WatchLink.swift` (`case .cancel`, `expired`, `reply`).
+
 ### The phone tour's tap on Save in the Rename alert doesn't land
 In the phone tour (`tidy` in testD and testE) the list's Rename alert still showed the new
 name after the test tapped Save, and the test had to cancel it. Renaming by hand on the same
