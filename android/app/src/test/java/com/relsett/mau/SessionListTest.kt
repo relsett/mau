@@ -1,0 +1,171 @@
+package com.relsett.mau
+
+import com.relsett.mau.core.SessionInfo
+import com.relsett.mau.core.Status
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.nio.file.Files
+
+/** The list's order, sections, search and unread marks (SessionsView and SessionList on iOS). */
+class SessionListTest {
+    private fun s(
+        id: String, ms: Long = 1_000, status: Status = Status.IDLE, title: String = id, cwd: String = "/u/x", agent: String = "claude",
+        reply: Long = ms, seenAtMac: Long = 0, space: String? = null, group: String = "",
+    ) = SessionInfo(
+        id = id, backend = "tmux", agent = agent, title = title, cwd = cwd, status = status, activityMs = ms,
+        hasChat = true, lastMessageMs = ms, lastReplyMs = reply, seenMs = seenAtMac, group = group, space = space, spaceOrder = 0u,
+    )
+
+    private val day = 86_400_000L
+    private val now = 100 * day
+
+    @Test fun recentPutsQuestionsOnTop() {
+        val list = listOf(s("old-quiet", 100), s("asks", 200, Status.BLOCKED), s("new", 300, Status.WORKING), s("asks-older", 50, Status.BLOCKED))
+        assertEquals(listOf("asks", "asks-older", "new", "old-quiet"), SessionList.recentOrder(list) { it.status }.map { it.id })
+    }
+
+    @Test fun recentIsTheLastDayAndWhatIsOpen() {
+        assertTrue(SessionList.isRecent(s("a", now - day + 1000), Status.IDLE, now))
+        assertFalse(SessionList.isRecent(s("b", now - day - 1000), Status.IDLE, now))
+        assertTrue(SessionList.isRecent(s("c", now - 5 * day), Status.BLOCKED, now))
+        assertTrue(SessionList.isRecent(s("d", now - 5 * day), Status.WORKING, now))
+    }
+
+    @Test fun searchLooksAtTitleFolderAndAgent() {
+        val x = s("x", title = "✳ Fix the Écran login", cwd = "/Users/me/src/website", agent = "omp")
+        assertTrue(SessionList.matches(x, ""))
+        assertTrue(SessionList.matches(x, "  "))
+        assertTrue(SessionList.matches(x, "login"))
+        assertTrue(SessionList.matches(x, "LOGIN website"))
+        assertTrue(SessionList.matches(x, "ecran"))
+        assertTrue(SessionList.matches(x, "pi"))
+        assertFalse(SessionList.matches(x, "login zzz"))
+        assertTrue(SessionList.matches(s("r", title = "Тёмная тема"), "темная"))
+    }
+
+    @Test fun workspacesPutWhatNeedsYouOnTopAndFoldTheOld() {
+        val list = listOf(
+            s("asks", now - 10 * day, Status.BLOCKED),
+            s("works", now - 1000, Status.WORKING),
+            s("replied", now - 2000),
+            s("quiet", now - 3000),
+            s("old", now - 4 * day),
+            s("new-no-transcript", 0),
+        )
+        val unread = setOf("replied")
+        val out = SessionList.sections(list, searching = false, status = { it.status }, unread = { it.id in unread }, now = now)
+        assertEquals(listOf("asks"), out.waiting.map { it.id })
+        assertEquals(listOf("replied"), out.unread.map { it.id })
+        assertEquals(listOf("works"), out.working.map { it.id })
+        assertEquals(listOf("quiet", "new-no-transcript"), out.groups.flatMap { it.sessions }.map { it.id })
+        assertEquals(listOf("old"), out.inactive.map { it.id })
+        // A search looks everywhere: nothing folds away.
+        val searched = SessionList.sections(list, searching = true, status = { it.status }, unread = { it.id in unread }, now = now)
+        assertTrue(searched.inactive.isEmpty())
+        assertEquals(listOf("quiet", "old", "new-no-transcript"), searched.groups.flatMap { it.sessions }.map { it.id })
+    }
+
+    @Test fun unreadIsAReplyNewerThanYourLastLook() {
+        val list = SessionList()
+        // Seen for the first time: read.
+        list.set(listOf(s("a", 100, reply = 100), s("b", 100, reply = 100)))
+        assertFalse(list.isUnread(list.info("a")!!))
+        // The agent replied since.
+        list.set(listOf(s("a", 200, reply = 200), s("b", 100, reply = 100)))
+        assertTrue(list.isUnread(list.info("a")!!))
+        assertFalse(list.isUnread(list.info("b")!!))
+        list.markSeen("a")
+        assertFalse(list.isUnread(list.info("a")!!))
+        // Read at the computer.
+        list.set(listOf(s("a", 300, reply = 300, seenAtMac = 300), s("b", 100, reply = 100)))
+        assertFalse(list.isUnread(list.info("a")!!))
+        // You wrote after its reply: nothing to read.
+        list.set(listOf(s("a", 400, reply = 350), s("b", 100, reply = 100)).map { if (it.id == "a") it.copy(lastMessageMs = 400) else it })
+        assertFalse(list.isUnread(list.info("a")!!))
+        // The session on screen stays read as news comes.
+        list.visible = "b"
+        list.set(listOf(s("a", 400, reply = 350), s("b", 500, reply = 500)))
+        assertFalse(list.isUnread(list.info("b")!!))
+    }
+
+    @Test fun seenStateLivesWithItsComputer() {
+        val root = Files.createTempDirectory("seen").toFile()
+        val host = "0123456789abcdef"
+        val mac = MacStorage("1111111111111111", root)
+        val server = MacStorage(host, root)
+        val list = SessionList { ByteArray(0) }
+        list.extraStorages = { listOf(server) }
+        list.use(mac)
+        val far = HostID.qualify("tmux:%1", host)
+        list.didList(listOf(s("tmux:%1", reply = 5), s(far, reply = 5)))
+        assertEquals(setOf("tmux:%1"), mac.seen.keys)
+        assertEquals(setOf(far), server.seen.keys)
+        // Kept for the next launch.
+        val again = SessionList { ByteArray(0) }
+        again.extraStorages = { listOf(server) }
+        again.use(mac)
+        assertEquals(mapOf("tmux:%1" to 5L, far to 5L), again.lastSeen.value)
+        mac.wipe()
+        assertEquals(setOf(far), server.seen.keys)
+        root.deleteRecursively()
+    }
+
+    @Test fun whatIsKeptOfAnEndedSessionGoesAfterAMinute() {
+        val root = Files.createTempDirectory("prune").toFile()
+        val mac = MacStorage("1111111111111111", root)
+        val list = SessionList { ByteArray(0) }
+        list.use(mac)
+        val t = 1_000_000L
+        list.didList(listOf(s("a"), s("b")), now = t)
+        assertEquals(setOf("a", "b"), mac.seen.keys)
+        // "b" ended: noted, not gone yet.
+        list.didList(listOf(s("a")), now = t + 61_000)
+        assertEquals(setOf("a", "b"), mac.seen.keys)
+        // Back for a moment: its grace starts over.
+        list.didList(listOf(s("a"), s("b")), now = t + 62_000)
+        list.didList(listOf(s("a")), now = t + 130_000)
+        assertEquals(setOf("a", "b"), mac.seen.keys)
+        // Gone a minute: its read state goes.
+        list.didList(listOf(s("a")), now = t + 200_000)
+        assertEquals(setOf("a"), mac.seen.keys)
+        // An empty list says nothing (a computer still starting up).
+        list.didList(emptyList(), now = t + 400_000)
+        assertEquals(setOf("a"), mac.seen.keys)
+        root.deleteRecursively()
+    }
+
+    @Test fun aSessionThatJustStoppedStaysWorkingAMoment() {
+        val list = SessionList()
+        list.set(listOf(s("a", status = Status.WORKING)), now = 1_000)
+        list.set(listOf(s("a", status = Status.IDLE)), now = 2_000)
+        val a = list.info("a")!!
+        assertEquals(Status.WORKING, list.steadyStatus(a, now = 3_000))
+        assertEquals(6_000L, list.settlesAt(now = 3_000))
+        assertEquals(Status.IDLE, list.steadyStatus(a, now = 6_001))
+        assertNull(list.settlesAt(now = 6_001))
+    }
+
+    @Test fun theListHoldsStillWhileScrolled() {
+        val list = SessionList()
+        list.set(listOf(s("a", 100)))
+        list.freeze(true)
+        list.didList(listOf(s("a", 100), s("b", 200)))
+        assertEquals(listOf("a"), list.sessions.value.map { it.id })
+        list.freeze(false)
+        assertEquals(listOf("b", "a"), list.sessions.value.map { it.id })
+    }
+
+    @Test fun theDemoShowsEveryPartOfTheList() {
+        val (list, _) = Demo.make(ru = false, now = now)
+        val sections = SessionList.sections(list, false, { it.status }, { it.id == Demo.UNREAD }, now)
+        assertEquals(listOf("demo:1"), sections.waiting.map { it.id })
+        assertEquals(listOf("demo:2"), sections.working.map { it.id })
+        assertEquals(listOf(Demo.UNREAD), sections.unread.map { it.id })
+        assertEquals(setOf("demo:8", "demo:10"), sections.inactive.map { it.id }.toSet())
+        assertTrue(sections.groups.size >= 3)
+        assertEquals(2, Demo.server(ru = false, now = now).size)
+    }
+}

@@ -87,6 +87,8 @@ class AppModel(
             publish()
         }
         connection.onUsage = { list.usage.value = it }
+        // What you have read of other computers' sessions is kept with them.
+        list.extraStorages = { _extras.value.mapNotNull { it.storage } }
         connection.onState = { state ->
             admission(state)
         }
@@ -273,6 +275,7 @@ class AppModel(
             saveHosts()
         }
         _extras.value = _extras.value + h
+        h.storage?.let { list.adoptSeen(it.seen) }
         (backend as? LiveBackend)?.extras?.set(host, c)
         c.connect(h.ticket)
         if (h.sessions.isNotEmpty()) publish()
@@ -452,6 +455,34 @@ class AppModel(
         link.close()
     }
 
+    // The sessions list: what you do to a session, and which computers answer
+
+    /** Renames a session on its computer; an empty title gives back the agent's own. Throws what went wrong. */
+    suspend fun rename(id: String, title: String) = backend.rename(id, title)
+
+    /** Closes a session on its computer. Throws what went wrong. */
+    suspend fun close(id: String) = backend.close(id)
+
+    /** Its computer has not answered for a while: what shows of it may be old. */
+    fun lost(id: String): Boolean = link(id).lost.value
+
+    /** A session was opened from the list, or its screen closed: its newest reply is read. */
+    fun markSeen(id: String) = list.markSeen(id)
+
+    /**
+     * The demo with a second computer (MAU_DEMO_HOSTS): its sessions under its name, as if it
+     * had listed them. Nothing reaches the network.
+     */
+    fun addDemoHost(primary: String, name: String, sessions: List<SessionInfo>) {
+        _primaryName.value = primary
+        val c = Connection(null, scope)
+        c.pretendOnline()
+        val h = ExtraHost(DEMO_HOST_TICKET, name, c, null)
+        h.didList(sessions)
+        _extras.value = _extras.value + h
+        publish()
+    }
+
     // Kept across launches
 
     private fun storage(mac: String): MacStorage? = platform?.let { MacStorage(mac, it.storageRoot) }
@@ -532,20 +563,24 @@ class AppModel(
     companion object {
         const val ADMISSION_MS = 30_000L
 
+        /** The demo's second computer (MAU_DEMO_HOSTS): a code nobody has. */
+        const val DEMO_HOST_TICKET = "mau1:5e7e5e7e5e7e5e7e" + "000000000000000000000000000000000000000000000000"
+
         /** The demo: nothing in it reaches the network, nothing is kept. */
-        fun demoModel(ru: Boolean, empty: Boolean = false, lost: Boolean = false): AppModel {
+        fun demoModel(ru: Boolean, empty: Boolean = false, lost: Boolean = false, hosts: Boolean = false): AppModel {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
             val list = SessionList()
             val m = AppModel(Connection(null, scope), list, DemoBackend(list, ru), null, scope)
             m.ru = ru
             DemoBackend.stage(m, ru, empty, lost)
+            if (hosts) DemoBackend.stageHost(m, ru)
             return m
         }
 
         /** The app as launched: the demo (tests), or the computers paired. */
         fun launch(context: Context, launch: Launch): AppModel {
             val ru = context.resources.configuration.locales[0].language == "ru"
-            if (launch.demo) return demoModel(ru, launch.demoEmpty, launch.demoLost)
+            if (launch.demo) return demoModel(ru, launch.demoEmpty, launch.demoLost, launch.demoHosts)
             val noBackup = context.noBackupFilesDir
             val platform = Platform(
                 SecretStore.keystore(noBackup),

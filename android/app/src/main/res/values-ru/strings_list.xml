@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="list_recent">Недавние</string>
+    <string name="list_workspaces">Пространства</string>
+    <string name="list_search">Поиск</string>
+    <string name="list_no_results">Нет результатов для «%1$s»</string>
+    <string name="list_waiting_for_you">Ждут вас</string>
+    <string name="list_new_replies">Новые ответы</string>
+    <string name="list_working">В работе</string>
+    <string name="list_inactive">Неактивные</string>
+    <plurals name="list_more">
+        <item quantity="one">Ещё %d</item>
+        <item quantity="few">Ещё %d</item>
+        <item quantity="many">Ещё %d</item>
+        <item quantity="other">Ещё %d</item>
+    </plurals>
+    <string name="list_collapsed">Свёрнут</string>
+    <string name="list_expanded">Развёрнут</string>
+    <string name="list_nothing_recent">За последние сутки ничего не было</string>
+    <string name="list_all_computers">Все компьютеры</string>
+    <string name="list_no_agents_on">На %1$s пока нет агентов</string>
+    <string name="list_start_agent">Запустить агента</string>
+    <string name="list_new_session">Новая сессия</string>
+    <string name="list_new_session_here">Новая сессия здесь</string>
+    <string name="list_unread">Не прочитано</string>
+    <string name="list_finished">Закончено</string>
+    <string name="list_close_session">Закрыть сессию</string>
+    <string name="list_agents_name">Название от агента</string>
+    <string name="list_rename_failed">Не удалось переименовать сессию</string>
+    <string name="list_close_failed">Не удалось закрыть сессию</string>
+    <string name="list_ok">ОК</string>
+    <string name="list_unreachable">Нет связи с компьютером.</string>
+    <string name="list_unpaired">Сначала подключите компьютер.</string>
+    <string name="list_timed_out">Компьютер не ответил.</string>
+    <string name="list_outdated">Обновите Mau на компьютере: выполните команду установки ещё раз.</string>
+    <string name="list_limit_used">%1$s: израсходовано %2$s %3$s</string>
+    <string name="list_limit_weekly">недельного лимита</string>
+    <plurals name="list_limit_hours">
+        <item quantity="one">лимита на %d час</item>
+        <item quantity="few">лимита на %d часа</item>
+        <item quantity="many">лимита на %d часов</item>
+        <item quantity="other">лимита на %d часа</item>
+    </plurals>
+    <plurals name="list_limit_days">
+        <item quantity="one">лимита на %d день</item>
+        <item quantity="few">лимита на %d дня</item>
+        <item quantity="many">лимита на %d дней</item>
+        <item quantity="other">лимита на %d дня</item>
+    </plurals>
+    <string name="list_limit_other">лимита %1$s</string>
+    <string name="list_resets">сбросится в %1$s</string>
+</resources>
