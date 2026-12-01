@@ -231,8 +231,9 @@ struct Inner {
     live: watch::Sender<Option<Live>>,
     /// The phone's physical IPv4 while a VPN is up (see `run`); nil without a VPN.
     physical_ip: watch::Sender<Option<Ipv4Addr>>,
-    /// One endpoint across reconnects, rebuilt only when the way it binds or its relay changes.
-    endpoint: Mutex<Option<(Option<Ipv4Addr>, Relay, Endpoint)>>,
+    /// The endpoint of the connection, or of the connect under way: a new one for each connect
+    /// (see `run`).
+    endpoint: Mutex<Option<Endpoint>>,
     wake: Notify,
     stopped: watch::Sender<bool>,
     /// The Mac turned us away: every request fails with `Unpaired` from now on.
@@ -324,7 +325,7 @@ impl Mau {
     /// over with the reconnect delays.
     pub fn set_network(&self, physical_ip: Option<String>) {
         self.inner.physical_ip.send_replace(parse_ip(physical_ip));
-        if let Some((_, _, ep)) = self.inner.endpoint.lock().unwrap().clone() {
+        if let Some(ep) = self.inner.endpoint.lock().unwrap().clone() {
             RT.spawn(async move { ep.network_change().await });
         }
         self.inner.wake.notify_one();
@@ -842,21 +843,13 @@ impl Inner {
         }
     }
 
-    /// The endpoint bound to `ip` (all interfaces if nil) on `relay`: the one we have if it
-    /// binds the same way, otherwise a new one in its place.
-    async fn endpoint_for(&self, ip: Option<Ipv4Addr>, relay: &Relay) -> anyhow::Result<Endpoint> {
-        let old = {
-            let mut slot = self.endpoint.lock().unwrap();
-            match slot.as_ref() {
-                Some((bound, r, ep)) if *bound == ip && r == relay => return Ok(ep.clone()),
-                _ => slot.take(),
-            }
-        };
-        if let Some((_, _, ep)) = old {
-            ep.close().await;
-        }
+    /// A new endpoint bound to `ip` (all interfaces if nil) on `relay`, in place of the one before.
+    async fn new_endpoint(&self, ip: Option<Ipv4Addr>, relay: &Relay) -> anyhow::Result<Endpoint> {
+        self.close_endpoint();
         let ep = bind(self.key.clone(), vec![], ip, relay).await?;
-        *self.endpoint.lock().unwrap() = Some((ip, relay.clone(), ep.clone()));
+        if let Some(old) = self.endpoint.lock().unwrap().replace(ep.clone()) {
+            tokio::spawn(async move { old.close().await });
+        }
         Ok(ep)
     }
 
@@ -888,7 +881,7 @@ impl Inner {
     }
 
     fn close_endpoint(&self) {
-        if let Some((_, _, ep)) = self.endpoint.lock().unwrap().take() {
+        if let Some(ep) = self.endpoint.lock().unwrap().take() {
             tokio::spawn(async move { ep.close().await });
         }
     }
@@ -971,9 +964,9 @@ impl Ways {
 /// per network; if that move does not connect within `MOVE_TIMEOUT`, it goes back at once. A
 /// connection keeps the way that worked; a network change starts over (`Ways`).
 ///
-/// A failed connect, or a connection that stopped answering, drops its endpoint, so the next
-/// connect dials the relay afresh: an endpoint's own link to the relay backs off for up to 16 s
-/// after failures and hears neither a wake nor a network change. A network change also ends a
+/// A failed connect, or a connection that ended, drops its endpoint, so the next connect dials
+/// the relay afresh: an endpoint's own link to the relay backs off for up to 16 s after
+/// failures and hears neither a wake nor a network change. A network change also ends a
 /// connect under way, which was on the old path.
 ///
 /// The host is looked for on the ticket's relay. After `TRIES_PER_RELAY` failed connects in a
@@ -993,11 +986,13 @@ async fn run(inner: Arc<Inner>) {
             break;
         }
         inner.listener.connection(ConnState::Connecting);
+        // A wake from before is spent: this connect is the check it asked for.
+        let _ = tokio::time::timeout(Duration::ZERO, inner.wake.notified()).await;
         let physical = *net.borrow_and_update();
         let bind_ip = ways.bind(physical);
         let relay = inner.relay_at(relay_turn);
         let attempt = async {
-            let endpoint = inner.endpoint_for(bind_ip, &relay).await?;
+            let endpoint = inner.new_endpoint(bind_ip, &relay).await?;
             let url = crate::relay_address(&relay.url)?;
             let conn = endpoint.connect(EndpointAddr::new(inner.host).with_relay_url(url), proto::ALPN).await?;
             // Introduce ourselves first. A Mac from before pairing does not know the
@@ -1076,8 +1071,6 @@ async fn run(inner: Arc<Inner>) {
         // Health loop.
         let mut check_now = true;
         let connected = Instant::now();
-        // The path stopped answering: the endpoint's link to the relay likely went with it.
-        let mut dead = false;
         loop {
             let mut timeout = PING_TIMEOUT;
             if !check_now {
@@ -1106,17 +1099,14 @@ async fn run(inner: Arc<Inner>) {
                         break;
                     }
                 }
-                _ => {
-                    dead = true;
-                    break;
-                }
+                _ => break,
             }
         }
         inner.live.send_replace(None);
         conn.close(0u32.into(), b"reconnect");
-        if dead {
-            inner.close_endpoint();
-        }
+        // The next connect dials afresh: this endpoint's relay link may have gone with the path
+        // (and is closed in the background, not within the next connect's time).
+        inner.close_endpoint();
     }
     inner.live.send_replace(None);
     inner.close_endpoint();

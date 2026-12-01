@@ -21,12 +21,11 @@ class DefaultNetwork<N>(private var network: N?, private var transports: Set<Int
         return before != null && before != transports
     }
 
-    /** `network` is gone. Always a change: the one the app is on may have gone with it. */
+    /** `network` is gone. True if it was the one the app is on. */
     fun lost(network: N): Boolean {
-        if (network == this.network) {
-            this.network = null
-            transports = null
-        }
+        if (network != this.network) return false
+        this.network = null
+        transports = null
         return true
     }
 
