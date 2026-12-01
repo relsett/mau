@@ -24,6 +24,14 @@ data class Launch(
     val ticket2Name: String? = null,
     /** MAU_ADMISSION_MS: how long a new computer has to let the phone in (tests of "no answer"). */
     val admissionMs: Long? = null,
+    /** MAU_SHOW_GUIDE=1 or 0: the guide whether or not it was seen. */
+    val showGuide: Boolean? = null,
+    /** MAU_TRACE=1: timed events into files/trace.txt (`Trace`). */
+    val trace: Boolean = false,
+    /** MAU_DEMO_SLOW_RECENT=1: the demo's past conversations take 20 s (New Session must not wait on them). */
+    val demoSlowRecent: Boolean = false,
+    /** MAU_OPEN_ROUTE: a screen over the sessions at once (`Routes`: "new?folder=…", "relays"), for checks against a real computer. */
+    val openRoute: String? = null,
 ) {
     /** A test's launch: a model of its own, never the one kept. */
     val isTest: Boolean get() = this != Launch()
@@ -45,6 +53,10 @@ data class Launch(
                 ticket2 = intent.getStringExtra("MAU_TICKET2")?.takeIf { Tickets.parse(it) != null },
                 ticket2Name = intent.getStringExtra("MAU_TICKET2_NAME"),
                 admissionMs = intent.getStringExtra("MAU_ADMISSION_MS")?.toLongOrNull(),
+                showGuide = intent.getStringExtra("MAU_SHOW_GUIDE")?.let { it == "1" },
+                trace = on("MAU_TRACE"),
+                demoSlowRecent = on("MAU_DEMO_SLOW_RECENT"),
+                openRoute = intent.getStringExtra("MAU_OPEN_ROUTE"),
             )
         }
     }
