@@ -699,7 +699,12 @@ async fn clear_input(server: &Server, s: &Session) -> Result<()> {
     let Some(marker) = kind_of(s).or_else(|| Kind::of(&s.info.agent)).and_then(Kind::input_box) else {
         return Ok(());
     };
-    let lines: Vec<String> = screen_now(server, s).await.iter().map(Line::text).collect();
+    let screen = screen_now(server, s).await;
+    // A dialog has the keys: no box to empty.
+    if screen::read(&screen, "").status == Status::Blocked {
+        return Ok(());
+    }
+    let lines: Vec<String> = screen.iter().map(Line::text).collect();
     server.reg.backends.kill_rows(s, crate::agent::clear_input_keys(&lines, marker)).await?;
     // The keys before the text, as typed.
     tokio::time::sleep(Duration::from_millis(60)).await;
