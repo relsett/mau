@@ -2,6 +2,7 @@ package com.relsett.mau
 
 import com.relsett.mau.core.AgentUsage
 import com.relsett.mau.core.SessionInfo
+import com.relsett.mau.core.Status
 import com.relsett.mau.core.decodeSessions
 import com.relsett.mau.core.encodeSessions
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -9,10 +10,12 @@ import kotlinx.coroutines.flow.StateFlow
 
 /**
  * The computers' sessions (ios/App/SessionList.swift): the list as the screens show it, newest
- * first. What you have read, the per-session stores and the list held still while scrolled come
- * with the list and session screens.
+ * first, and what you have read. The per-session stores come with the session screen.
  */
-class SessionList {
+class SessionList(
+    /** How the list is kept for the next launch (the core's encoding; JVM tests have no core). */
+    private val encode: (List<SessionInfo>) -> ByteArray = ::encodeSessions,
+) {
     private val _sessions = MutableStateFlow<List<SessionInfo>>(emptyList())
     val sessions: StateFlow<List<SessionInfo>> = _sessions
     /** A list is there (from the computer, or the cache from last time). */
@@ -27,14 +30,23 @@ class SessionList {
     var storage: MacStorage? = null
         private set
 
-    /** Switches to another computer's data (null: none): the list starts over. */
+    /**
+     * The other computers' storages (`ExtraHost`): what is kept of their sessions lives with
+     * them, so forgetting the primary leaves it alone, and forgetting one of them takes it along.
+     */
+    var extraStorages: () -> List<MacStorage> = { emptyList() }
+
+    /** Switches to another computer's data (null: none): the list and what you have read start over. */
     fun use(storage: MacStorage?) {
         _sessions.value = emptyList()
         usage.value = emptyList()
         _loaded.value = false
         fresh = false
+        busyAt.clear()
+        pending = null
         this.storage = storage
-        storage?.sessions?.let { data -> runCatching { decodeSessions(data) }.getOrNull()?.let(::set) }
+        _lastSeen.value = loadSeen()
+        storage?.sessions?.let { data -> runCatching { decodeSessions(data) }.getOrNull()?.let { set(it) } }
     }
 
     fun info(id: String): SessionInfo? = _sessions.value.firstOrNull { it.id == id }
@@ -43,27 +55,157 @@ class SessionList {
      * The merged list of every computer. The primary's part is kept for the next launch (the
      * others keep their own, `ExtraHost.didList`).
      */
-    fun didList(list: List<SessionInfo>) {
+    fun didList(list: List<SessionInfo>, now: Long = System.currentTimeMillis()) {
         fresh = true
-        set(list)
+        prune(list, now)
         val primary = list.filter { HostID.host(it.id) == null }
-        storage?.sessions = if (primary.isEmpty()) null else encodeSessions(primary)
+        storage?.sessions = if (primary.isEmpty()) null else encode(primary)
+        // While you scroll the list, nothing in it moves: the news waits for you to stop.
+        if (frozen) {
+            pending = list
+            return
+        }
+        set(list, now = now)
     }
 
     fun remove(id: String) {
         _sessions.value = _sessions.value.filterNot { it.id == id }
     }
 
-    /** Newest message first. */
-    fun set(list: List<SessionInfo>) {
+    /** The session on screen: it stays read while news comes. */
+    var visible: String? = null
+
+    /** Newest message first. Bookkeeping (compaction, redraws) does not move a session. */
+    fun set(list: List<SessionInfo>, visible: String? = this.visible, now: Long = System.currentTimeMillis()) {
+        for (s in list) if (s.status == Status.WORKING || s.status == Status.BLOCKED) busyAt[s.id] = now
         _sessions.value = list.sortedByDescending { it.sortMs }
         _loaded.value = true
+        // Sessions seen for the first time start read; the open one stays read.
+        val seen = _lastSeen.value.toMutableMap()
+        var changed = false
+        for (s in list) {
+            if (seen[s.id] != null && s.id != visible) continue
+            val at = maxOf(seen[s.id] ?: 0, s.lastReplyMs)
+            if (seen[s.id] != at) {
+                seen[s.id] = at
+                changed = true
+            }
+        }
+        if (changed) {
+            _lastSeen.value = seen
+            saveSeen()
+        }
+    }
+
+    // Held still while scrolled
+
+    private var frozen = false
+    private var pending: List<SessionInfo>? = null
+
+    /** The list is being scrolled: news waits until it stops. */
+    fun freeze(on: Boolean) {
+        frozen = on
+        if (!on) pending?.let { list ->
+            pending = null
+            set(list)
+        }
+    }
+
+    // Working, then quiet
+
+    /** When each session was last seen working or asking. */
+    private val busyAt = mutableMapOf<String, Long>()
+
+    /**
+     * The status that decides a session's section: one that just stopped working stays with the
+     * working ones for a few seconds, so a pause between two steps does not bounce it down and back.
+     */
+    fun steadyStatus(s: SessionInfo, now: Long = System.currentTimeMillis()): Status {
+        if (s.status == Status.WORKING || s.status == Status.BLOCKED) return s.status
+        val t = busyAt[s.id]
+        if (t != null && now - t < SETTLE_MS) return Status.WORKING
+        return s.status
+    }
+
+    /** When the next session that just went quiet settles (null: none is settling). */
+    fun settlesAt(now: Long = System.currentTimeMillis()): Long? = _sessions.value
+        .filter { it.status != Status.WORKING && it.status != Status.BLOCKED }
+        .mapNotNull { busyAt[it.id]?.plus(SETTLE_MS) }
+        .filter { it > now }
+        .minOrNull()
+
+    // Unread
+
+    private val _lastSeen = MutableStateFlow<Map<String, Long>>(emptyMap())
+    /** When you last saw each session's newest agent message (unix ms). */
+    val lastSeen: StateFlow<Map<String, Long>> = _lastSeen
+
+    /**
+     * The agent's latest message is newer than anything you wrote since, and you have not seen it
+     * here or at the computer.
+     */
+    fun isUnread(s: SessionInfo, seen: Map<String, Long> = _lastSeen.value): Boolean =
+        s.lastReplyMs > 0 && s.lastReplyMs >= s.lastMessageMs && s.lastReplyMs > maxOf(seen[s.id] ?: Long.MAX_VALUE, s.seenMs)
+
+    /** You have seen the session's newest reply (it opened, or closed again). */
+    fun markSeen(id: String) {
+        val s = info(id) ?: return
+        val at = maxOf(_lastSeen.value[id] ?: 0, s.lastReplyMs)
+        if (_lastSeen.value[id] == at) return
+        _lastSeen.value = _lastSeen.value + (id to at)
+        saveSeen()
+    }
+
+    /** A computer was added: what you had seen of its sessions counts again. */
+    fun adoptSeen(seen: Map<String, Long>) {
+        val all = _lastSeen.value.toMutableMap()
+        for ((id, at) in seen) all[id] = maxOf(all[id] ?: 0, at)
+        _lastSeen.value = all
+    }
+
+    /** Every storage with what it keeps of the sessions you have seen. */
+    private val allStorages: List<MacStorage> get() = listOfNotNull(storage) + extraStorages()
+
+    /** Writes `lastSeen` back, each computer's part to its own storage. */
+    private fun saveSeen() {
+        val primary = storage
+        for (st in allStorages) {
+            val mine = if (st === primary) null else st.mac
+            st.seen = _lastSeen.value.filterKeys { HostID.host(it) == mine }
+        }
+    }
+
+    private fun loadSeen(): Map<String, Long> {
+        val all = mutableMapOf<String, Long>()
+        for (st in allStorages) for ((id, at) in st.seen) all.putIfAbsent(id, at)
+        return all
+    }
+
+    private var prunedAt: Long? = null
+
+    /**
+     * Keeps track of sessions the computers stopped listing, and deletes what is kept for those
+     * gone for a while (that pass at most once a minute). An empty list says nothing: a computer
+     * still starting up, not every session ended.
+     */
+    private fun prune(list: List<SessionInfo>, now: Long) {
+        val storages = allStorages
+        if (storages.isEmpty() || list.isEmpty()) return
+        val alive = list.mapTo(HashSet()) { it.id }
+        for (st in storages) st.present(alive)
+        if (prunedAt?.let { now - it <= 60_000 } == true) return
+        prunedAt = now
+        val gone = storages.flatMap { it.prune(alive, now) }
+        if (gone.isNotEmpty()) _lastSeen.value = _lastSeen.value - gone.toSet()
     }
 
     /** Sessions of one Herdr space, or of one folder outside Herdr, under its name. */
     data class Group(val key: String, val name: String, val space: String?, val order: UInt, val sessions: List<SessionInfo>)
 
     companion object {
+        /** How long a session that stopped working still counts as working. */
+        const val SETTLE_MS = 5_000L
+
         /**
          * Sessions by their Herdr space, in Herdr's sidebar order (the primary's spaces first);
          * tmux sessions by folder after them, in the order of their latest news.
@@ -84,6 +226,67 @@ class SessionList {
             val onPrimary = { g: Group -> if (HostID.host(g.sessions[0].id) == null) 0 else 1 }
             val spaces = all.filter { it.space != null }.sortedWith(compareBy(onPrimary, Group::order))
             return spaces + all.filter { it.space == null }
+        }
+
+        /** Every word of `query` is in the title, the folder path or the agent's name (case and accents aside). */
+        fun matches(s: SessionInfo, query: String): Boolean {
+            val words = query.split(Regex("\\s+")).filter { it.isNotEmpty() }
+            if (words.isEmpty()) return true
+            val hay = fold(listOf(Format.title(s.title), s.cwd, Format.agent(s.agent)).joinToString(" "))
+            return words.all { hay.contains(fold(it)) }
+        }
+
+        /** Lower case, without accents: "Écran" finds "ecran". */
+        private fun fold(s: String): String =
+            java.text.Normalizer.normalize(s.lowercase(), java.text.Normalizer.Form.NFD).replace(Regex("\\p{Mn}+"), "")
+
+        /** No activity for three days. A new session with no transcript yet is not old. */
+        fun isOld(s: SessionInfo, now: Long): Boolean = s.activityMs > 0 && now - s.activityMs > 3 * 86_400_000L
+
+        /**
+         * A message in the last 24 hours (the time on its card), or a question or a turn still
+         * open. Not the pane's output: a status line redrawn keeps that fresh in a quiet session.
+         */
+        fun isRecent(s: SessionInfo, status: Status, now: Long): Boolean =
+            status == Status.BLOCKED || status == Status.WORKING || now - s.sortMs < 86_400_000L
+
+        /**
+         * The latest first, and a question above everything: asking is not a message, so a
+         * waiting session's time can be older than a quiet one's.
+         */
+        fun recentOrder(list: List<SessionInfo>, status: (SessionInfo) -> Status): List<SessionInfo> =
+            list.sortedWith(compareBy<SessionInfo> { if (status(it) == Status.BLOCKED) 0 else 1 }.thenByDescending { it.sortMs })
+
+        /** The Workspaces tab, top to bottom. */
+        data class Sections(
+            /** A question for you. */
+            val waiting: List<SessionInfo>,
+            /** Quiet, with a reply you have not read. */
+            val unread: List<SessionInfo>,
+            val working: List<SessionInfo>,
+            /** The rest, in their spaces and folders. */
+            val groups: List<Group>,
+            /** Untouched for days: folded at the bottom (none while searching). */
+            val inactive: List<SessionInfo>,
+        )
+
+        /**
+         * On top until you have dealt with them: a question, a reply you have not read, a turn
+         * still running. Read and quiet, a session goes back to its space; untouched for days, into
+         * "Inactive" at the bottom. A search looks everywhere.
+         */
+        fun sections(shown: List<SessionInfo>, searching: Boolean, status: (SessionInfo) -> Status, unread: (SessionInfo) -> Boolean, now: Long): Sections {
+            val quiet = shown.filter { status(it) != Status.BLOCKED && status(it) != Status.WORKING }
+            val read = quiet.filterNot(unread)
+            val old = if (searching) emptyList() else read.filter { isOld(it, now) }
+            val oldIds = old.mapTo(HashSet()) { it.id }
+            return Sections(
+                waiting = shown.filter { status(it) == Status.BLOCKED },
+                unread = quiet.filter(unread),
+                working = shown.filter { status(it) == Status.WORKING },
+                groups = groups(read.filterNot { it.id in oldIds }),
+                inactive = old,
+            )
         }
     }
 }
