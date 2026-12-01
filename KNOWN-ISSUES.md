@@ -5,6 +5,15 @@ the PR that fixes it. Say where it was seen and what is known about the cause.
 
 ## App and host
 
+### The host keeps a push token Apple says belongs to another app
+The push server answers `400 DeviceTokenNotForTopic` for a token from an app with another
+bundle ID (here most likely an install from before the rename to `com.relsett.mau`). The host
+drops a token only on 410, so it keeps sending to this one on every event: 13,109 failures in
+this Mac's `~/Library/Logs/mau-host.log` by 2026-12-01. Notifications still reach the phone
+through its good token. New installs have no such token; a fix is to forget a token on
+`DeviceTokenNotForTopic` (and on `BadDeviceToken` in both environments), in a host release.
+- Code: `host/src/push.rs` (`post`, `Sent::Gone`).
+
 ### The phone tour's tap on Save in the Rename alert doesn't land
 In the phone tour (`tidy` in testD and testE) the list's Rename alert still showed the new
 name after the test tapped Save, and the test had to cancel it. Renaming by hand on the same
