@@ -47,7 +47,9 @@ class ListPrefs(private val prefs: SharedPreferences?) {
         private const val FOLDED = "foldedGroups"
         private const val HOST = "hostFilter"
         const val FILE = "list"
+        /** The demo's, apart: trying it leaves the list of your computers as it was. */
+        const val DEMO_FILE = "list-demo"
 
-        fun of(context: Context) = ListPrefs(context.getSharedPreferences(FILE, Context.MODE_PRIVATE))
+        fun of(context: Context, demo: Boolean) = ListPrefs(context.getSharedPreferences(if (demo) DEMO_FILE else FILE, Context.MODE_PRIVATE))
     }
 }

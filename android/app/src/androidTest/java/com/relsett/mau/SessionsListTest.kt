@@ -1,6 +1,7 @@
 package com.relsett.mau
 
 import android.app.LocaleManager
+import android.os.Build
 import android.os.LocaleList
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -27,6 +28,7 @@ import com.relsett.mau.Ui.waitForText
 import com.relsett.mau.ui.ListPrefs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -42,7 +44,7 @@ class SessionsListTest {
 
     /** Every test starts on Recent, nothing folded, every computer. */
     @Before fun fresh() {
-        Ui.context.getSharedPreferences(ListPrefs.FILE, 0).edit().clear().commit()
+        Ui.context.getSharedPreferences(ListPrefs.DEMO_FILE, 0).edit().clear().commit()
     }
 
     private fun rows() = compose.onAllNodes(hasTestTag("session-row"), useUnmergedTree = true).fetchSemanticsNodes().size
@@ -208,7 +210,16 @@ class SessionsListTest {
             compose.waitFor("session-row", "Fix flaky login test on CI")
             // Nothing left on Server: its own empty list.
             compose.onNode(hasTestTag("host-chip") and says("Server"), useUnmergedTree = true).performClick()
-            for (title in listOf("Nightly backup check", "Rotate the TLS certificates")) {
+            // Another computer's session renames too.
+            compose.waitFor("session-row", "Nightly backup check")
+            compose.onNode(row("Nightly backup check"), useUnmergedTree = true).performTouchInput { longClick() }
+            compose.waitFor("menu-rename")
+            compose.tag("menu-rename").performClick()
+            compose.waitFor("rename-field")
+            compose.tag("rename-field").performTextReplacement("Backups, renamed")
+            compose.tag("rename-save").performClick()
+            compose.waitFor("session-row", "Backups, renamed")
+            for (title in listOf("Backups, renamed", "Rotate the TLS certificates")) {
                 compose.waitFor("session-row", title)
                 compose.onNode(row(title), useUnmergedTree = true).performTouchInput { longClick() }
                 compose.waitFor("menu-close")
@@ -225,6 +236,8 @@ class SessionsListTest {
 
     /** MauDemoTests.testEmptyListAfterPairing, in English and Russian. */
     @Test fun emptyListAfterPairing() {
+        // The app's own language is set per app from Android 13 on.
+        assumeTrue(Build.VERSION.SDK_INT >= 33)
         val locales = Ui.context.getSystemService(LocaleManager::class.java)
         try {
             for ((lang, title, button) in listOf(Triple("en", "No agents yet", "Start agent"), Triple("ru", "Пока нет агентов", "Запустить агента"))) {
