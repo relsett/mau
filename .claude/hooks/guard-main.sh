@@ -21,7 +21,8 @@ fi
 push=$(grep -oE 'git([[:space:]]+-C[[:space:]]+[^[:space:]]+)?[[:space:]]+push([^;&|]*)' <<<"$cmd" | head -1)
 if [[ -n $push ]]; then
   # "main" or "develop" as the target, or a bare push (or of HEAD) from one of them
-  if grep -qE '(\s|:)(refs/heads/)?(main|develop)(\s|$)' <<<"$push" \
+  if grep -qE '(\s|:|\+)(refs/heads/)?(main|develop)(\s|$)' <<<"$push" \
+    || grep -qE '\s--(all|mirror)(\s|$)' <<<"$push" \
     || { [[ $branch == main || $branch == develop ]] && { ! grep -qE 'push(\s+-\S+)*\s+\S+\s+\S' <<<"$push" || grep -qE 'push.*\sHEAD(\s|$)' <<<"$push"; }; }; then
     echo "Blocked: no pushes to main or develop. Push your branch and merge it through a pull request (gh pr merge)." >&2
     exit 2

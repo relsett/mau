@@ -26,6 +26,8 @@ cd ../mau-<name> && scripts/build-ios-core && (cd ios && xcodegen generate)
 ```
 
 `<name>` is short and says what it is (`recent-tab`, `omp-forms`). Work only in this worktree.
+The develop checkout, `../mau-develop`, is where merges are pulled and the local host is
+built from; make it once if it isn't there: `git worktree add ../mau-develop develop`.
 
 ## 3. Build it
 
@@ -72,7 +74,7 @@ change's tests passed:
 
 ```sh
 gh pr merge <n> --merge --delete-branch
-git -C ../mau-develop pull -q --ff-only   # the develop checkout (git worktree add ../mau-develop develop)
+cd ../mau-develop && git pull -q --ff-only   # out of the worktree before removing it
 git worktree remove ../mau-<name> && git branch -D <name>
 ```
 

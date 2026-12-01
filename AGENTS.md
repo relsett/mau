@@ -33,7 +33,9 @@ host releases and deploys come from `main` only. A fix that can't wait for the n
 branches from `main`, goes to `main` by a pull request, and `main` then goes back into
 `develop` the same way, as does the "Build N" bump. Nothing is committed or pushed to `main`
 or `develop` directly (a hook stops it); the one exception is the "Build N" bump that
-`scripts/testflight` makes on `main`.
+`scripts/testflight` makes on `main`. On GitHub `develop` is the default branch, so pull
+requests (dependabot's and contributors' too) target it unless told otherwise; both branches
+take changes only through pull requests and can't be force-pushed or deleted.
 
 **TestFlight builds and deploys happen only when the user asks** (`testflight` and `deploy`
 skills). Merging is not shipping.

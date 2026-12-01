@@ -7,7 +7,11 @@ description: Full regression of Mau before a release, and the release itself (de
 
 Run everything, not just the part you changed: in this repo a change on one side (host,
 core, app) keeps breaking another. It runs before a release, on `develop` (a pull request
-runs only its own tests); when it is green, `develop` goes into `main` (Release, below). Afterwards close every sandbox pane the tour left in Herdr. Each step ends in pass or fail; keep the last lines of each output as evidence.
+runs only its own tests); when it is green, `develop` goes into `main` (Release, below).
+Run it in an up-to-date develop checkout (`../mau-develop`, `git pull --ff-only`) that has all
+of main in it: `git merge-base --is-ancestor origin/main origin/develop`. If it hasn't (a fix or
+a "Build N" bump on main not brought back yet), merge main into develop by a pull request
+first (`gh pr create --base develop --head main`), so what is tested is what main will be. Afterwards close every sandbox pane the tour left in Herdr. Each step ends in pass or fail; keep the last lines of each output as evidence.
 
 ## 1. Rust and Go
 
@@ -33,7 +37,9 @@ scripts/test-watch  # the watch's UI tests against the demo phone; look at build
 ## 2b. Android
 
 ```sh
-scripts/build-android-core
+export JAVA_HOME=${JAVA_HOME:-/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home}
+export ANDROID_HOME=${ANDROID_HOME:-$HOME/Library/Android/sdk}
+scripts/build-android-core  # arm64: phones and Apple-silicon emulators (EMULATOR=1 adds x86_64)
 (cd android && ./gradlew -q testDebugUnitTest)
 scripts/test-android        # on the phone or an emulator (ANDROID_SERIAL); never uninstalls
 ```
