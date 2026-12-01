@@ -5,6 +5,13 @@
 #   MAU_RELAY_DOMAIN=…            the relay's public name (default relay.driftstatic.com)
 #   MAU_DEPLOY_IP=…               the server's public IPv4, if MAU_DEPLOY_HOST is not one
 #                                 (default: what MAU_DEPLOY_HOST's name resolves to)
+#   MAU_RELAY_ONLY=1              the relay alone, on a server whose Caddy and firewall are not
+#                                 ours (relay/deploy-ru, our second relay): a site without the push
+#                                 server or the downloads (mau-relay-only.caddy); Caddy is only
+#                                 reloaded, never restarted, and its logs stay where they are; no
+#                                 per-address limit on tcp/443 (it would count the other sites'
+#                                 clients too); udp/7842 is let in by a unit of its own
+#                                 (mau-relay-udp.service), /etc/nftables.conf is not touched.
 # Needs the domain's DNS A record pointing at the server first.
 # The Caddy site comes from relay/caddy-site, which stops it if the host has no GitHub release yet.
 # Touches only: /opt/mau-relay, /etc/caddy/sites/mau-relay.caddy, mau-relay* units,
@@ -12,9 +19,12 @@
 # "mau" journal namespace, kept 14 days: Caddy restarts once when that is new), adds
 # udp/7842 to nftables (live rule + /etc/nftables.conf), and installs the per-address limit on
 # tcp/443 (/etc/nftables.d/mau-relay.nft, its own table, included from /etc/nftables.conf).
+# With MAU_RELAY_ONLY=1 the Caddy drop-in, the nftables changes and the per-address limit are left
+# out, and mau-relay-udp.service is added (see above).
 HOST=$MAU_DEPLOY_HOST
 [[ -n $HOST ]] || { echo "Set MAU_DEPLOY_HOST=user@server"; exit 1; }
 DOMAIN=${MAU_RELAY_DOMAIN:-relay.driftstatic.com}
+ONLY=${MAU_RELAY_ONLY:-}
 TARGET=${HOST#*@}
 if [[ -n $MAU_DEPLOY_IP ]]; then IP=$MAU_DEPLOY_IP
 elif [[ $TARGET =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then IP=$TARGET
@@ -36,8 +46,12 @@ NS=$(dig +short NS "$ZONE" | head -1)
 [[ $(dig +short A "$DOMAIN" @"$NS") == "$IP" ]] || { echo "$DOMAIN does not resolve to $IP on $NS yet"; exit 1; }
 
 # The Caddy site, made before anything changes: it stops here if the host has no release yet.
-SITE=$(./caddy-site "$DOMAIN")
+if [[ -n $ONLY ]]; then SITE=$(sed "s|@DOMAIN@|$DOMAIN|g" mau-relay-only.caddy)
+else SITE=$(./caddy-site "$DOMAIN")
+fi
 
+# A second relay takes the first one's token: it is never made here.
+if [[ -n $ONLY && ! -s $TOKEN_FILE ]]; then echo "No $TOKEN_FILE: a second relay needs the first one's token"; exit 1; fi
 if [[ ! -s $TOKEN_FILE ]]; then
   mkdir -p "$(dirname "$TOKEN_FILE")"
   (umask 077; openssl rand -hex 32 > "$TOKEN_FILE")
@@ -49,7 +63,8 @@ fi
   sudo cp /etc/caddy/sites/mau-relay.caddy \"\$d/old\" 2>/dev/null || true
   sudo install -m 644 \"\$d/site\" /etc/caddy/sites/mau-relay.caddy
   if ! sudo caddy validate --adapter caddyfile --config /etc/caddy/Caddyfile >/dev/null 2>&1; then
-    [ -s \"\$d/old\" ] && sudo install -m 644 \"\$d/old\" /etc/caddy/sites/mau-relay.caddy
+    if [ -s \"\$d/old\" ]; then sudo install -m 644 \"\$d/old\" /etc/caddy/sites/mau-relay.caddy
+    else sudo rm -f /etc/caddy/sites/mau-relay.caddy; fi
     echo 'Caddy rejects the new site; kept the old one'; exit 1
   fi
   sudo systemctl reload caddy" <<< "$SITE"
@@ -76,8 +91,9 @@ printf 'IROH_RELAY_ACCESS_TOKEN=%s\n' "$(cat "$TOKEN_FILE")" \
 
 # 3. systemd units.
 "${SSH[@]}" "sudo tee /etc/systemd/journald@mau.conf >/dev/null && sudo systemctl try-restart systemd-journald@mau.service" < journald-mau.conf
-# Caddy reads LogNamespace only when it starts: restart it, once, when the drop-in is new.
-"${SSH[@]}" "set -e; dir=/etc/systemd/system/caddy.service.d; t=\$(mktemp); trap 'rm -f \"\$t\"' EXIT; cat > \"\$t\"
+# Caddy reads LogNamespace only when it starts: restart it, once, when the drop-in is new. Not
+# on a server whose Caddy is not ours (MAU_RELAY_ONLY).
+[[ -n $ONLY ]] || "${SSH[@]}" "set -e; dir=/etc/systemd/system/caddy.service.d; t=\$(mktemp); trap 'rm -f \"\$t\"' EXIT; cat > \"\$t\"
   if ! sudo cmp -s \"\$t\" \$dir/mau-logs.conf; then
     sudo mkdir -p \$dir && sudo install -m 644 \"\$t\" \$dir/mau-logs.conf
     sudo systemctl daemon-reload && sudo systemctl restart caddy
@@ -89,6 +105,10 @@ done
   && sudo systemctl enable mau-relay.service >/dev/null 2>&1 && sudo systemctl restart mau-relay.service"
 
 # 4. Firewall: udp/7842 for QUIC address discovery.
+if [[ -n $ONLY ]]; then
+  "${SSH[@]}" "sudo tee /etc/systemd/system/mau-relay-udp.service >/dev/null && sudo systemctl daemon-reload \
+    && sudo systemctl enable mau-relay-udp.service >/dev/null 2>&1 && sudo systemctl restart mau-relay-udp.service" < mau-relay-udp.service
+else
 "${SSH[@]}" "set -e
   sudo nft list chain inet filter input | grep -q 'udp dport 7842 accept' || sudo nft add rule inet filter input udp dport 7842 accept
   if ! grep -q 7842 /etc/nftables.conf; then
@@ -96,6 +116,7 @@ done
     sudo sed 's/udp dport { 443 } accept/udp dport { 443, 7842 } accept/' /etc/nftables.conf > \"\$d/nft\"
     grep -q 7842 \"\$d/nft\" && sudo nft -c -f \"\$d/nft\" && sudo install -m 644 \"\$d/nft\" /etc/nftables.conf
   fi"
+fi
 
 # 5. Firewall: at most 64 connections at once to tcp/443 from one IPv4 address or IPv6 /64
 #    (mau-relay.nft). Its own table that only rejects: it opens nothing, touches no other port
@@ -103,8 +124,8 @@ done
 #    replaces the table rather than adding rules, but also forgets the connections already
 #    counted, so it is loaded only when it changed or is not there. The include in
 #    /etc/nftables.conf (added once, the whole file checked first, its mode kept) brings it
-#    back at boot.
-"${SSH[@]}" "set -e; d=\$(mktemp -d); trap 'rm -rf \"\$d\"' EXIT; cat > \"\$d/mau.nft\"
+#    back at boot. Not with MAU_RELAY_ONLY: 443 there serves other sites' clients too.
+[[ -n $ONLY ]] || "${SSH[@]}" "set -e; d=\$(mktemp -d); trap 'rm -rf \"\$d\"' EXIT; cat > \"\$d/mau.nft\"
   sudo nft -c -f \"\$d/mau.nft\"
   if ! sudo cmp -s \"\$d/mau.nft\" /etc/nftables.d/mau-relay.nft || ! sudo nft list table inet mau_relay >/dev/null 2>&1; then
     sudo mkdir -p /etc/nftables.d && sudo install -m 644 \"\$d/mau.nft\" /etc/nftables.d/mau-relay.nft
@@ -119,7 +140,7 @@ done
 
 # 6. Health.
 for i in $(seq 1 15); do
-  if curl -fsS -o /dev/null "https://$DOMAIN/ping"; then echo "OK https://$DOMAIN ($VERSION)"; exit 0; fi
+  if curl -fsS -o /dev/null --resolve "$DOMAIN:443:$IP" "https://$DOMAIN/ping"; then echo "OK https://$DOMAIN ($VERSION)"; exit 0; fi
   sleep 2
 done
 echo "Relay did not answer"; "${SSH[@]}" "sudo journalctl --namespace=mau -u mau-relay -n 40 --no-pager"; exit 1

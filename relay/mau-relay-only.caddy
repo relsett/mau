@@ -1,0 +1,19 @@
+# Our second relay (relay/deploy-ru), on a server that serves other sites too: the relay alone,
+# no push server and no downloads. The rest is as in mau-relay.caddy.
+@DOMAIN@ {
+	# Relay clients come over HTTP/1.1, one per (upgraded) connection: no tunnels over HTTP/2 or 3.
+	@tunnel method CONNECT
+	handle @tunnel {
+		respond 405
+	}
+	handle {
+		reverse_proxy https://127.0.0.1:3443 {
+			transport http {
+				tls_server_name @DOMAIN@
+				# iroh-relay 1.4.1 enforces no connection limits of its own: this caps how
+				# many relay clients (each holds one connection) it has at once.
+				max_conns_per_host 4096
+			}
+		}
+	}
+}
