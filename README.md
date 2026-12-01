@@ -1,82 +1,63 @@
 # Mau
 
-**Answer your coding agents from your phone, without changing how you run them.** Free and
-open source.
+Claude wants to `rm -rf migrations/`. You're in line for coffee. Tap **No**.
 
-Claude Code, Codex and Oh My Pi keep running in a terminal on your computer. Mau puts them on
-your iPhone and Apple Watch: approve an edit, answer a question, send the next task. Back at
-your desk, every session is where you left it, in the same pane. There is no second copy and
-nothing to sync: your phone talks to the very same agent.
+Mau puts the coding agents running on your computer on your iPhone and Apple Watch. Same
+agents, same terminal panes. Answer them from anywhere, and when you sit back down, they're
+right where you left them.
 
-Best with [Herdr](https://herdr.dev). Plain tmux works too.
+Free and open source. **[Get it on the App Store](https://apps.apple.com/app/id6839684029)**
 
 <img src="docs/img/00-hero.jpg" width="100%" alt="Herdr on a computer and Mau on an iPhone showing the same three agent sessions">
 
-## One QR code is all the setup it takes
+## Set up in a minute
 
-You need an Apple silicon Mac or a Linux machine, with the Herdr terminal app (Herdr TUI) or tmux. The Herdr desktop app isn't supported yet. Run one command there:
+On an Apple silicon Mac or a Linux machine with Herdr or tmux, run:
 
 ```sh
 curl --proto '=https' --tlsv1.2 -fsSL https://github.com/relsett/mau/releases/latest/download/install.sh | sh
 ```
 
-Then scan the QR code it shows with **[Mau from the App Store](https://apps.apple.com/app/id6839684029)**.
-There is no account to make, and no SSH, VPN or port forwarding to set up. Mau finds the agents
-already running in Herdr or tmux, and shows Herdr's in their workspaces, in your sidebar's order.
-Phone and computer connect through a relay, end-to-end encrypted ([what it costs](#free-and-open-source)).
+Scan the QR code it prints with Mau, and your agents show up on the phone. No account, no SSH,
+no VPN, no ports to open. (Herdr here means the terminal app, Herdr TUI; the Herdr desktop app
+isn't supported yet.)
 
 <img src="docs/img/01-zero-setup.jpg" width="100%" alt="Install the host, scan its QR code with Mau, and the agents appear on the phone">
 
-## More than a terminal on your phone
+## What you get
 
-A terminal app shows you the agent's screen. Mau shows you what the agent is asking for.
-
-- Approvals and questions arrive as cards with buttons, and plans as checklists, not as raw
-  terminal text.
-- Notifications, a Live Activity and Apple Watch tell you when an agent needs you.
-- No SSH keys, VPN or port forwarding: the host reaches the relay on its own.
-- It works with Herdr's own interface and with plain tmux, so you keep starting agents the way
-  you do now.
-- Claude Code, Codex and Oh My Pi live in one list.
-- You can reply by voice, transcribed on the iPhone itself.
-- Everything is end-to-end encrypted, and there is no account.
-
-## Built around Herdr
-
-Herdr keeps every agent in a real terminal pane and tells you which ones need you. Mau puts
-that same picture on your phone: the same workspaces, the same agents, the same state.
-Because an agent never leaves its pane, it moves between your computer and your phone with
-nothing lost. Start a new one from the phone and it opens in the Herdr workspace you choose,
-ready for you when you sit back down.
-
-<img src="docs/img/02-vibe-code-in-herdr.jpg" width="100%" alt="Claude Code, Codex and Oh My Pi side by side in Herdr workspaces">
-<img src="docs/img/06-back-at-the-laptop.jpg" width="100%" alt="Back in Herdr, the agent started from the phone is running in its workspace">
-
-Plain tmux works too: Mau finds agents in any tmux pane and groups them by folder. Herdr adds
-its workspaces, their order and its own view of which agent needs you.
-
-## From your phone
-
-- Every agent at a glance, by workspace: working, waiting for you or done.
-- Approve, answer and steer with a tap.
-- Dictate replies: Whisper large-v3 turbo transcribes on the iPhone's Neural Engine
-  (WhisperKit), so your voice never leaves the device.
-- Start new agents in any folder or workspace, resume past conversations, stop or close
-  them.
-- On Apple Watch: a glance at your agents and a reply by voice.
+- **Questions turn into buttons.** "Allow this edit?" arrives as a card with Yes and No, and a
+  plan arrives as a checklist you can approve.
+- **You know when it's your turn.** A notification, a Live Activity on the lock screen, a tap
+  on the wrist.
+- **Talk back.** Dictate a reply. Whisper transcribes it on the iPhone, so your voice stays there.
+- **Start work from the couch.** Launch a new agent in any Herdr workspace or folder, and find
+  it running when you get to your desk.
+- **One list** for Claude Code, Codex and Oh My Pi.
+- **Private.** End-to-end encrypted. Notifications are sealed on your computer, so our servers
+  and Apple only ever carry ciphertext.
 
 <img src="docs/img/03-keep-going-on-your-phone.jpg" width="100%" alt="Answering an agent's question from the phone">
 <img src="docs/img/04-reply-by-voice.jpg" width="100%" alt="Dictating a reply, transcribed on the iPhone">
 <img src="docs/img/05-start-from-the-phone.jpg" width="100%" alt="Starting a new agent in a Herdr workspace from the phone">
 
-## Free and open source
+## Made for Herdr
 
-Mau is free software under the GNU AGPL. The app and every feature are free, notifications
-included. The one thing we charge for is our relay. Mau always connects through a relay: the
-phone and the computer find each other there, and they have no other way to find each other.
-Our relay is free for 14 days. After that, Mau stops connecting through it until you make a
-one-time in-app purchase, which keeps it for good. Or run a relay of your own
-([Your own relay](#your-own-relay)), which is always free.
+Herdr keeps every agent in its own pane and knows which one needs you. Mau carries that picture
+to your phone: the same workspaces, in the same order, with the same state. An agent never
+leaves its pane, so nothing is lost on the way between your desk and your pocket.
+
+Plain tmux works too: Mau finds agents in any pane and groups them by folder.
+
+<img src="docs/img/02-vibe-code-in-herdr.jpg" width="100%" alt="Claude Code, Codex and Oh My Pi side by side in Herdr workspaces">
+<img src="docs/img/06-back-at-the-laptop.jpg" width="100%" alt="Back in Herdr, the agent started from the phone is running in its workspace">
+
+## What it costs
+
+The app is free, every feature of it, notifications included. Mau connects your phone and
+your computer through a relay. Ours is free for 14 days, then $9.99 once, for up to 20 of your
+devices. A relay of your own is free forever: see [Your own relay](#your-own-relay). The code
+is AGPL.
 
 ## How it works
 
