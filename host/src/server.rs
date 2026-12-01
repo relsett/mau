@@ -140,6 +140,8 @@ pub struct Server {
     relay: mau_core::Relay,
     /// Where the host listens: a new value moves it (see `crate::start`).
     moves: Arc<tokio::sync::watch::Sender<mau_core::Relay>>,
+    /// Our relays.
+    ours: crate::relay::Ours,
     /// The config folder (`relay.json`).
     config: std::path::PathBuf,
 }
@@ -161,12 +163,14 @@ impl Server {
         pairing: Arc<crate::pairing::Pairing>,
         relay: mau_core::Relay,
         moves: Arc<tokio::sync::watch::Sender<mau_core::Relay>>,
+        ours: crate::relay::Ours,
         config: std::path::PathBuf,
         kept: Kept,
     ) -> Arc<Self> {
         Arc::new(Server {
             relay,
             moves,
+            ours,
             config,
             endpoint,
             reg,
@@ -641,19 +645,32 @@ fn reply_with<T>(r: Result<T>, ok: impl FnOnce(T) -> Reply) -> Reply {
 }
 
 /// Moves the host to `relay` (`None`: ours) once it can reach it; it hangs up right after
-/// answering (see `crate::start`).
+/// answering (see `crate::start`). Ours: the first of our relays that lets it in, and a host on
+/// either of them stays where it is.
 async fn set_relay(server: &Server, relay: Option<mau_core::Relay>) -> Result<()> {
     let target = match &relay {
-        Some(r) => mau_core::Relay { url: mau_core::relay_address(&r.url)?.to_string(), token: r.token.clone().filter(|t| !t.trim().is_empty()) },
-        None => mau_core::default_relay(),
+        Some(r) if !server.ours.contains(r) => mau_core::Relay { url: mau_core::relay_address(&r.url)?.to_string(), token: r.token.clone().filter(|t| !t.trim().is_empty()) },
+        _ => server.ours.first.clone(),
     };
-    if target == server.relay {
+    if server.ours.same_place(&target, &server.relay) {
         return Ok(());
     }
-    mau_core::check_relay(&target, mau_core::RELAY_CHECK).await.context("the host cannot reach this relay")?;
+    let target = if server.ours.contains(&target) {
+        let mut reached = None;
+        for r in std::iter::once(&server.ours.first).chain(server.ours.second.as_ref()) {
+            if mau_core::check_relay(r, mau_core::RELAY_CHECK).await.is_ok() {
+                reached = Some(r.clone());
+                break;
+            }
+        }
+        reached.context("the host cannot reach this relay")?
+    } else {
+        mau_core::check_relay(&target, mau_core::RELAY_CHECK).await.context("the host cannot reach this relay")?;
+        target
+    };
     let config = server.config.clone();
-    let keep = target.clone();
-    blocking(move || crate::relay::save(&config, Some(&keep))).await??;
+    let keep = (!server.ours.contains(&target)).then(|| target.clone());
+    blocking(move || crate::relay::save(&config, keep.as_ref())).await??;
     eprintln!("a phone moved the host to the relay {}", crate::relay::describe(&target));
     server.moves.send_replace(target);
     Ok(())

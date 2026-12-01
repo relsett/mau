@@ -675,6 +675,56 @@ async fn a_phone_moves_the_host_to_another_relay() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Our first relay goes away: the host moves to the second on its own, keeping its identity,
+/// and the phone finds it there; the first comes back, and so do they. Two local `iroh-relay`s
+/// stand for ours (the phone's ticket names the first, its list the second). Needs `iroh-relay`,
+/// not the network.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_host_falls_back_to_our_second_relay_and_returns() {
+    let dir = std::env::temp_dir().join(format!("mau-relay-fallback-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (Some(a), Some(b)) = (LocalRelay::start(33463, &dir), LocalRelay::start(33464, &dir)) else {
+        eprintln!("no iroh-relay: skipped");
+        return;
+    };
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut bytes = [0u8; 32];
+    crate::getrandom(&mut bytes).unwrap();
+    let secret = iroh::SecretKey::from_bytes(&bytes);
+    let timing = crate::relay::Timing { down_for: Duration::from_secs(2), check_back: Duration::from_secs(2), back_after: 1 };
+    let ours = crate::relay::Ours { first: a.relay(), second: Some(b.relay()), timing };
+    let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(dir.clone()).secret().unwrap(), Some(&a.relay()));
+    let backends = Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None };
+    let host = crate::start_on(secret.clone(), None, backends, dir.clone(), ours).await.unwrap();
+
+    let app = Arc::new(App::default());
+    let mau = Mau::new(ticket, None, None, None, vec![b.relay()], app.clone()).unwrap();
+    until("online on the first relay", 30, || *app.online.lock().unwrap()).await;
+
+    // The first goes away: the host moves to the second, and the phone finds it there.
+    let (a_url, b_url) = (a.url.clone(), b.url.clone());
+    drop(a);
+    until("the host on the second relay", 30, || host_relay(&host).is_some_and(|u| u == b_url)).await;
+    assert_eq!(host.endpoint().await.id(), secret.public(), "the same identity");
+    assert_eq!(crate::relay::load(&dir), None, "not the person's choice: nothing kept");
+    until("the phone finds it on the second", 120, || app.moves.lock().unwrap().contains(&Some(b.relay()))).await;
+    until("online on the second relay", 30, || *app.online.lock().unwrap()).await;
+    mau.recent().await.unwrap();
+
+    // The first is back: so is the host, and the phone follows.
+    let a = LocalRelay::start(33463, &dir).unwrap();
+    until("the host back on the first relay", 60, || host_relay(&host).is_some_and(|u| u == a_url)).await;
+    until("the phone finds it on the first again", 120, || app.moves.lock().unwrap().contains(&Some(a.relay()))).await;
+    until("online on the first relay again", 30, || *app.online.lock().unwrap()).await;
+    mau.recent().await.unwrap();
+
+    mau.stop();
+    host.shutdown().await.unwrap();
+    drop((a, b));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The relay the host's endpoint is on now, if it knows yet.
 fn host_relay(host: &crate::Host) -> Option<String> {
     let endpoint = tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(host.endpoint()));
