@@ -176,9 +176,27 @@ pub fn warn_if_tokenless(relay: &Relay) {
     }
 }
 
-/// `relay` written out for people: its address, and whether it is ours.
+/// `relay` written out for people: its address, or for ours both of theirs.
 pub fn describe(relay: &Relay) -> String {
-    if mau_core::is_default_relay(relay) { format!("{} (Mau's own)", relay.url) } else { relay.url.clone() }
+    if !mau_core::is_default_relay(relay) {
+        return relay.url.clone();
+    }
+    match mau_core::fallback_relay() {
+        Some(second) => format!("Mau's own ({}, or {} while that is out of reach)", mau_core::default_relay().url, second.url),
+        None => format!("{} (Mau's own)", relay.url),
+    }
+}
+
+/// The first of `relays` that lets the host in (each checked for up to `RELAY_CHECK`).
+pub async fn first_reachable(relays: Vec<Relay>) -> Result<Relay> {
+    let mut last = None;
+    for r in relays {
+        match mau_core::check_relay(&r, mau_core::RELAY_CHECK).await {
+            Ok(()) => return Ok(r),
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| anyhow::anyhow!("no relay to check")))
 }
 
 #[cfg(test)]

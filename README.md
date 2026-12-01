@@ -200,7 +200,8 @@ when only `MAU_RELAY_URL` is set; empty: none).
 Ours is two relays with the same token, `relay.driftstatic.com` and `relay-ru.driftstatic.com`
 (`RELAY_URL`, `RELAY_FALLBACK_URL` in `core/src/lib.rs`), one to the person: a pairing code
 names neither, and the app lists them as one. The host listens on the first; when the first
-has kept it out for 30 s and the second lets it in, it moves there with the same identity, looks
+has kept it out for 30 s, a fresh look at the first finds no answer either and the second lets
+it in, it moves there with the same identity, looks
 at the first every minute and goes back once it answers twice in a row (`relay::Fallback` in
 `host/src/relay.rs`). It never leaves for the second when the first turns it away (a wrong
 token, the relay license), nor when you picked a relay of your own. Phones look for a host on

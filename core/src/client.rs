@@ -881,6 +881,12 @@ impl Inner {
                 relays.retain(|r| r.url != relay.url);
                 relays.insert(0, relay.clone());
                 if ours {
+                    // Both of ours, even when the list had neither (a move to ours).
+                    for o in our_relays() {
+                        if !relays.iter().any(|r| r.url == o.url) {
+                            relays.push(o);
+                        }
+                    }
                     let (mut list, rest): (Vec<Relay>, Vec<Relay>) = relays.drain(..).partition(is_default_relay);
                     list.extend(rest);
                     *relays = list;
@@ -1508,6 +1514,16 @@ mod tests {
         inner.found_on(second.clone());
         assert_eq!(*moves.0.lock().unwrap(), [Some(mine.clone()), None]);
         assert_eq!(*inner.relays.lock().unwrap(), [second, ours, mine]);
+    }
+
+    #[test]
+    fn a_host_moved_to_ours_is_looked_for_on_both() {
+        // Ours taken out of the list: only the person's own relay to look on.
+        let (host, _, _) = parse_ticket("mau1:ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6").unwrap();
+        let mine = relay("https://relay.example.com/");
+        let inner = Inner::new(host, None, candidates(mine.clone(), vec![]), None, None, None, Arc::new(Quiet));
+        inner.found_on(default_relay());
+        assert_eq!(*inner.relays.lock().unwrap(), [default_relay(), crate::fallback_relay().unwrap(), mine]);
     }
 
     #[test]

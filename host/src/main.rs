@@ -321,11 +321,18 @@ async fn relay_command(args: &[String]) -> Result<()> {
     }
     let new = relay_target(args, std::env::var("MAU_RELAY_TOKEN_INPUT").ok(), read_token)?;
     let target = match &new {
-        Some(r) => Relay { url: mau_core::relay_address(&r.url)?.to_string(), token: r.token.clone() },
-        None => mau_core::default_relay(),
+        Some(r) => {
+            let target = Relay { url: mau_core::relay_address(&r.url)?.to_string(), token: r.token.clone() };
+            eprintln!("checking {}…", target.url);
+            mau_core::check_relay(&target, mau_core::RELAY_CHECK).await?;
+            target
+        }
+        // Ours: either of them will do (the host goes to the second while the first is out of reach).
+        None => {
+            eprintln!("checking Mau's relay…");
+            relay::first_reachable(mau_core::our_relays()).await?
+        }
     };
-    eprintln!("checking {}…", target.url);
-    mau_core::check_relay(&target, mau_core::RELAY_CHECK).await?;
     relay::save(&dir, new.as_ref())?;
     println!("The host now listens on {}.", relay::describe(&target));
     println!(
@@ -561,7 +568,11 @@ async fn keep_on_ours(shared: Shared, router: std::sync::Arc<tokio::sync::Mutex<
         let current = shared.relay.borrow().clone();
         if current == first {
             let state = mau_core::relay_state(router.lock().await.endpoint());
+            // The endpoint may only be waiting out its reconnect backoff (the Mac was offline
+            // a moment): a fresh look at the first, as a stranger (the host's own identity is the
+            // endpoint's there), must find no answer too.
             if fallback.on_first(std::time::Instant::now(), state)
+                && mau_core::reach_relay(&first, None, mau_core::RELAY_CHECK).await == mau_core::Reach::NoAnswer
                 && mau_core::reach_relay(&second, Some(shared.secret.clone()), mau_core::RELAY_CHECK).await == mau_core::Reach::In
                 && go(&first, &second)
             {
