@@ -21,7 +21,7 @@ use tokio::sync::{Notify, watch};
 
 use crate::{
     MauError, RELAY_CHECK, Result, applog, bind, default_relay, is_default_relay, parse_ticket, relay_address,
-    proto::{self, AgentModel, AgentUsage, ChatItem, Choice, Completion, Dir, Event, FormAnswer, Meta, ModelInfo, PastSession, QuestionForm, Relay, RemoteFile, Reply, Request, SessionInfo, Space, Status, ToolState},
+    proto::{self, AgentModel, AgentUsage, ChatItem, Choice, Completion, Dir, Event, FormAnswer, Meta, ModelInfo, PastSession, QuestionForm, Relay, RemoteFile, Reply, Request, SessionInfo, Space, Status, ToolState, Heard},
     spawn_direct_path_keeper,
 };
 
@@ -105,6 +105,16 @@ pub async fn check_relay(relay: Relay) -> RelayCheck {
 #[uniffi::export(with_foreign)]
 pub trait Progress: Send + Sync {
     fn bytes(&self, have: u64);
+}
+
+/// What the computer does with a take sent for text (`Mau::transcribe`) while you wait.
+#[uniffi::export(with_foreign)]
+pub trait TranscribeListener: Send + Sync {
+    /// It is getting its speech model ready: `done` of `total` bytes are there. The first
+    /// dictation downloads it (about 900 MB, once); after a restart it checks it (seconds).
+    fn preparing(&self, done: u64, total: u64);
+    /// It is turning the take into text, or waits for the take before it.
+    fn transcribing(&self);
 }
 
 #[uniffi::export(with_foreign)]
@@ -443,6 +453,41 @@ impl Mau {
                 .map_err(|_| MauError::TimedOut)?
         })
         .await
+    }
+
+    /// Turns the take at `path` (a WAV, 16 kHz mono 16-bit, at most `proto::MAX_TRANSCRIBE`
+    /// bytes: 10 minutes) into text with the computer's own Whisper. `languages`: the phone's
+    /// preferred ones, most preferred first, as BCP 47 tags ("ru-RU") or Whisper codes ("ru");
+    /// the take is read in the likeliest of them. `listener` hears what the computer does
+    /// meanwhile; it may take minutes the first time (the model downloads), so there is no
+    /// overall limit, only one on the computer going silent. Cancelling the call stops it on
+    /// the computer too. Errors: `Outdated` (its Mau is too old to transcribe), `TimedOut`
+    /// (it went silent), `Rejected` (it could not: the message says why), `Unreachable`,
+    /// `Failed` (the file: unreadable or too long).
+    pub async fn transcribe(&self, path: String, languages: Vec<String>, listener: Arc<dyn TranscribeListener>) -> Result<Heard> {
+        let inner = self.inner.clone();
+        let languages = whisper_languages(&languages);
+        let task = RT.spawn(async move {
+            let live = inner.live_within(CONNECT_TIMEOUT).await?;
+            match transcribe_on(&live.conn, &path, languages, listener.as_ref()).await {
+                // The stream ended without an answer: a host from before drops a request it
+                // does not know and stays connected.
+                Err(MauError::Unreachable) => {
+                    let alive = tokio::time::timeout(PING_TIMEOUT, Inner::request_on(&live.conn, &Request::Ping)).await;
+                    Err(if matches!(alive, Ok(Ok(Reply::Pong))) { MauError::Outdated } else { MauError::Unreachable })
+                }
+                r => r,
+            }
+        });
+        // Dropped (the app cancelled): the stream goes with the task, and the computer stops.
+        struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
+        impl<T> Drop for AbortOnDrop<T> {
+            fn drop(&mut self) {
+                self.0.abort();
+            }
+        }
+        let mut task = AbortOnDrop(task);
+        (&mut task.0).await.map_err(|e| MauError::Failed { message: e.to_string() })?
     }
 
     pub async fn key(&self, id: String, key: String) -> Result<()> {
@@ -1079,6 +1124,74 @@ async fn send_dictation(conn: &Connection, id: String, at: i64, text: String, en
     }
 }
 
+/// How long sending a take may take, and the longest the host may then stay silent (it
+/// answers every few seconds while it works).
+const TRANSCRIBE_SEND: Duration = Duration::from_secs(300);
+const TRANSCRIBE_STALL: Duration = Duration::from_secs(30);
+
+/// Languages as BCP 47 tags ("ru-RU", "zh-Hans-CN") or Java's old codes ("iw") turned into
+/// Whisper's codes ("ru", "zh", "he"), once each, in order. The host ignores ones it does not
+/// know.
+fn whisper_languages(tags: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for tag in tags {
+        let code = tag.split(['-', '_']).next().unwrap_or("").to_ascii_lowercase();
+        let code = match code.as_str() {
+            "iw" => "he",
+            "in" => "id",
+            "ji" => "yi",
+            "nb" => "no",
+            c => c,
+        }
+        .to_string();
+        if (2..=3).contains(&code.len()) && code.chars().all(|c| c.is_ascii_alphabetic()) && !out.contains(&code) {
+            out.push(code);
+        }
+    }
+    out
+}
+
+/// Sends the take and waits for its text, telling `listener` how the host gets on. A stream
+/// that ends without an answer is `Unreachable`.
+async fn transcribe_on(conn: &Connection, path: &str, languages: Vec<String>, listener: &dyn TranscribeListener) -> Result<Heard> {
+    use tokio::io::AsyncReadExt;
+    let file = tokio::fs::File::open(path).await.map_err(failed)?;
+    let size = file.metadata().await.map_err(failed)?.len();
+    if size > proto::MAX_TRANSCRIBE {
+        return Err(MauError::Failed { message: "longer than 10 minutes".into() });
+    }
+    let (mut send, mut recv) = conn.open_bi().await.map_err(|_| MauError::Unreachable)?;
+    let sending = async {
+        proto::write(&mut send, &Request::Transcribe { size, languages }).await?;
+        let mut body = tokio::io::BufReader::with_capacity(256 * 1024, file.take(size));
+        let sent = tokio::io::copy_buf(&mut body, &mut send).await?;
+        anyhow::ensure!(sent == size, "the take changed while it was sent");
+        send.finish()?;
+        anyhow::Ok(())
+    };
+    match tokio::time::timeout(TRANSCRIBE_SEND, sending).await {
+        Err(_) => return Err(MauError::TimedOut),
+        Ok(Err(_)) => return Err(MauError::Unreachable),
+        Ok(Ok(())) => {}
+    }
+    hear_text(&mut recv, listener).await
+}
+
+/// The host's answers to a `Transcribe`, up to the text.
+async fn hear_text(recv: &mut (impl tokio::io::AsyncRead + Unpin), listener: &dyn TranscribeListener) -> Result<Heard> {
+    loop {
+        match tokio::time::timeout(TRANSCRIBE_STALL, proto::read::<Reply>(recv)).await {
+            Err(_) => return Err(MauError::TimedOut),
+            Ok(Ok(Some(Reply::Preparing { done, total }))) => listener.preparing(done, total),
+            Ok(Ok(Some(Reply::Transcribing))) => listener.transcribing(),
+            Ok(Ok(Some(Reply::Heard { heard }))) => return Ok(heard),
+            Ok(Ok(Some(Reply::Err { message }))) => return Err(MauError::Rejected { message }),
+            Ok(Ok(Some(other))) => return Err(unexpected(other)),
+            Ok(Ok(None) | Err(_)) => return Err(MauError::Unreachable),
+        }
+    }
+}
+
 async fn open_watch(conn: &Connection, req: &Request) -> anyhow::Result<(SendStream, RecvStream)> {
     let (mut send, recv) = conn.open_bi().await?;
     proto::write(&mut send, req).await?;
@@ -1346,5 +1459,71 @@ mod tests {
         assert!(decode_key(&"ab".repeat(32)).is_some());
         assert!(decode_key("abc").is_none());
         assert!(decode_key(&"zz".repeat(32)).is_none());
+    }
+
+    #[derive(Default)]
+    struct News(Mutex<Vec<String>>);
+    impl TranscribeListener for News {
+        fn preparing(&self, done: u64, total: u64) {
+            self.0.lock().unwrap().push(format!("preparing {done}/{total}"));
+        }
+        fn transcribing(&self) {
+            self.0.lock().unwrap().push("transcribing".into());
+        }
+    }
+
+    /// The host's frames for a `Transcribe`, as the phone reads them.
+    async fn frames(replies: &[Reply]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for r in replies {
+            proto::write(&mut out, r).await.unwrap();
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn a_transcript_comes_after_the_hosts_news() {
+        let text = Heard { text: "Привет".into(), language: Some("ru".into()) };
+        let body = frames(&[Reply::Preparing { done: 5, total: 10 }, Reply::Transcribing, Reply::Heard { heard: text.clone() }]).await;
+        let news = News::default();
+        assert_eq!(hear_text(&mut body.as_slice(), &news).await.unwrap(), text);
+        assert_eq!(*news.0.lock().unwrap(), ["preparing 5/10", "transcribing"]);
+    }
+
+    #[tokio::test]
+    async fn a_transcribe_the_host_could_not_do() {
+        let body = frames(&[Reply::Transcribing, Reply::Err { message: "speech model: no network".into() }]).await;
+        let r = hear_text(&mut body.as_slice(), &News::default()).await;
+        assert!(matches!(&r, Err(MauError::Rejected { message }) if message == "speech model: no network"), "{r:?}");
+        // A stream that ends without the text: the caller asks whether the host is still there.
+        let body = frames(&[Reply::Transcribing]).await;
+        assert!(matches!(hear_text(&mut body.as_slice(), &News::default()).await, Err(MauError::Unreachable)));
+        let body = frames(&[Reply::Pong]).await;
+        assert!(matches!(hear_text(&mut body.as_slice(), &News::default()).await, Err(MauError::Failed { .. })));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_host_times_out() {
+        let (_host, mut phone) = tokio::io::duplex(1024);
+        let r = hear_text(&mut phone, &News::default()).await;
+        assert!(matches!(r, Err(MauError::TimedOut)), "{r:?}");
+    }
+
+    /// What phones and hosts from before make of it: an old host fails to read the request
+    /// (and drops the stream); old phones never send it, so never see its replies.
+    #[test]
+    fn transcribe_on_the_wire() {
+        let req: Request = serde_json::from_str(r#"{"Transcribe":{"size":44}}"#).unwrap();
+        assert_eq!(req, Request::Transcribe { size: 44, languages: vec![] });
+        let r: Reply = serde_json::from_str(r#"{"Heard":{"heard":{"text":"hi"}}}"#).unwrap();
+        assert_eq!(r, Reply::Heard { heard: Heard { text: "hi".into(), language: None } });
+        assert_eq!(serde_json::to_string(&Reply::Transcribing).unwrap(), r#""Transcribing""#);
+    }
+
+    #[test]
+    fn the_phones_languages_as_whisper_reads_them() {
+        let tags = ["ru-RU", "en-US", "en-GB", "zh-Hans-CN", "iw", "nb_NO", "", "x-private-long", "pt"].map(String::from);
+        assert_eq!(whisper_languages(&tags), ["ru", "en", "zh", "he", "no", "pt"]);
+        assert!(whisper_languages(&[]).is_empty());
     }
 }
