@@ -184,6 +184,24 @@ final class WatchBrowserTests: XCTestCase {
 
 /// The phone's side: what it answers the watch, with a Mac that is not there.
 @MainActor
+final class WatchEngineTests: XCTestCase {
+    /// A watch's take goes to the computer whenever it is chosen, in the background too and
+    /// with an OpenRouter key; otherwise as before.
+    func testTheComputerReadsTheWatchsTakes() {
+        for background in [false, true] {
+            for key in [false, true] {
+                XCTAssertEqual(WatchLink.engine(.computer, background: background, key: key, downloaded: false), .computer)
+                XCTAssertEqual(WatchLink.engine(.computer, background: background, key: key, downloaded: true), .computer)
+            }
+        }
+        XCTAssertEqual(WatchLink.engine(.local, background: false, key: true, downloaded: true), .local)
+        XCTAssertEqual(WatchLink.engine(.local, background: true, key: true, downloaded: true), .openRouter)
+        XCTAssertEqual(WatchLink.engine(.local, background: false, key: false, downloaded: false), .openRouter)
+        XCTAssertEqual(WatchLink.engine(.openRouter, background: false, key: true, downloaded: true), .openRouter)
+    }
+}
+
+@MainActor
 final class WatchLinkTests: XCTestCase {
     /// The host app's model: a test's model takes `AppModel.current` over, and gives it back.
     private var current: AppModel?
