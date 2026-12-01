@@ -201,9 +201,13 @@ class PhoneTour {
             shot("list-down-${i + 1}")
         }
         repeat(4) { compose.onAllNodes(hasTestTag("sessions"), useUnmergedTree = true).onFirst().performTouchInput { swipeDown() } }
-        tag("tab-spaces").performClick()
-        Thread.sleep(800)
-        shot("workspaces")
+        // The first holder's tab (Herdr's, when the Mac runs it).
+        val holder = listOf("herdr", "codex-app", "tmux").firstOrNull { has("tab-$it") }
+        if (holder != null) {
+            tag("tab-$holder").performClick()
+            Thread.sleep(800)
+            shot("holder-$holder")
+        } else note("no holder tabs")
         if (has("project")) {
             tag("project").performClick(); Thread.sleep(600); shot("project-folded")
             tag("project").performClick(); Thread.sleep(600); shot("project-unfolded")

@@ -25,7 +25,7 @@ class DemoTest {
             compose.waitFor("session-row")
             compose.waitForText("Fix flaky login test on CI")
             compose.waitForText(Ui.string(R.string.waiting_answer))
-            compose.tag("tab-spaces").performClick()
+            compose.tag("tab-herdr").performClick()
             // Herdr's spaces in its order (under the sessions that need you); titles without the agent's glyph.
             compose.onNode(hasTestTag("sessions")).performScrollToNode(hasTestTag("project") and hasText("Notes", substring = true))
             val mau = compose.onNode(hasTestTag("project") and hasText("Mau", substring = true)).fetchSemanticsNode().boundsInRoot

@@ -109,6 +109,7 @@ import com.relsett.mau.AppModel
 import com.relsett.mau.Connection
 import com.relsett.mau.Format
 import com.relsett.mau.HostID
+import com.relsett.mau.Holders
 import com.relsett.mau.LinkState
 import com.relsett.mau.R
 import com.relsett.mau.SessionList
@@ -126,10 +127,11 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * The sessions (ios/App/SessionsView.swift): Recent, what ran lately, the latest first; or
- * Workspaces, what needs you on top and the rest in their Herdr spaces and tmux folders. Above
- * them a search, the computers when there are several, and the accounts' limits once one runs
- * low. A tap opens a session (`onOpen`); a long press renames or closes it.
+ * The sessions (ios/App/SessionsView.swift): Recent, what ran lately, the latest first; or a
+ * holder's tab (`Holders`: Herdr, Codex, tmux), what needs you on top and the rest in the
+ * holder's own groups. Above them a search, the computers when there are several, and the
+ * accounts' limits once one runs low. A tap opens a session (`onOpen`); a long press renames or
+ * closes it. `prefs`: the tab, folds and computer kept, and the holders Settings hides.
  *
  * `onNewSession(host, folder, space)`: Start agent, + and "New session here" (all null: the
  * computer picked above the list, any folder).
@@ -138,6 +140,7 @@ import java.util.Locale
 @Composable
 fun SessionsScreen(
     model: AppModel,
+    prefs: ListPrefs,
     openSettings: () -> Unit,
     onOpen: (String) -> Unit = {},
     onNewSession: (host: String?, folder: String?, space: String?) -> Unit = { _, _, _ -> },
@@ -151,8 +154,6 @@ fun SessionsScreen(
     val extras by model.extras.collectAsState()
     val primaryName by model.primaryName.collectAsState()
     val p = LocalPalette.current
-    val context = LocalContext.current
-    val prefs = remember { if (model.isTest && !model.isDemo) ListPrefs(null) else ListPrefs.of(context, demo = model.isDemo) }
     var query by rememberSaveable { mutableStateOf("") }
     var confirmForget by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<Pair<String, String>?>(null) }
@@ -194,7 +195,17 @@ fun SessionsScreen(
 
     val status: (SessionInfo) -> Status = { model.list.steadyStatus(it) }
     val isUnread: (SessionInfo) -> Boolean = { model.list.isUnread(it, seen) }
-    val shown = remember(sessions, query, chosen) { sessions.filter { SessionList.matches(it, query) && onChosen(it) } }
+    val onHost = remember(sessions, chosen) { sessions.filter(::onChosen) }
+    // A holder hidden in Settings: its tab and its sessions, everywhere in the list.
+    val here = remember(onHost, prefs.hidden) {
+        val hidden = Holders.hiding(prefs.hidden, onHost)
+        onHost.filterNot { it.backend in hidden }
+    }
+    val holders = remember(here) { Holders.present(here) }
+    val current = ListPrefs.current(prefs.tab, holders)
+    val shown = remember(here, query, current) {
+        here.filter { SessionList.matches(it, query) && (current == ListPrefs.RECENT || it.backend == current) }
+    }
     val now = remember(sessions, tick, query) { System.currentTimeMillis() }
     val open: (String) -> Unit = { id ->
         model.markSeen(id)
@@ -261,7 +272,7 @@ fun SessionsScreen(
                 }
                 else -> {
                     item(key = "search") { SearchField(query) { query = it } }
-                    item(key = "tabs") { TabSwitch(prefs.tab, prefs::choose) }
+                    item(key = "tabs") { TabSwitch(holders, current, prefs::choose) }
                     if (extras.isNotEmpty()) item(key = "hosts") {
                         HostRow(chosen, prefs::pick) { chip ->
                             chip(stringResource(R.string.list_all_computers), "", null)
@@ -278,7 +289,7 @@ fun SessionsScreen(
                         item(key = "no-results") { Quiet(stringResource(R.string.list_no_results, query), "no-results") }
                     }
                     val place: (SessionInfo) -> String? = { it.group.ifEmpty { Format.folder(it.cwd) } }
-                    if (prefs.tab == ListPrefs.Tab.Recent) {
+                    if (current == ListPrefs.RECENT) {
                         // Every space's sessions from the last day in one list. A search looks everywhere.
                         val recent = SessionList.recentOrder(
                             if (query.isEmpty()) shown.filter { SessionList.isRecent(it, status(it), now) } else shown, status,
@@ -290,7 +301,7 @@ fun SessionsScreen(
                     } else {
                         val searching = query.isNotEmpty()
                         val sections = SessionList.sections(shown, searching, status, isUnread, now)
-                        // What needs you and what is running, from every space, above the spaces.
+                        // What needs you and what is running, from all its groups, above them.
                         for ((title, list) in listOf(
                             R.string.list_waiting_for_you to sections.waiting,
                             R.string.list_new_replies to sections.unread,
@@ -320,7 +331,7 @@ fun SessionsScreen(
                             }
                             if (isFolded) continue
                             // A space can hold several folders: the card names its own.
-                            rows(visible) { s -> Format.folder(s.cwd).takeIf { g.space != null && !it.equals(g.name, ignoreCase = true) } }
+                            rows(visible) { s -> Format.folder(s.cwd).takeIf { !g.byFolder && !it.equals(g.name, ignoreCase = true) } }
                             if (visible.size < g.sessions.size) item(key = "more:" + g.key) {
                                 TextButton(
                                     { unfolded = unfolded + g.key },
@@ -474,29 +485,33 @@ private fun SearchField(query: String, change: (String) -> Unit) {
     )
 }
 
-/** Recent or Workspaces: big and easy to hit, the highlight sliding from one to the other. */
+/**
+ * Recent, then a tab for each holder: big and easy to hit, the highlight sliding from one to the
+ * other. A holder's name is its product's own, not translated.
+ */
 @Composable
-private fun TabSwitch(tab: ListPrefs.Tab, choose: (ListPrefs.Tab) -> Unit) {
+private fun TabSwitch(holders: List<String>, current: String, choose: (String) -> Unit) {
     val p = LocalPalette.current
+    val tabs = listOf(ListPrefs.RECENT to stringResource(R.string.list_recent)) + holders.map { it to Holders.name(it) }
     BoxWithConstraints(
         Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth()
             .background(p.sunken, CircleShape).padding(2.dp).testTag("sessions-tab"),
     ) {
-        val half = maxWidth / 2
-        val x by animateDpAsState(if (tab == ListPrefs.Tab.Recent) 0.dp else half, label = "tab")
-        Box(Modifier.offset(x = x).width(half).height(44.dp).shadow(2.dp, CircleShape).background(p.surface, CircleShape))
+        val width = maxWidth / tabs.size
+        val x by animateDpAsState(width * tabs.indexOfFirst { it.first == current }.coerceAtLeast(0), label = "tab")
+        Box(Modifier.offset(x = x).width(width).height(44.dp).shadow(2.dp, CircleShape).background(p.surface, CircleShape))
         Row {
-            for ((t, words, tag) in listOf(
-                Triple(ListPrefs.Tab.Recent, R.string.list_recent, "tab-recent"),
-                Triple(ListPrefs.Tab.Spaces, R.string.list_workspaces, "tab-spaces"),
-            )) {
-                val on = tab == t
+            for ((t, words) in tabs) {
+                val on = current == t
                 Box(
                     Modifier.weight(1f).height(44.dp).clip(CircleShape)
-                        .selectable(selected = on, role = Role.Tab) { choose(t) }.testTag(tag),
+                        .selectable(selected = on, role = Role.Tab) { choose(t) }.testTag("tab-$t"),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(stringResource(words), fontWeight = FontWeight.SemiBold, color = if (on) p.text else p.secondary, maxLines = 1)
+                    Text(
+                        words, Modifier.padding(horizontal = 4.dp), fontWeight = FontWeight.SemiBold,
+                        color = if (on) p.text else p.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }

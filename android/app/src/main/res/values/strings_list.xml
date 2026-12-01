@@ -3,7 +3,6 @@
      The words of ios/App/Localizable.xcstrings; as few as possible (CONTRIBUTING.md). -->
 <resources>
     <string name="list_recent">Recent</string>
-    <string name="list_workspaces">Workspaces</string>
     <string name="list_search">Search</string>
     <string name="list_no_results">No results for “%1$s”</string>
     <string name="list_waiting_for_you">Waiting for you</string>

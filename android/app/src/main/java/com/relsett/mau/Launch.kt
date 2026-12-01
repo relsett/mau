@@ -37,7 +37,7 @@ data class Launch(
     /** MAU_TRANSCRIBE_FILE=<wav>: the primary computer transcribes it, into transcribe.txt (`Voice.debugTranscribe`). */
     val transcribeFile: String? = null,
     // The session screen's tests
-    /** MAU_DEMO_LONG, _LATER, _PICTURE, _RECAP, _FORM = 1: what the demo's chats hold besides (`Demo.make`). */
+    /** MAU_DEMO_LONG, _LATER, _PICTURE, _RECAP, _FORM = 1: what the demo's chats hold besides; _TMUX = 1: two tmux sessions besides Herdr's, for the holders' tabs (`Demo.make`). */
     val demoFlags: Set<String> = emptySet(),
     /** MAU_DEMO_OPEN=<id>[/<id>…]: the session screens open at once ("demo:1/demo:1#toolu_demo"). */
     val open: List<String> = emptyList(),
@@ -51,7 +51,7 @@ data class Launch(
     val testMode: Boolean get() = unpaired || ticket != null || ticket2 != null
 
     companion object {
-        private val DEMO_FLAGS = listOf("LONG", "LATER", "PICTURE", "RECAP", "FORM")
+        private val DEMO_FLAGS = listOf("LONG", "LATER", "PICTURE", "RECAP", "FORM", "TMUX")
 
         fun from(intent: Intent?): Launch {
             if (!BuildConfig.DEBUG || intent == null) return Launch()

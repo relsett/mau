@@ -1026,7 +1026,7 @@ class AppModel(
             val list = SessionList()
             val m = AppModel(Connection(null, scope), list, DemoBackend(list, ru, slowRecent, flags, scope), null, scope, prefs = prefs)
             m.ru = ru
-            DemoBackend.stage(m, ru, empty, lost)
+            DemoBackend.stage(m, ru, empty, lost, flags)
             if (hosts) DemoBackend.stageHost(m, ru)
             return m
         }
