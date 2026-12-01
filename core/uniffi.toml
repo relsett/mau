@@ -1,0 +1,8 @@
+# Bindings options per language (uniffi-bindgen reads this from the crate root).
+[bindings.kotlin]
+package_name = "com.relsett.mau.core"
+
+# Kotlin errors are Throwables, whose own `message` clashes with a field of that name.
+[bindings.kotlin.rename]
+"MauError.Rejected.message" = "text"
+"MauError.Failed.message" = "text"
