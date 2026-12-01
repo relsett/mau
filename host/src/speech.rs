@@ -153,6 +153,19 @@ pub fn samples(wav: &[u8]) -> Result<Vec<f32>> {
 
 /// A language code as Whisper's look: two or three small letters (whisper.cpp is not asked about
 /// anything else, which could make it panic).
+/// The language a take is read in, from Whisper's odds for each language id. With several phone
+/// languages, the likeliest of those only (a take in Russian with an accent is not read as
+/// Ukrainian; on a tie, the more preferred one). With one or none, the likeliest of all: a phone
+/// set to one language is often spoken to in another.
+fn choose(known: &[(&str, i32)], odds: &[f32]) -> Option<i32> {
+    let odds_of = |id: i32| odds.get(id as usize).copied().unwrap_or(0.0);
+    if known.len() >= 2 {
+        // `max_by` keeps the last of equals: reversed, that is the more preferred.
+        return known.iter().rev().max_by(|a, b| odds_of(a.1).total_cmp(&odds_of(b.1))).map(|(_, id)| *id);
+    }
+    (0..odds.len() as i32).max_by(|a, b| odds_of(*a).total_cmp(&odds_of(*b)))
+}
+
 fn plausible(code: &str) -> bool {
     (2..=3).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_lowercase())
 }
@@ -291,21 +304,12 @@ mod whisper {
             let mut state = self.ctx.create_state()?;
             let window = audio_ctx(take.len());
             let known: Vec<(&str, i32)> = languages.iter().filter(|l| plausible(l)).filter_map(|l| Some((l.as_str(), whisper_rs::get_lang_id(l)?))).collect();
-            let language = match known.as_slice() {
-                [] => None,
-                [(one, _)] => Some(*one),
-                // Whisper's guess among the phone's languages only (a take in Russian with an
-                // accent is not read as Ukrainian), from its first 10 s: whisper.cpp guesses
-                // over a window of 30 s, which on a CPU took 6 of the 7.6 s a 10 s take needs.
-                several => {
-                    window_for_guess(&mut state, audio_ctx(take.len().min(GUESS_FROM)))?;
-                    state.pcm_to_mel(&take, threads)?;
-                    let (_, odds) = state.lang_detect(0, threads)?;
-                    let odds_of = |id: i32| odds.get(id as usize).copied().unwrap_or(0.0);
-                    // On a tie the more preferred one (`max_by` keeps the last of equals).
-                    several.iter().rev().max_by(|a, b| odds_of(a.1).total_cmp(&odds_of(b.1))).map(|(l, _)| *l)
-                }
-            };
+            // Whisper's guess from the take's first 10 s: whisper.cpp guesses over a window of
+            // 30 s, which on a CPU took 6 of the 7.6 s a 10 s take needs.
+            window_for_guess(&mut state, audio_ctx(take.len().min(GUESS_FROM)))?;
+            state.pcm_to_mel(&take, threads)?;
+            let (_, odds) = state.lang_detect(0, threads)?;
+            let language = choose(&known, &odds).and_then(whisper_rs::get_lang_str);
             let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
             params.set_n_threads(threads as i32);
             params.set_audio_ctx(window);
@@ -341,6 +345,17 @@ mod whisper {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_phone_language_still_hears_another() {
+        // ids: 0 en, 1 ru, 2 uk
+        let odds = [0.1, 0.8, 0.1];
+        assert_eq!(choose(&[], &odds), Some(1));
+        assert_eq!(choose(&[("en", 0)], &odds), Some(1));
+        assert_eq!(choose(&[("en", 0), ("uk", 2)], &odds), Some(0), "several: only among them, the first on a tie");
+        assert_eq!(choose(&[("en", 0), ("uk", 2)], &[0.2, 0.5, 0.3]), Some(2));
+        assert_eq!(choose(&[], &[]), None);
+    }
     use std::sync::atomic::AtomicUsize;
 
     /// A WAV as the phones write it: a 44-byte header, or with a chunk before the audio.
