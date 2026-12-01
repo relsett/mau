@@ -24,6 +24,7 @@ cd "$(dirname "$0")/.."
 ROOT=$PWD
 export JAVA_HOME=${JAVA_HOME:-/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home}
 export ANDROID_HOME=${ANDROID_HOME:-$HOME/Library/Android/sdk}
+export PATH=$ANDROID_HOME/platform-tools:$PATH
 MAU=${MAU:-$(command -v mau || echo "$HOME/.local/bin/mau")}
 APK=android/app/build/outputs/apk/debug/app-debug.apk
 TESTS=android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
@@ -62,7 +63,8 @@ install() {
 if [ "$1" = pair ]; then
   build 0; install
   c=$(code)
-  adb shell am instrument -w -e clip "$c" -e class com.relsett.mau.PhoneClip $RUNNER | grep -q "^OK" \
+  # adb hands the line to the phone's shell: the code in single quotes ("&" in a relay's address).
+  adb shell am instrument -w -e clip "'$c'" -e class com.relsett.mau.PhoneClip $RUNNER | grep -q "^OK" \
     || { echo "could not put the code on the phone's clipboard"; exit 1; }
   echo "The code is on the phone's clipboard for 3 minutes: open Mau, Scan QR, Paste code."
   exit 0
@@ -101,12 +103,16 @@ rm -rf "$OUT"; mkdir -p "$OUT/shots"
 SHOTS=/sdcard/Android/data/com.relsett.mau/files/shots
 adb shell rm -rf "$SHOTS" >/dev/null 2>&1 || true
 adb logcat -c
+# The tour's lines as they come: a long run would see the phone's log buffer wrap.
+adb logcat -s TOUR:I > "$OUT/logcat.txt" 2>&1 &
+LOGCAT=$!
 echo "tour: ${SEL:-all} in $SANDBOX"
 set +e
-adb shell am instrument -w -r -e class "$CLASS" -e ticket "$(cat "$TICKET_FILE")" -e sandbox "$SANDBOX" \
+adb shell am instrument -w -r -e class "$CLASS" -e ticket "'$(cat "$TICKET_FILE")'" -e sandbox "'$SANDBOX'" \
   -e sessions "$SESSIONS" -e shots 1 $RUNNER > "$OUT/am.log" 2>&1
 set -e
-adb logcat -d -s TOUR:I | sed -E 's/^.* TOUR *: //' > "$OUT/tour.log"
+sleep 1; { kill $LOGCAT && wait $LOGCAT; } 2>/dev/null || true
+sed -E 's/^.* TOUR *: //' "$OUT/logcat.txt" > "$OUT/tour.log"; rm -f "$OUT/logcat.txt"
 adb pull "$SHOTS/." "$OUT/shots" >/dev/null 2>&1 || true
 
 # What the tour left in its sandbox: closed (only panes whose folder is the run's).
