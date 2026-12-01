@@ -723,6 +723,8 @@ async fn cancellable<T: Send + 'static>(cancel: &CancelToken, fut: impl Future<O
     }
     let mut task = AbortOnDrop(RT.spawn(fut));
     tokio::select! {
+        // An answer that is there wins over a cancel that comes with it.
+        biased;
         r = &mut task.0 => r.map_err(|e| MauError::Failed { message: e.to_string() })?,
         _ = cancelled.wait_for(|c| *c) => Err(MauError::Failed { message: "cancelled".into() }),
     }

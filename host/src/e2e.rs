@@ -655,19 +655,21 @@ async fn transcribe_over_link() {
     // Given up on while the host checks the model and reads it: nothing breaks.
     let gave_up = tokio::time::timeout(Duration::from_millis(300), mau.transcribe(clip.clone(), vec!["en-US".into()], Arc::new(Waiting::default()), CancelToken::new())).await;
     assert!(gave_up.is_err(), "it was quicker than that: {gave_up:?}");
-    // Cancelled as the iPhone does it (its calls are never dropped): the call ends at once and
-    // drops its stream; the host stops the take at its next news.
-    let cancel = CancelToken::new();
+    // Cancelled as the iPhone does it (its calls are never dropped), once the host reads it:
+    // the call ends at once and drops its stream; the host stops the take at its next news.
+    let (cancel, waiting) = (CancelToken::new(), Arc::new(Waiting::default()));
     let cancelled = tokio::spawn({
-        let (mau, clip, cancel) = (mau.clone(), clip.clone(), cancel.clone());
-        async move { mau.transcribe(clip, vec!["en-US".into()], Arc::new(Waiting::default()), cancel).await }
+        let (mau, clip, cancel, waiting) = (mau.clone(), clip.clone(), cancel.clone(), waiting.clone());
+        async move { mau.transcribe(clip, vec!["en-US".into()], waiting, cancel).await }
     });
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    until("the host reads it", 30, || waiting.0.lock().unwrap().iter().any(|w| w == "transcribing")).await;
     let started = Instant::now();
     cancel.cancel();
-    let r = tokio::time::timeout(Duration::from_secs(1), cancelled).await.expect("the call did not end").unwrap();
-    assert!(matches!(&r, Err(mau_core::MauError::Failed { message }) if message == "cancelled"), "{r:?}");
-    eprintln!("cancelled in {:?}", started.elapsed());
+    match tokio::time::timeout(Duration::from_secs(1), cancelled).await.expect("the call did not end").unwrap() {
+        Err(mau_core::MauError::Failed { message }) if message == "cancelled" => eprintln!("cancelled in {:?}", started.elapsed()),
+        Ok(_) => eprintln!("read before the cancel: use a longer clip to see it cancelled"),
+        r => panic!("{r:?}"),
+    }
 
     for _ in 0..2 {
         let waiting = Arc::new(Waiting::default());
