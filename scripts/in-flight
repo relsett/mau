@@ -2,16 +2,18 @@
 # What the other branches are changing, and where it overlaps with yours. Run it before starting
 # a feature and again before merging one.
 #   scripts/in-flight [branch]   compare with this branch (default: the current one)
-# Lists every local branch and every pushed one (e.g. from another machine) that main doesn't
+# Lists every local branch and every pushed one (e.g. from another machine) that develop doesn't
 # have yet, with its worktree, its files (uncommitted ones in its worktree too) and the files it
-# shares with yours. A worktree whose branch is already in main is flagged for removal.
+# shares with yours. A worktree whose branch is already in develop is flagged for removal.
 cd "$(dirname "$0")/.."
 git fetch -q --prune origin 2>/dev/null || echo "(offline: pushed branches may be stale)"
 me=${1:-$(git branch --show-current)}
+# Where changes land (origin/main for a repo from before develop).
+base=origin/develop; git rev-parse -q --verify $base >/dev/null || base=origin/main
 
 worktree_of() { git worktree list --porcelain | awk -v b="branch refs/heads/$1" '/^worktree /{w=substr($0,10)} $0==b{print w}'; }
-files_of() { # changed since it left main, plus uncommitted changes in its worktree
-  git diff --name-only "main...$1" 2>/dev/null
+files_of() { # changed since it left the base, plus uncommitted changes in its worktree
+  git diff --name-only "$base...$1" 2>/dev/null
   local wt; wt=$(worktree_of "${1#origin/}")
   [[ -n $wt && -d $wt ]] && git -C "$wt" status --porcelain 2>/dev/null | cut -c4-
 }
@@ -19,17 +21,17 @@ mine=$(files_of "$me" | sort -u)
 
 branches=$(git for-each-ref --format='%(refname:short)' refs/heads)
 for r in $(git for-each-ref --format='%(refname:short)' refs/remotes/origin); do
-  b=${r#origin/}; [[ $b == HEAD || $b == origin || $b == cla-signatures ]] && continue
+  b=${r#origin/}; [[ $b == HEAD || $b == origin || $b == cla-signatures || $b == main || $b == develop ]] && continue
   git show-ref -q --verify "refs/heads/$b" || branches+=$'\n'$r
 done
 
 shown=0
 for b in $branches; do
-  [[ $b == main || $b == "$me" ]] && continue
-  ahead=$(git rev-list --count "main..$b")
+  [[ $b == main || $b == develop || $b == "$me" ]] && continue
+  ahead=$(git rev-list --count "$base..$b")
   wt=$(worktree_of "$b")
   if [[ $ahead == 0 ]]; then
-    [[ -n $wt ]] && echo "· $b is in main already: git worktree remove $wt && git branch -d $b"
+    [[ -n $wt ]] && echo "· $b is in ${base#origin/} already: git worktree remove $wt && git branch -d $b"
     continue
   fi
   files=$(files_of "$b" | sort -u)
@@ -42,4 +44,4 @@ for b in $branches; do
   fi
   shown=1
 done
-[[ $shown == 1 ]] || echo "No other branch has work that main lacks."
+[[ $shown == 1 ]] || echo "No other branch has work that ${base#origin/} lacks."
