@@ -26,6 +26,32 @@ object Ui {
         return ActivityScenario.launch(intent)
     }
 
+    /** The model of the app launched with `extras` (as `launch` started it), read on the main thread. */
+    fun <T> model(vararg extras: Pair<String, String>, read: (AppModel) -> T): T {
+        val intent = Intent(context, MainActivity::class.java)
+        for ((k, v) in extras) intent.putExtra(k, v)
+        var out: T? = null
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            out = read((context.applicationContext as MauApplication).model(Launch.from(intent), fresh = false))
+        }
+        @Suppress("UNCHECKED_CAST")
+        return out as T
+    }
+
+    /**
+     * Waits until `done` holds for the app launched with `extras`, asking only the model (on the
+     * main thread), never the screen. Polling the screen from the test while the app changes the
+     * state it shows can lose that change on this phone: the screen then stays as it was (see
+     * KNOWN-ISSUES, "ComposerTest.questionForm").
+     */
+    fun settle(vararg extras: Pair<String, String>, ms: Long = 10_000, done: (AppModel) -> Boolean) {
+        val until = System.currentTimeMillis() + ms
+        while (!model(*extras, read = done)) {
+            if (System.currentTimeMillis() > until) throw AssertionError("the app's state did not settle in $ms ms")
+            Thread.sleep(50)
+        }
+    }
+
     /** As if copied on the computer, for the scanner's Paste code. */
     fun copy(text: String) {
         InstrumentationRegistry.getInstrumentation().runOnMainSync {
