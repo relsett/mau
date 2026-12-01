@@ -79,9 +79,13 @@ object AgentFiles {
             s = path
         } else {
             if (s.isEmpty() || s.startsWith("#") || s.contains("://")) return null
-            // "mailto:", "tel:", an app's link; but "README.md:12" is a file and a line.
+            // "mailto:", "tel:5551234", an app's link; but "README.md:12" is a file and a line (a
+            // file's name has a dot or a slash, a scheme neither).
             val colon = s.indexOf(':')
-            if (colon >= 0 && scheme.matches(s.substring(0, colon)) && !lineAfterColon.matches(s.substring(colon + 1))) return null
+            if (colon >= 0 && scheme.matches(s.substring(0, colon))) {
+                val name = s.substring(0, colon)
+                if (!lineAfterColon.matches(s.substring(colon + 1)) || !(name.contains('.') || name.contains('/'))) return null
+            }
             s = runCatching { URLDecoder.decode(s.replace("+", "%2B"), "UTF-8") }.getOrDefault(s)
         }
         anchor.find(s)?.let { s = s.removeRange(it.range) }

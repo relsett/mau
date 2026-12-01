@@ -107,7 +107,7 @@ class AgentFilesTest {
         override suspend fun complete(word: String, session: String): List<Completion> = emptyList()
         override suspend fun taskOutput(path: String) = ""
         override suspend fun item(idx: ULong, session: String): ChatItem = throw MauException.Unreachable()
-        override suspend fun image(path: String): File? = null
+        override suspend fun image(path: String, host: String?): File? = null
         override suspend fun rename(session: String, title: String) {}
         override suspend fun close(session: String) {}
         override suspend fun folders(): List<String> = emptyList()

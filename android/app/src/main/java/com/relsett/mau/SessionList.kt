@@ -10,7 +10,7 @@ import kotlinx.coroutines.flow.StateFlow
 
 /**
  * The computers' sessions (ios/App/SessionList.swift): the list as the screens show it, newest
- * first, and what you have read. The per-session stores come with the session screen.
+ * first, what you have read, and one store per session (`stores`).
  */
 class SessionList(
     /** How the list is kept for the next launch (the core's encoding; JVM tests have no core). */
@@ -36,6 +36,9 @@ class SessionList(
      */
     var extraStorages: () -> List<MacStorage> = { emptyList() }
 
+    /** One store per session (SessionStore.kt): they start over with the computer's data. */
+    val stores = SessionStores().also { it.extraStorages = { extraStorages() } }
+
     /** Switches to another computer's data (null: none): the list and what you have read start over. */
     fun use(storage: MacStorage?) {
         _sessions.value = emptyList()
@@ -46,6 +49,7 @@ class SessionList(
         pending = null
         this.storage = storage
         _lastSeen.value = loadSeen()
+        stores.use(storage)
         storage?.sessions?.let { data -> runCatching { decodeSessions(data) }.getOrNull()?.let { set(it) } }
     }
 
@@ -203,6 +207,7 @@ class SessionList(
         prunedAt = now
         val gone = parts.flatMap { (st, alive) -> st.prune(alive, now) }
         if (gone.isNotEmpty()) _lastSeen.value = _lastSeen.value - gone.toSet()
+        stores.gone(gone.toSet())
     }
 
     /** Sessions of one Herdr space, or of one folder outside Herdr, under its name. */
