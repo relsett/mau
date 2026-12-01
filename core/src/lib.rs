@@ -12,6 +12,8 @@ uniffi::setup_scaffolding!();
 
 pub mod proto;
 mod client;
+#[cfg(target_os = "android")]
+mod android;
 pub use client::{Attachment, CancelToken, ChatCache, ConnState, Listener, Progress, Mau, SessionListener, TranscribeListener, Watcher};
 pub use proto::{Heard, Relay};
 
