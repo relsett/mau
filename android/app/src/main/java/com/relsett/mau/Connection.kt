@@ -100,12 +100,11 @@ class Connection(
             phoneKey(keyAccount)
         } catch (e: SecretStore.Unavailable) {
             // Not "no key": a new identity now would make the computer forget this phone.
+            // The link it replaces stops (or, handing over, goes along untouched): its news no
+            // longer comes here.
             val old = if (handOver) mau else null
-            if (handOver) {
-                mau = null
-                listener?.owner = null
-                listener = null
-            }
+            if (handOver) mau = null
+            disconnect()
             _ticket.value = ticket
             waitingForKey = true
             setState(ConnState.Offline("key"))
@@ -129,6 +128,8 @@ class Connection(
         waitingForKey = false
         _unpaired.value = false
         pairingError.value = null
+        // Whether the computer before was lost says nothing about this one.
+        resetLost()
         setState(ConnState.Connecting)
         onConnect()
         return true to old
@@ -142,6 +143,13 @@ class Connection(
         listener = null
         _ticket.value = null
         _unpaired.value = false
+        resetLost()
+    }
+
+    private fun resetLost() {
+        lostTimer?.cancel()
+        lostTimer = null
+        _lost.value = false
     }
 
     /** Ends the link like `disconnect`, but hands over the core object still running, for one last `leave`. */

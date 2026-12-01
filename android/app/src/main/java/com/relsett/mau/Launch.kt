@@ -27,7 +27,7 @@ data class Launch(
     val isTest: Boolean get() = this != Launch()
 
     /** Pairs and forgets only under a test identity, and keeps nothing. */
-    val testMode: Boolean get() = unpaired || ticket != null
+    val testMode: Boolean get() = unpaired || ticket != null || ticket2 != null
 
     companion object {
         fun from(intent: Intent?): Launch {

@@ -73,29 +73,29 @@ private fun Workspace(model: AppModel) {
             SessionsScreen(model, openSettings = { nav.navigate(Routes.SETTINGS) })
         }
         composable(Routes.SETTINGS) {
-            SettingsScreen(model, back = { nav.popBackStack() }, openComputers = { nav.navigate(Routes.COMPUTERS) })
+            SettingsScreen(model, back = { nav.popUntil(Routes.SETTINGS) }, openComputers = { nav.navigate(Routes.COMPUTERS) })
         }
         composable(Routes.COMPUTERS) {
             ComputersScreen(
                 model,
-                back = { nav.popBackStack() },
+                back = { nav.popUntil(Routes.COMPUTERS) },
                 open = { nav.navigate(Routes.computer(it)) },
                 // Over the sessions, as the sheet on iOS: done, it goes back to them.
                 add = {
-                    model.addingHost.value = true
+                    model.startAdding()
                     nav.navigate(Routes.ADD) { popUpTo(Routes.SESSIONS) }
                 },
             )
         }
         composable(Routes.COMPUTER) { entry ->
             val host = entry.arguments?.getString("host")?.takeIf { it != Routes.PRIMARY }
-            ComputerScreen(model, host, back = { nav.popBackStack() })
+            ComputerScreen(model, host, back = { nav.popUntil(Routes.COMPUTER) })
         }
         composable(Routes.ADD) {
             val adding by model.addingHost.collectAsState()
             // The primary's own code, scanned here, pairs it again and is done with adding.
             LaunchedEffect(adding) { if (!adding) nav.popUntil(Routes.ADD) }
-            val close = {
+            val close: () -> Unit = {
                 model.cancelAdding()
                 nav.popUntil(Routes.ADD)
             }
@@ -109,15 +109,17 @@ private fun Workspace(model: AppModel) {
 @Composable
 private fun Scanner(model: AppModel, nav: NavHostController) {
     ScannerScreen(
-        onCode = { code ->
-            nav.popBackStack()
-            model.pair(code)
-        },
-        close = { nav.popBackStack() },
+        // A scan and a paste, or two taps, at once: only the first is taken.
+        onCode = { code -> if (nav.popUntil(Routes.SCAN)) model.pair(code) },
+        close = { nav.popUntil(Routes.SCAN) },
     )
 }
 
-/** Back to the screen under `route`, if it is still up. */
-private fun NavHostController.popUntil(route: String) {
-    if (currentBackStackEntry?.destination?.route == route) popBackStack()
+/**
+ * Back from `route` to the screen under it, if `route` is still the one on top: a second tap
+ * must not take the screen under it too and leave nothing. False if it was not on top.
+ */
+private fun NavHostController.popUntil(route: String): Boolean {
+    if (currentBackStackEntry?.destination?.route != route) return false
+    return popBackStack()
 }

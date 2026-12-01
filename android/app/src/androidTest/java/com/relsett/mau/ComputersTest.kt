@@ -59,6 +59,10 @@ class ComputersTest {
             compose.waitForText(Ui.string(R.string.add_computer))
             pair(Ui.nowhere('8', "Server"))
             compose.waitFor("connecting-host", Ui.string(R.string.connecting_to, "Server"))
+            // Another code meanwhile: the first is given up, not said to be connected.
+            pair(Ui.nowhere('9', "Lab"))
+            compose.waitFor("connecting-host", Ui.string(R.string.connecting_to, "Lab"))
+            compose.onAllNodes(hasTestTag("host-connected"), useUnmergedTree = true).assertCountEquals(0)
             compose.tag("pairing-cancel").performClick()
             compose.waitFor("sessions")
             openComputers()
