@@ -725,6 +725,41 @@ async fn the_host_falls_back_to_our_second_relay_and_returns() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Live: our second relay lets a Mau client in with the token and turns a wrong one away, and a
+/// throwaway host listening there meets a phone that looks for it on ours (the first, then the
+/// second). Needs the network and this build's relay token.
+/// `cargo test -p mau-host e2e::live_our_second_relay -- --ignored --nocapture`
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn live_our_second_relay() {
+    let second = mau_core::fallback_relay().expect("a second relay");
+    mau_core::check_relay(&second, mau_core::RELAY_CHECK).await.expect("the second relay lets us in");
+    let wrong = mau_core::Relay { url: second.url.clone(), token: Some("not-the-token".into()) };
+    assert_eq!(mau_core::reach_relay(&wrong, None, mau_core::RELAY_CHECK).await, mau_core::Reach::Denied);
+
+    let dir = std::env::temp_dir().join(format!("mau-live-second-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut bytes = [0u8; 32];
+    crate::getrandom(&mut bytes).unwrap();
+    let secret = iroh::SecretKey::from_bytes(&bytes);
+    // A host that listens on the second as if the first were out of reach.
+    let ours = crate::relay::Ours { first: second.clone(), second: None, timing: Default::default() };
+    let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(dir.clone()).secret().unwrap(), None);
+    let backends = Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None };
+    let host = crate::start_on(secret, None, backends, dir.clone(), ours).await.unwrap();
+    let started = Instant::now();
+    let app = Arc::new(App::default());
+    let mau = Mau::new(ticket, None, None, None, vec![], app.clone()).unwrap();
+    until("the phone finds the host on our second relay", 120, || *app.online.lock().unwrap()).await;
+    eprintln!("met after {:.1}s", started.elapsed().as_secs_f64());
+    assert!(app.moves.lock().unwrap().is_empty(), "ours to the app, wherever");
+    mau.recent().await.unwrap();
+    mau.stop();
+    host.shutdown().await.unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The relay the host's endpoint is on now, if it knows yet.
 fn host_relay(host: &crate::Host) -> Option<String> {
     let endpoint = tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(host.endpoint()));

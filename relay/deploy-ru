@@ -1,0 +1,8 @@
+#!/bin/bash -e
+# Our second relay, relay-ru.driftstatic.com (core's RELAY_FALLBACK_URL), on a server that serves
+# other things too: relay/deploy with MAU_RELAY_ONLY=1 (see there). The same iroh-relay, config
+# and token as the first.
+#   MAU_DEPLOY_HOST=user@server [MAU_DEPLOY_IP=…] relay/deploy-ru
+export MAU_RELAY_DOMAIN=${MAU_RELAY_DOMAIN:-relay-ru.driftstatic.com}
+export MAU_RELAY_ONLY=1
+exec "$(dirname "$0")/deploy"
