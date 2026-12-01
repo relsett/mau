@@ -138,6 +138,7 @@ private fun Workspace(model: AppModel) {
                     openSubagent = openSubagent,
                     openFile = openFile,
                     openFiles = { nav.navigate(Routes.files(id)) },
+                    openVoiceSettings = { nav.navigate(Routes.VOICE) },
                 )
             }
         }
