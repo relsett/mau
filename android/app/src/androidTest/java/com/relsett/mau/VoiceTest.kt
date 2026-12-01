@@ -82,7 +82,7 @@ class VoiceSettingsTest {
         Ui.launch("MAU_DEMO" to "1").use {
             openVoice()
             compose.tag("voice-download").performClick()
-            compose.waitFor("voice-error", Ui.string(R.string.voice_cant_reach))
+            compose.waitFor("voice-error", Ui.string(R.string.error_unreachable))
             compose.waitFor("voice-resume")
         }
     }

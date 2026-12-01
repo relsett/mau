@@ -19,7 +19,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -34,7 +33,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -86,9 +84,9 @@ fun VoiceSettingsScreen(model: AppModel, back: () -> Unit) {
             VoiceEngine.OPEN_ROUTER -> Cloud(voice)
         }
         Section {
-            Toggle(stringResource(R.string.voice_send_at_once), sendAtOnce, "voice-send-at-once", settings::setSendAtOnce)
+            ToggleRow(stringResource(R.string.voice_send_at_once), sendAtOnce, Modifier.testTag("voice-send-at-once"), settings::setSendAtOnce)
             Divider()
-            Toggle(stringResource(R.string.voice_keep_recordings), keep, "voice-keep-recordings", settings::setKeepRecordings)
+            ToggleRow(stringResource(R.string.voice_keep_recordings), keep, Modifier.testTag("voice-keep-recordings"), settings::setKeepRecordings)
         }
     }
 
@@ -199,7 +197,7 @@ private fun Cloud(voice: Voice) {
     val key by settings.apiKey.collectAsState()
     val modelName by settings.model.collectAsState()
     val p = LocalPalette.current
-    val uri = LocalUriHandler.current
+    val context = LocalContext.current
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Section {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -222,14 +220,6 @@ private fun Cloud(voice: Voice) {
             Modifier.padding(horizontal = 16.dp).testTag("voice-cloud-note"),
             style = MaterialTheme.typography.bodySmall, color = p.secondary,
         )
-        TextButton({ uri.openUri("https://openrouter.ai/keys") }) { Text("openrouter.ai/keys", color = p.accent) }
-    }
-}
-
-@Composable
-private fun Toggle(title: String, on: Boolean, tag: String, set: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, Modifier.weight(1f))
-        Switch(on, set, Modifier.testTag(tag))
+        TextButton({ Outside.open(context, "https://openrouter.ai/keys") }) { Text("openrouter.ai/keys", color = p.accent) }
     }
 }

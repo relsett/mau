@@ -33,7 +33,7 @@ class LocalWhisperTest {
     private val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
     private val scope = CoroutineScope(SupervisorJob() + main)
     private lateinit var dir: File
-    private val prefs = VoicePrefs.InMemory()
+    private val prefs = Prefs(null)
 
     /** The computer: only what the model needs of it. */
     private class Mac(
@@ -136,7 +136,7 @@ class LocalWhisperTest {
     @Test fun anOlderHostSaysToUpdateMau() = onMain {
         val w = whisper()
         w.prepare(Mac({ name -> throw MauException.Rejected("unknown model $name") }))
-        assertEquals(LocalWhisper.State.Failed(Words.Res(R.string.voice_update_host)), w.settled())
+        assertEquals(LocalWhisper.State.Failed(Words.Res(R.string.error_outdated)), w.settled())
         assertFalse(w.isDownloaded)
     }
 
@@ -152,7 +152,7 @@ class LocalWhisperTest {
     @Test fun withoutAComputer() = onMain {
         val w = whisper()
         w.prepare(null)
-        assertEquals(LocalWhisper.State.Failed(Words.Res(R.string.voice_connect_first)), w.settled())
+        assertEquals(LocalWhisper.State.Failed(Words.Res(R.string.error_unpaired)), w.settled())
     }
 
     @Test fun aPathOutsideTheModelsFolderIsRefused() = onMain {
