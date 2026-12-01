@@ -163,8 +163,10 @@ class LiveBackend(private val connection: Connection) : Backend {
         return HostID.qualify(id, host)
     }
 
-    // TODO(android-voice): dictation comes with whisper.cpp.
-    override suspend fun modelInfo(name: String): ModelInfo = throw NotYet("Dictation")
-    override suspend fun fetchModelFile(name: String, path: String, offset: ULong, dest: String, progress: Progress): ULong = throw NotYet("Dictation")
-    override suspend fun keepDictation(id: String, at: Long, text: String, engine: String, path: String) = throw NotYet("Dictation")
+    // The speech model and kept dictations: the primary computer's, as on iOS.
+    override suspend fun modelInfo(name: String): ModelInfo = mau(null).modelInfo(name)
+    override suspend fun fetchModelFile(name: String, path: String, offset: ULong, dest: String, progress: Progress): ULong =
+        mau(null).fetchModelFile(name, path, offset, dest, progress)
+    override suspend fun keepDictation(id: String, at: Long, text: String, engine: String, path: String) =
+        mau(null).keepDictation(id, at, text, engine, path)
 }

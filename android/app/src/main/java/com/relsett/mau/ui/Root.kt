@@ -52,6 +52,8 @@ object Routes {
     const val FILES = "files?session={session}"
     const val RELAYS = "relays"
     const val LICENSES = "licenses"
+    /** Settings → Voice. */
+    const val VOICE = "voice"
     /** The guide from Settings: it only shows, and closes. */
     const val GUIDE = "guide"
 
@@ -127,6 +129,7 @@ private fun Workspace(model: AppModel) {
         composable(Routes.SETTINGS) {
             SettingsScreen(model, back = { nav.popUntil(Routes.SETTINGS) }, open = { nav.navigate(it) })
         }
+        composable(Routes.VOICE) { VoiceSettingsScreen(model, back = { nav.popUntil(Routes.VOICE) }) }
         composable(Routes.COMPUTERS) {
             ComputersScreen(
                 model,
