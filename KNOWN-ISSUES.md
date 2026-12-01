@@ -7,12 +7,43 @@ the PR that fixes it. Say where it was seen and what is known about the cause.
 
 ### Our relay's datacenter is out of reach from some networks at times
 From the owner's home ISP (MGTS, Moscow) relay.driftstatic.com (Yandex Cloud KZ) stops answering
-for minutes now and then, while the server itself is fine and other networks reach it. The phone
-then has no way to a computer it is not on one LAN with. Once the path is back, so is the app,
-within one try and one reconnect delay (about 35 s at worst; each try dials the relay afresh). A fix is a
-second relay elsewhere in the list.
+for minutes now and then, while the server itself is fine and other networks reach it. Our second
+relay (relay-ru.driftstatic.com, Yandex Cloud RU) is for that: a host that cannot reach the first
+for 30 s moves there, and new apps look for it there. What is left:
+- A phone that cannot reach the first itself spends its two tries there (up to about 35 s) before
+  it looks on the second, on each launch: where it last found the host is kept only while the app
+  runs (`Inner::relays`), not across launches.
+- Apps from before look only on the first: while the host is on the second they cannot reach it
+  (they could not while the first was out of reach anyway, unless only the host was cut off).
+- Notifications go through the push server on the first relay's server (`PUSH_URL`): while the
+  host cannot reach it, alerts are lost (no retry or queue).
 - Seen: the owner's Android phone, 2026-12-01.
-- Code: `core/src/client.rs` (`run`, `BACKOFF_LAST`).
+- Code: `core/src/client.rs` (`run`, `candidates`), `host/src/main.rs` (`keep_on_ours`),
+  `host/src/relay.rs` (`Fallback`).
+
+### Our second relay does not check the relay license
+The first relay will ask the push server about each device (iroh-relay `access.http` to
+127.0.0.1:3351 on its own server, not enforced yet); the second, on another server, cannot reach
+that, and admits anyone with the shared token. A device the first turns away does not leave for
+the second (a host moves only when the first does not answer at all), but a client built to dial
+the second directly rides free once enforcement starts on the first. Closing it needs the push
+server's license check reachable from the second over HTTPS (a change on the first server), or
+the second relay asking it through a tunnel.
+- Code: `relay/config.toml` (`[access]`), `relay/deploy-ru`, `push/license.go`.
+
+### Caddy's logs on our second relay's server are kept as that server keeps them
+On the first relay's server Caddy logs into the "mau" journal namespace, kept 14 days as the
+privacy policy says (`relay/caddy-logs.conf`). On the second its Caddy is not ours to restart, so
+its error lines for the relay's site (a client's address when the relay behind it does not answer,
+seen while it started) go to the system journal, kept by size, not by days. The relay's own logs
+are in the "mau" namespace on both.
+- Code: `relay/deploy` (`MAU_RELAY_ONLY`).
+
+### Our second relay has no per-address connection limit
+On the first relay's server nftables lets one address hold at most 64 connections to 443
+(`relay/mau-relay.nft`). The second shares 443 with other sites, whose clients would count
+too, so it has only Caddy's cap of 4096 relay clients: one address can take them all.
+- Code: `relay/deploy` (`MAU_RELAY_ONLY`), `relay/mau-relay-only.caddy`.
 
 ### Behind a VPN on Android, one Wi-Fi for another is not heard at once
 The app hears of a network change behind a VPN only from the transports of the VPN's network

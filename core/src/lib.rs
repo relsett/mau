@@ -100,6 +100,11 @@ pub fn set_debug_logging(on: bool) {
 
 /// Our relay: where phones and hosts meet unless the person picks their own (`Relay`).
 pub const RELAY_URL: &str = "https://relay.driftstatic.com";
+/// Our second relay, in another datacenter: a host on ours moves there while it cannot reach
+/// the first, and back once it can (`mau-host`), and phones look for it on both. To the person
+/// the two are one relay ("Mau relay"): a ticket never names either, and `is_default_relay`
+/// takes both. Apps from before look only on the first.
+pub const RELAY_FALLBACK_URL: &str = "https://relay-ru.driftstatic.com";
 /// Its access token, baked in by `build.rs`; empty in a build made without one, which cannot
 /// use our relay (see `our_token`).
 pub const RELAY_TOKEN: &str = env!("MAU_RELAY_TOKEN");
@@ -161,9 +166,34 @@ fn token_of(baked: &str) -> Option<String> {
     Some(baked.trim().to_string()).filter(|t| !t.is_empty())
 }
 
+/// Our second relay's address, if there is one. `MAU_RELAY_FALLBACK_URL` overrides it (empty:
+/// none); a build pointed at a relay of its own with `MAU_RELAY_URL` has none unless it names one.
+fn fallback_url() -> Option<RelayUrl> {
+    match std::env::var("MAU_RELAY_FALLBACK_URL") {
+        Ok(url) => url.trim().parse().ok(),
+        Err(_) if std::env::var_os("MAU_RELAY_URL").is_some() => None,
+        Err(_) => Some(RELAY_FALLBACK_URL.parse().expect("valid relay url")),
+    }
+}
+
+/// Whether `url` is one of ours.
+fn is_ours(url: &RelayUrl) -> bool {
+    *url == relay_url() || fallback_url().is_some_and(|f| f == *url)
+}
+
 /// Our relay, with its token.
 pub fn default_relay() -> Relay {
     Relay { url: relay_url().to_string(), token: our_token() }
+}
+
+/// Our second relay, with the same token, if there is one (see `RELAY_FALLBACK_URL`).
+pub fn fallback_relay() -> Option<Relay> {
+    fallback_url().map(|url| Relay { url: url.to_string(), token: our_token() })
+}
+
+/// Our relays, the first first.
+pub fn our_relays() -> Vec<Relay> {
+    std::iter::once(default_relay()).chain(fallback_relay()).collect()
 }
 
 /// Our relay's address, as the app lists it.
@@ -203,25 +233,27 @@ fn on_local_network(url: &RelayUrl) -> bool {
     }
 }
 
-/// Whether `relay` is ours: its address is our relay's.
+/// Whether `relay` is ours: its address is one of our relays' (`our_relays`).
 pub fn is_default_relay(relay: &Relay) -> bool {
-    relay_address(&relay.url).is_ok_and(|u| u == relay_url())
+    relay_address(&relay.url).is_ok_and(|u| is_ours(&u))
 }
 
-/// `relay` as iroh takes it: its address, and its token (ours has its own when none is given).
+/// `relay` as iroh takes it: its address, and its token (ours have their own when none is given).
 fn relay_parts(relay: &Relay) -> anyhow::Result<(RelayUrl, Option<String>)> {
     let url = relay_address(&relay.url)?;
     let token = relay.token.clone().filter(|t| !t.trim().is_empty()).map(|t| t.trim().to_string());
-    let token = token.or_else(|| (url == relay_url()).then(our_token).flatten());
+    let token = token.or_else(|| is_ours(&url).then(our_token).flatten());
     Ok((url, token))
 }
 
-/// The relay's last known address, used when DNS does not give a usable one. VPN apps in
+/// Our relays' last known addresses, used when DNS does not give a usable one. VPN apps in
 /// "fake-IP" mode (Clash and friends) answer DNS with addresses inside the tunnel (seen:
 /// 172.19.0.5); after the VPN reconnects those stop working, and address discovery against
 /// the relay fails until a DNS reset (2+ min stuck on the relay in the 14:29 UTC run).
-const RELAY_HOST: &str = "relay.driftstatic.com";
-const RELAY_IPV4: std::net::Ipv4Addr = std::net::Ipv4Addr::new(94, 131, 87, 187);
+const RELAY_PINS: &[(&str, std::net::Ipv4Addr)] = &[
+    ("relay.driftstatic.com", std::net::Ipv4Addr::new(94, 131, 87, 187)),
+    ("relay-ru.driftstatic.com", std::net::Ipv4Addr::new(81, 26, 186, 96)),
+];
 
 mod relay_dns {
     use std::net::{Ipv4Addr, Ipv6Addr};
@@ -233,21 +265,26 @@ mod relay_dns {
     /// The relay host gets less: the pinned address is there if DNS is slow.
     const RELAY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
-    /// The system resolver, except that our relay host always has an answer: DNS's public
+    /// The system resolver, except that our relay hosts always have an answer: DNS's public
     /// addresses first, then the pinned one. Addresses a public host cannot have (private,
     /// CGNAT, the 198.18/15 range VPNs use for fake IPs) are dropped. The TCP relay dial tries
     /// every address in turn; address discovery takes the first, so it is a real one if DNS
     /// gave one, else the pinned one.
     #[derive(Debug)]
     pub struct RelayFirst {
-        pub host: &'static str,
-        pub pinned: Ipv4Addr,
+        /// Each relay host, and its pinned address.
+        pub pins: &'static [(&'static str, Ipv4Addr)],
         pub system: DnsResolver,
     }
 
     impl RelayFirst {
+        fn pinned(&self, host: &str) -> Option<Ipv4Addr> {
+            let host = host.trim_end_matches('.');
+            self.pins.iter().find(|(h, _)| host.eq_ignore_ascii_case(h)).map(|(_, ip)| *ip)
+        }
+
         fn is_relay(&self, host: &str) -> bool {
-            host.trim_end_matches('.').eq_ignore_ascii_case(self.host)
+            self.pinned(host).is_some()
         }
     }
 
@@ -270,8 +307,7 @@ mod relay_dns {
     impl Resolver for RelayFirst {
         fn lookup_ipv4(&self, host: String) -> BoxFuture<Result<BoxIter<Ipv4Addr>, DnsError>> {
             let system = self.system.clone();
-            if self.is_relay(&host) {
-                let pinned = self.pinned;
+            if let Some(pinned) = self.pinned(&host) {
                 return Box::pin(async move {
                     let mut out: Vec<Ipv4Addr> = match system.lookup_ipv4(host, RELAY_TIMEOUT).await {
                         Ok(addrs) => addrs
@@ -336,7 +372,7 @@ mod relay_dns {
         }
 
         fn reset(&self) -> Box<dyn Resolver> {
-            Box::new(RelayFirst { host: self.host, pinned: self.pinned, system: DnsResolver::new() })
+            Box::new(RelayFirst { pins: self.pins, system: DnsResolver::new() })
         }
     }
 }
@@ -359,11 +395,7 @@ pub async fn bind(
         Some(token) => RelayMap::from(url).with_auth_token(token),
         None => RelayMap::from(url),
     };
-    let dns = iroh::dns::DnsResolver::custom(relay_dns::RelayFirst {
-        host: RELAY_HOST,
-        pinned: RELAY_IPV4,
-        system: iroh::dns::DnsResolver::new(),
-    });
+    let dns = iroh::dns::DnsResolver::custom(relay_dns::RelayFirst { pins: RELAY_PINS, system: iroh::dns::DnsResolver::new() });
     let mut builder = Endpoint::builder(presets::Minimal)
         .dns_resolver(dns)
         .relay_mode(RelayMode::Custom(relays))
@@ -386,6 +418,56 @@ pub async fn check_relay(relay: &Relay, wait: Duration) -> anyhow::Result<()> {
     let online = tokio::time::timeout(wait, endpoint.online()).await;
     endpoint.close().await;
     online.map_err(|_| anyhow::anyhow!("the relay did not let us in within {} s: check its address and token", wait.as_secs()))
+}
+
+/// What a relay made of an endpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    /// Let in.
+    In,
+    /// Reached, and turned away (the token, or the relay license).
+    Denied,
+    /// Not reached (yet).
+    NoAnswer,
+}
+
+/// What `endpoint`'s relay makes of it now.
+pub fn relay_state(endpoint: &Endpoint) -> Reach {
+    use iroh::Watcher;
+    let status = endpoint.home_relay_status().get();
+    if status.iter().any(|s| s.is_connected()) {
+        Reach::In
+    } else if status.iter().any(|s| s.auth_denied_reason().is_some()) {
+        Reach::Denied
+    } else {
+        Reach::NoAnswer
+    }
+}
+
+/// What `relay` makes of an endpoint with `secret` (a new identity if none) within `wait`:
+/// one of its own, gone again after. A host checks with its own identity a relay it is not
+/// listening on, so the relay meets no stranger (it may note each one for the relay license);
+/// a phone that dials the host there meanwhile reaches this endpoint, which takes no call, and
+/// tries again (it would not have found the host there anyway).
+pub async fn reach_relay(relay: &Relay, secret: Option<SecretKey>, wait: Duration) -> Reach {
+    use iroh::Watcher;
+    let Ok(endpoint) = bind(secret, vec![], None, relay).await else { return Reach::NoAnswer };
+    let mut status = endpoint.home_relay_status();
+    let verdict = tokio::time::timeout(wait, async {
+        loop {
+            match relay_state(&endpoint) {
+                Reach::NoAnswer => {}
+                known => return known,
+            }
+            if status.updated().await.is_err() {
+                return Reach::NoAnswer;
+            }
+        }
+    })
+    .await
+    .unwrap_or(Reach::NoAnswer);
+    endpoint.close().await;
+    verdict
 }
 
 /// The ticket a host shows as a QR code: its endpoint id, a one-time pairing secret and, when
@@ -670,6 +752,30 @@ mod tests {
     }
 
     #[test]
+    fn our_two_relays_are_one_to_the_person() {
+        let second = fallback_relay().expect("a second relay");
+        assert_eq!(our_relays(), [default_relay(), second.clone()]);
+        assert_eq!(second.url, "https://relay-ru.driftstatic.com/");
+        assert_eq!(second.token, our_token());
+        assert!(is_default_relay(&Relay { url: "relay-ru.driftstatic.com".into(), token: None }));
+        assert_eq!(relay_parts(&Relay { url: RELAY_FALLBACK_URL.into(), token: None }).unwrap().1, our_token());
+        // A ticket names neither, and one that names the second means ours.
+        let id: EndpointId = ID.parse().unwrap();
+        assert_eq!(ticket(id, SECRET, Some(&second)), format!("mau1:{ID}-{SECRET}"));
+        let named = format!("mau1:{ID}-{SECRET}?relay=https%3A%2F%2Frelay-ru.driftstatic.com%2F");
+        assert_eq!(ticket_relay(named.clone()), None);
+        assert_eq!(parse_ticket(&named).unwrap().2, default_relay());
+    }
+
+    #[test]
+    fn both_relay_hosts_are_pinned() {
+        for url in [RELAY_URL, RELAY_FALLBACK_URL] {
+            let host = url.trim_start_matches("https://");
+            assert!(RELAY_PINS.iter().any(|(h, _)| *h == host), "{host}");
+        }
+    }
+
+    #[test]
     fn a_build_without_a_token_has_none_for_ours() {
         assert_eq!(token_of(""), None);
         assert_eq!(token_of(" \n"), None);
@@ -679,7 +785,9 @@ mod tests {
     #[test]
     fn fake_ips_are_not_the_relay() {
         use std::net::Ipv4Addr;
-        assert!(relay_dns::plausible_v4(RELAY_IPV4));
+        for (_, ip) in RELAY_PINS {
+            assert!(relay_dns::plausible_v4(*ip));
+        }
         assert!(relay_dns::plausible_v4(Ipv4Addr::new(1, 1, 1, 1)));
         for fake in [[198, 18, 0, 5], [198, 19, 255, 1], [172, 19, 0, 5], [10, 0, 0, 1], [192, 168, 1, 1], [100, 64, 0, 1], [127, 0, 0, 1]] {
             assert!(!relay_dns::plausible_v4(Ipv4Addr::from(fake)), "{fake:?}");
