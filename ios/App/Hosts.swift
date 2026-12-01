@@ -42,8 +42,6 @@ final class ExtraHost: Identifiable {
             s.id = HostID.qualify(s.id, host: host)
             let group = s.group.isEmpty ? Format.folder(s.cwd) : s.group
             s.group = "\(name) · \(group)"
-            // Its own groups too: "main" in tmux on two computers are two groups.
-            s.holderGroup = s.holderGroup.map { "\(name) · \($0)" }
             return s
         }
     }

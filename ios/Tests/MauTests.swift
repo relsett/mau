@@ -888,38 +888,3 @@ final class RecentOrderTests: XCTestCase {
                        ["asks", "asks-older", "new", "old-quiet"])
     }
 }
-
-/// The holders' tabs: in their fixed order, one only where sessions are, Recent when the tab
-/// picked has gone.
-final class HoldersTests: XCTestCase {
-    private func s(_ backend: String) -> SessionInfo {
-        SessionInfo(id: UUID().uuidString, backend: backend, agent: "claude", title: "", cwd: "/a", status: .idle, activityMs: 0,
-                    hasChat: true, lastMessageMs: 1, lastReplyMs: 0, seenMs: 0, group: "", space: nil, spaceOrder: 0)
-    }
-
-    func testTabsInTheirOrderAndOnlyWhereSessionsAre() {
-        XCTAssertEqual(Holders.present([s("tmux"), s("herdr"), s("tmux")]), ["herdr", "tmux"])
-        XCTAssertEqual(Holders.present([s("zellij"), s("tmux"), s("codex-app")]), ["codex-app", "tmux", "zellij"])
-        XCTAssertEqual(Holders.present([]), [])
-    }
-
-    @MainActor func testTheTabShownFallsBackToRecent() {
-        XCTAssertEqual(SessionsView.current("tmux", holders: ["herdr", "tmux"]), "tmux")
-        XCTAssertEqual(SessionsView.current("tmux", holders: ["herdr"]), "recent")
-        // Workspaces, picked before the holders had tabs: the first holder's.
-        XCTAssertEqual(SessionsView.current("spaces", holders: ["herdr", "tmux"]), "herdr")
-        XCTAssertEqual(SessionsView.current("spaces", holders: []), "recent")
-    }
-
-    /// A holder hidden while another ran, now the only one there: shown, not an empty list.
-    func testHidingNeverHidesEverything() {
-        XCTAssertEqual(Holders.hiding("tmux", of: [s("herdr"), s("tmux")]), ["tmux"])
-        XCTAssertEqual(Holders.hiding("tmux", of: [s("tmux")]), [])
-        XCTAssertEqual(Holders.hiding("herdr\ntmux", of: [s("herdr"), s("tmux")]), [])
-    }
-
-    func testHiddenRoundTrips() {
-        XCTAssertEqual(Holders.hidden(Holders.raw(["tmux", "herdr"])), ["tmux", "herdr"])
-        XCTAssertEqual(Holders.hidden(""), [])
-    }
-}

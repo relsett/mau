@@ -104,7 +104,7 @@ final class MauReadmeShots: XCTestCase {
             XCTAssertTrue(row(title).waitForExistence(timeout: 60), "no row \(title)")
         }
         let tabs = element("sessions-tab")
-        if tabs.exists { tabs.buttons["tab-herdr"].tap() }
+        if tabs.exists { tabs.buttons["tab-spaces"].tap() }
         sleep(4)
         shot("01-list")
         mark("list")
