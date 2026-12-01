@@ -324,7 +324,7 @@ enum Demo {
                                seenMs: seen ? now : 0, group: space?.1 ?? (cwd as NSString).lastPathComponent,
                                space: space?.0, spaceOrder: space?.2 ?? 0)
         }
-        let list = [
+        var list = [
             info("demo:1", "claude", t("✳ Fix flaky login test on CI", "✳ Нестабильный тест логина на CI"), "/Users/me/src/mau", .blocked, 40_000, seen: false),
             info("demo:2", "codex", t("Migrate settings screen to the new design system", "Перевести экран настроек на новую дизайн-систему"), "/Users/me/src/website", .working, 5_000, seen: false),
             info("demo:11", "omp", t("Speed up search on the docs site", "Ускорить поиск по документации"), "/Users/me/src/website", .idle, 1_500_000, seen: false),
@@ -337,6 +337,17 @@ enum Demo {
             info("demo:10", "codex", t("Trip packing list", "Список вещей в поездку"), "/Users/me/notes", .idle, 900_000_000),
             info("demo:9", "claude", t("✳ Pricing page copy", "✳ Текст страницы с ценами"), "/Users/me/src/website", .idle, 10_000_000, seen: false),
         ]
+        // Two holders for the tests of their tabs (MAU_DEMO_TMUX): tmux's sessions, by its own.
+        if ProcessInfo.processInfo.environment["MAU_DEMO_TMUX"] == "1" {
+            func tmux(_ id: String, _ title: String, _ cwd: String, _ session: String, _ order: UInt32, _ ago: Int64) -> SessionInfo {
+                SessionInfo(id: id, backend: "tmux", agent: "claude", title: title, cwd: cwd, status: .idle,
+                            activityMs: now - ago, hasChat: true, lastMessageMs: now - ago, lastReplyMs: now - ago,
+                            seenMs: now, group: (cwd as NSString).lastPathComponent, space: nil, spaceOrder: order,
+                            holderGroup: session)
+            }
+            list += [tmux("demo:t1", "✳ Nightly backup script", "/Users/me/ops", "ops", 1, 600_000),
+                     tmux("demo:t2", "✳ Disk usage report", "/Users/me/ops/reports", "ops", 1, 1_200_000)]
+        }
         func msg(_ i: UInt64, _ role: Role, _ text: String) -> ChatItem {
             ChatItem(idx: i, role: role, text: text, detail: nil, atMs: at, tool: nil, clipped: false)
         }
