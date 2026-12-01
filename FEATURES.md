@@ -438,6 +438,11 @@ The composer under the chat as on the iPhone: one field (its draft kept per sess
 - Flag: `MAU_TEST_PHOTO=1` (a picture attached), `MAU_DEMO_FORM=1`
 - Tests: unit `OutboxTest` (after `OutboxTests`), `SentMessagesTest`, `ComposingTest`; UI `ComposerTest` (`sendEchoes`, `choicesAnswer`, `queuedWhileWorkingAndSendNow`, `questionForm`, `suggestions`, `attachMenu`, `photo`, `refusalAsksForWords`, `dictationReachesTheSession`, `dictationGoesOnAfterTheScreenCloses`)
 
+### Android: phone tour
+The Android app's tour on the real phone against its own Mac, as `MauPhoneTour` on the iPhone for what Android has: the list, New session looked at and cancelled, the Mac's sessions only read, and a Claude session in `~/mau-sandbox/<run>` that is sent to, queued behind, asked through a form, made to write a file, dictated to, stopped, renamed and closed; leftovers closed by `testZ_cleanup` and the script. It pairs under the test identity (`MAU_TICKET`), so the owner's pairing, drafts and list stay as they were; a test's launch keeps the list's tab and folds to itself (`AppModel.isTest`, `ListPrefs`). `scripts/phone-test-android pair` puts a fresh code on the phone's clipboard for Paste code.
+- Code: `scripts/phone-test-android`, `android/app/src/androidTest/java/com/relsett/mau/PhoneTour.kt`, `PhoneClip.kt`, `Ui.kt` (`model`, `settle`), `MauApplication.kt` (`current`), `ui/SessionsScreen.kt` (test prefs), `.claude/skills/phone-test/SKILL.md` (Android)
+- Tests: `PhoneTour` (`testA_list`, `testB_newSessionSheet`, `testC_readSessions`, `testD_sandboxClaude`, `testZ_cleanup`; skipped without `-e ticket`)
+
 ### iOS build, website & assets
 Rust core xcframework + Swift bindings, XcodeGen project; landing page and privacy policy (GitHub Pages); license, CLA, SECURITY.md, notices; icon candidates from OpenRouter.
 - Code: `scripts/build-ios-core`, `ios/project.yml`, `core/uniffi-bindgen.rs`, `docs/`, `ios/AppStore/listing.md` (store texts EN/RU, privacy answers, review notes), `ios/App/PrivacyInfo.xcprivacy`, `LICENSE`, `CLA.md`, `SECURITY.md`, `THIRD_PARTY_NOTICES`, `scripts/icon-gen`

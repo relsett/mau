@@ -1,0 +1,129 @@
+#!/bin/bash -e
+# The Android app's tour (PhoneTour) on the real phone against this Mac, as scripts/phone-test
+# runs the iPhone's: the Mac's sessions only read, everything that writes in a session it starts
+# in ~/mau-sandbox/<run> and closes again.
+#
+#   scripts/phone-test-android [-b] [<test>[,<test>…]] [run=<name>] [sessions=<n>]
+#     -b          build the app and its tests first (always when they are not built yet)
+#     <test>      PhoneTour methods (testA_list,testD_sandboxClaude); all of them by default
+#     run=<name>  the sandbox folder, ~/mau-sandbox/<name> (default: android-<date>)
+#     sessions=n  how many of the Mac's sessions testC reads (3)
+#   scripts/phone-test-android pair
+#     a new code from `mau pair` on the phone's clipboard: then on the phone, Mau → Scan QR →
+#     Paste code pairs the owner's own identity (the tour itself never touches it)
+#
+# The tour pairs under the app's test identity with a code of this Mac's, kept in
+# ~/.config/mau/android-tour-ticket (FRESH=1 takes a new one: the first run, or after `mau forget`).
+# Out, in build/phone-android/<name>/: tour.log (the TOUR lines, notes among them), am.log (the
+# runner's output) and shots/ (every screen, in order). Afterwards every Herdr pane still open in
+# the run's sandbox folder is closed (only those).
+#
+# The phone: USB, screen on and unlocked (Developer options → Stay awake); the first one that is
+# not an emulator, or ANDROID_SERIAL.
+cd "$(dirname "$0")/.."
+ROOT=$PWD
+export JAVA_HOME=${JAVA_HOME:-/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home}
+export ANDROID_HOME=${ANDROID_HOME:-$HOME/Library/Android/sdk}
+MAU=${MAU:-$(command -v mau || echo "$HOME/.local/bin/mau")}
+APK=android/app/build/outputs/apk/debug/app-debug.apk
+TESTS=android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+RUNNER=com.relsett.mau.test/androidx.test.runner.AndroidJUnitRunner
+# The phone, not an emulator, unless ANDROID_SERIAL says otherwise.
+export ANDROID_SERIAL=${ANDROID_SERIAL:-$(adb devices | awk -F'\t' '$2 == "device" && $1 !~ /^emulator-/ {print $1; exit}')}
+[ -n "$ANDROID_SERIAL" ] || { echo "no phone on USB (adb devices)"; exit 1; }
+
+# A fresh code from `mau pair` (valid 3 minutes, for one phone); the QR it draws is not needed.
+code() {
+  local out; out=$(mktemp); chmod 600 "$out"
+  "$MAU" pair > "$out" 2>&1 &
+  local pid=$! c=""
+  for _ in $(seq 20); do c=$(grep -o 'mau1:[^ ]*' "$out" | head -1); [ -n "$c" ] && break; sleep 0.5; done
+  rm -f "$out"
+  # It waits for a phone; the code is out, so it need not.
+  kill $pid 2>/dev/null || true
+  [ -n "$c" ] || { echo "no code from $MAU pair" >&2; exit 1; }
+  echo "$c"
+}
+
+build() {
+  if [ "$1" != 1 ] && [ -f "$APK" ] && [ -f "$TESTS" ]; then return 0; fi
+  echo "building…"
+  (cd android && ./gradlew -q assembleDebug assembleDebugAndroidTest)
+}
+
+install() {
+  adb shell input keyevent KEYCODE_WAKEUP
+  adb shell wm dismiss-keyguard
+  # -r keeps the app's data (its pairing): never uninstall it.
+  adb install -r "$APK" >/dev/null
+  adb install -r "$TESTS" >/dev/null
+}
+
+if [ "$1" = pair ]; then
+  build 0; install
+  c=$(code)
+  adb shell am instrument -w -e clip "$c" -e class com.relsett.mau.PhoneClip $RUNNER | grep -q "^OK" \
+    || { echo "could not put the code on the phone's clipboard"; exit 1; }
+  echo "The code is on the phone's clipboard for 3 minutes: open Mau, Scan QR, Paste code."
+  exit 0
+fi
+
+B=0
+if [ "$1" = -b ]; then B=1; shift; fi
+SEL=""; RUN="android-$(date +%m%d-%H%M)"; SESSIONS=3
+for a in "$@"; do
+  case $a in
+    run=*) RUN=${a#run=} ;;
+    sessions=*) SESSIONS=${a#sessions=} ;;
+    *) SEL=$a ;;
+  esac
+done
+t0=$(date +%s)
+build $B
+install
+t1=$(date +%s)
+
+TICKET_FILE=$HOME/.config/mau/android-tour-ticket
+if [ "${FRESH:-0}" = 1 ] || [ ! -s "$TICKET_FILE" ]; then
+  mkdir -p "$(dirname "$TICKET_FILE")"
+  (umask 077; code > "$TICKET_FILE")
+fi
+SANDBOX=$HOME/mau-sandbox/$RUN
+mkdir -p "$SANDBOX"
+
+CLASS=com.relsett.mau.PhoneTour
+if [ -n "$SEL" ]; then
+  CLASS=$(echo "$SEL" | tr ',' '\n' | sed "s/^/com.relsett.mau.PhoneTour#/" | paste -sd, -)
+fi
+NAME=$(echo "${SEL:-PhoneTour}" | tr ',' '+' | cut -c1-120)
+OUT=$ROOT/build/phone-android/$NAME
+rm -rf "$OUT"; mkdir -p "$OUT/shots"
+SHOTS=/sdcard/Android/data/com.relsett.mau/files/shots
+adb shell rm -rf "$SHOTS" >/dev/null 2>&1 || true
+adb logcat -c
+echo "tour: ${SEL:-all} in $SANDBOX"
+set +e
+adb shell am instrument -w -r -e class "$CLASS" -e ticket "$(cat "$TICKET_FILE")" -e sandbox "$SANDBOX" \
+  -e sessions "$SESSIONS" -e shots 1 $RUNNER > "$OUT/am.log" 2>&1
+set -e
+adb logcat -d -s TOUR:I | sed -E 's/^.* TOUR *: //' > "$OUT/tour.log"
+adb pull "$SHOTS/." "$OUT/shots" >/dev/null 2>&1 || true
+
+# What the tour left in its sandbox: closed (only panes whose folder is the run's).
+if command -v herdr >/dev/null; then
+  herdr pane list 2>/dev/null | python3 -c '
+import json, sys
+root = sys.argv[1]
+for p in json.load(sys.stdin)["result"]["panes"]:
+    cwd = (p.get("cwd") or "").rstrip("/")
+    if cwd == root or cwd.startswith(root + "/"):
+        print(p["pane_id"])
+' "$SANDBOX" | while read -r pane; do herdr pane close "$pane" >/dev/null && echo "closed the pane $pane left in the sandbox"; done
+fi
+
+grep -E "^INSTRUMENTATION_STATUS: test=|^INSTRUMENTATION_STATUS_CODE: -[24]|^OK|^FAILURES|^Tests run" "$OUT/am.log" \
+  | sed 's/INSTRUMENTATION_STATUS: //' | uniq
+grep -E "^ +NOTE" "$OUT/tour.log" | sed -E "s/^ +//" || echo "no notes"
+echo "shots: $OUT/shots ($(ls "$OUT/shots" | wc -l | tr -d ' ')), log: $OUT/tour.log"
+echo "time: build and install $((t1 - t0)) s, tour $(( $(date +%s) - t1 )) s"
+grep -q "^OK (" "$OUT/am.log"
