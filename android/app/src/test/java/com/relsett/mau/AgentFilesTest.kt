@@ -6,13 +6,14 @@ import com.relsett.mau.core.Completion
 import com.relsett.mau.core.Dir
 import com.relsett.mau.core.FormAnswer
 import com.relsett.mau.core.MauException
-import com.relsett.mau.core.ModelInfo
+import com.relsett.mau.core.Heard
 import com.relsett.mau.core.PastSession
 import com.relsett.mau.core.Progress
 import com.relsett.mau.core.RemoteFile
 import com.relsett.mau.core.Role
 import com.relsett.mau.core.SessionListener
 import com.relsett.mau.core.Space
+import com.relsett.mau.core.TranscribeListener
 import com.relsett.mau.core.Tool
 import com.relsett.mau.core.ToolState
 import com.relsett.mau.core.Watcher
@@ -116,8 +117,7 @@ class AgentFilesTest {
         override suspend fun dir(path: String): Dir = Dir(path, emptyList())
         override suspend fun recent(): List<PastSession> = emptyList()
         override suspend fun newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, host: String?) = ""
-        override suspend fun modelInfo(name: String): ModelInfo = throw MauException.Unreachable()
-        override suspend fun fetchModelFile(name: String, path: String, offset: ULong, dest: String, progress: Progress): ULong = 0u
+        override suspend fun transcribe(path: String, session: String, languages: List<String>, listener: TranscribeListener): Heard = throw MauException.Unreachable()
         override suspend fun keepDictation(id: String, at: Long, text: String, engine: String, path: String) {}
     }
 

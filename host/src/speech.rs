@@ -182,7 +182,7 @@ fn padded(take: &[f32]) -> std::borrow::Cow<'_, [f32]> {
 }
 
 /// Whisper invents these on silence or noise; they are never what was said. The same list as
-/// the apps' (`Voice.swift`, `Whisper.kt`): the computer's text arrives clean.
+/// the apps' (`Voice.swift`, Android's `Speech` in `Voice.kt`): the computer's text arrives clean.
 const HALLUCINATIONS: &[&str] = &[
     "продолжение следует",
     "субтитры сделал dimatorzok",

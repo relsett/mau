@@ -4,5 +4,5 @@ local.properties
 # scripts/build-android-core
 /app/src/main/generated/
 /app/src/main/jniLibs/
-# scripts/build-android-whisper
+# What the removed scripts/build-android-whisper left: delete android/app/src/main/whisperLibs.
 /app/src/main/whisperLibs/

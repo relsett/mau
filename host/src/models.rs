@@ -404,8 +404,8 @@ mod tests {
 
     #[test]
     fn the_pinned_files() {
-        // What each phone expects of the whole: `LocalWhisper.size` in ios/App/Voice.swift and
-        // `LocalWhisper.SIZE` in android/…/LocalWhisper.kt.
+        // What each expects of the whole: `LocalWhisper.size` in ios/App/Voice.swift, and the
+        // host's own Whisper (`speech::MODEL`).
         let totals = [("openai_whisper-large-v3-v20240930_626MB", 626_718_238), ("ggml-large-v3-turbo-q8_0", 874_188_075)];
         assert_eq!(VARIANTS.len(), totals.len());
         for (v, (name, total)) in VARIANTS.iter().zip(totals) {

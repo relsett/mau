@@ -145,7 +145,7 @@ private fun Workspace(model: AppModel) {
         composable(Routes.SETTINGS) {
             SettingsScreen(model, back = { nav.popUntil(Routes.SETTINGS) }, open = { nav.navigate(it) })
         }
-        composable(Routes.VOICE) { VoiceSettingsScreen(model, back = { nav.popUntil(Routes.VOICE) }) }
+        composable(Routes.VOICE) { VoiceSettingsScreen(back = { nav.popUntil(Routes.VOICE) }) }
         composable(Routes.COMPUTERS) {
             ComputersScreen(
                 model,

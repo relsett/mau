@@ -7,11 +7,12 @@ import com.relsett.mau.core.Choice
 import com.relsett.mau.core.Completion
 import com.relsett.mau.core.Dir
 import com.relsett.mau.core.FormAnswer
+import com.relsett.mau.core.Heard
 import com.relsett.mau.core.Limit
 import com.relsett.mau.core.MauException
-import com.relsett.mau.core.ModelInfo
 import com.relsett.mau.core.PastSession
 import com.relsett.mau.core.Progress
+import com.relsett.mau.core.TranscribeListener
 import com.relsett.mau.core.RemoteFile
 import com.relsett.mau.core.Role
 import com.relsett.mau.core.SessionInfo
@@ -217,10 +218,12 @@ class DemoBackend(
     override suspend fun newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, host: String?) =
         "demo:" + UUID.randomUUID().toString().take(4)
 
-    // Out of reach, as on iOS; a UI test's MAU_DEMO_MODEL plays the download (DemoModel.kt).
-    override suspend fun modelInfo(name: String): ModelInfo = DemoModel.info(name)
-    override suspend fun fetchModelFile(name: String, path: String, offset: ULong, dest: String, progress: Progress): ULong =
-        DemoModel.fetch(name, path, offset, dest, progress)
+    /** The demo's computer "reads" every take as the same request, after a moment. */
+    override suspend fun transcribe(path: String, session: String, languages: List<String>, listener: TranscribeListener): Heard {
+        listener.transcribing()
+        delay(1_200)
+        return Heard(Demo.t(ru, "Run the tests again and tell me which ones failed.", "Запусти тесты ещё раз и скажи, какие упали."), if (ru) "ru" else "en")
+    }
     override suspend fun keepDictation(id: String, at: Long, text: String, engine: String, path: String) = throw MauException.Unreachable()
 
     companion object {
