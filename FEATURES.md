@@ -60,15 +60,15 @@ Drafts, unsent messages, read marks and cached chats are kept per Mac, pruned wh
 
 ## Sessions list
 
-### Workspaces tab: grouped list
-Sessions grouped by Herdr workspace (sidebar order; the app says "workspace", as Herdr does) or tmux folder; waiting ones on top, their card tinted orange and saying "Waiting for an answer"; untouched 3 days fold into "Inactive"; project groups fold; search over all sessions. Paired with nothing running yet: "No agents yet", how one appears (start Claude Code or Codex in Herdr or tmux), and Start agent, which opens the New session sheet.
-- Code: `ios/App/SessionsView.swift`, `ios/App/SessionList.swift`, `host/src/sessions.rs`
-- Protocol: `WatchSessions` → `Event::Sessions` (`SessionInfo.group/space/space_order`)
-- Flag: `MAU_DEMO_EMPTY=1` (debug): the demo with no sessions, for the empty state
-- Tests: UI `test1_listOpensSessionInChat`, `test15_search`, `test31_projectFolds`, `MauDemoTests.testEmptyListAfterPairing` (EN and RU), `MauDemoShots.testOlder`, `MauPhoneTour.testA_list`
+### Holder tabs: grouped list
+After Recent, a tab for each holder the sessions are in (`SessionInfo.backend`: Herdr, Codex, tmux, in that order; a holder with no agent sessions has no tab). A holder's tab holds only its sessions, grouped its own way: Herdr by workspace (sidebar order; the app says "workspace", as Herdr does), tmux by its session (`holder_group`, in the order tmux made them); from an older host, by Herdr space, else by folder. Waiting ones on top, their card tinted orange and saying "Waiting for an answer"; untouched 3 days fold into "Inactive"; groups fold; search within the tab. "Workspaces" picked before the tabs opens the first holder's. Settings → Sessions (only with more than one holder) hides a holder: its tab and its sessions in Recent; the last one shown can't be hidden. Paired with nothing running yet: "No agents yet", how one appears (start Claude Code or Codex in Herdr or tmux), and Start agent, which opens the New session sheet.
+- Code: `ios/App/SessionsView.swift` (`groups`, `current`, `tabPicker`), `ios/App/Holders.swift`, `ios/App/SettingsView.swift` (Sessions), `ios/App/SessionList.swift`, `host/src/sessions.rs`, `host/src/tmux.rs` (`parse_panes`)
+- Protocol: `WatchSessions` → `Event::Sessions` (`SessionInfo.backend/group/space/space_order/holder_group`)
+- Flag: `MAU_DEMO_EMPTY=1` (debug): the demo with no sessions, for the empty state; `MAU_DEMO_TMUX=1`: two tmux sessions besides Herdr's, for the tabs
+- Tests: proto.rs `holder_group_is_optional_both_ways`; tmux.rs `panes_carry_their_tmux_session`; `HoldersTests`; UI `MauDemoTests.testRecentAndWorkspaces`, `testHolderTabs`, `test1_listOpensSessionInChat`, `test15_search`, `test31_projectFolds`, `MauDemoTests.testEmptyListAfterPairing` (EN and RU), `MauDemoShots.testOlder`, `MauPhoneTour.testA_list`
 
 ### Recent tab
-Sessions sorted by last message, with the time on the card; a session with a question waits on top. The first tab, on the left, and the one the app opens with (Workspaces is on the right); the two tabs are a large switch of the app's own, not the system's small segmented control.
+Sessions sorted by last message, with the time on the card; a session with a question waits on top. The first tab, on the left, and the one the app opens with (the holders' tabs follow it); the tabs are a large switch of the app's own, not the system's small segmented control.
 - Code: `ios/App/SessionsView.swift` (`Tab.recent`, `isRecent`, `recentOrder`, `tabPicker`)
 - Protocol: `SessionInfo.last_message_ms`
 - Tests: unit `testRecentPutsQuestionsOnTop`; UI `MauDemoTests.testRecentAndWorkspaces`
