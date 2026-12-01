@@ -1,5 +1,6 @@
 import ActivityKit
 import Foundation
+import UserNotifications
 
 /// The Mac, played: "Try the demo" on the pairing screen (Mau without a Mac, for App Review
 /// and the curious), and in debug builds MAU_DEMO=1 for screenshots, layout checks and UI tests.
@@ -231,17 +232,27 @@ final class DemoBackend: Backend {
         // "demo:1/demo:1#toolu_demo" opens the session, then its subagent.
         if let open = env["MAU_DEMO_OPEN"] { model.path = open.split(separator: "/").map(String.init) }
         if env["MAU_DEMO_LIVE"] == "1" {
+            // The demo's own sessions, sealed as the Mac seals them (the widget opens only that).
             let now = Date().timeIntervalSince1970
+            let seal = PushKey.demoSeal
             let rows = [
-                MauAttributes.Row(id: "demo:1", title: "Fix flaky login test on CI", status: "blocked", detail: "Do you want to proceed?", since: now - 40),
-                MauAttributes.Row(id: "demo:2", title: "Migrate settings screen", status: "working", detail: nil, since: now - 312),
-                MauAttributes.Row(id: "demo:3", title: "Release notes", status: "done", detail: nil, since: now - 900),
+                MauAttributes.Row(id: "demo:1", title: seal(Demo.t("Fix flaky login test on CI", "Нестабильный тест логина на CI")), status: "blocked",
+                                  detail: seal("Do you want to make this edit to LoginTests.swift?"), since: now - 40),
+                MauAttributes.Row(id: "demo:2", title: seal(Demo.t("Migrate settings screen to the new design system", "Перевести экран настроек на новую дизайн-систему")),
+                                  status: "working", detail: nil, since: now - 312),
+                MauAttributes.Row(id: "demo:3", title: seal(Demo.t("Release notes", "Заметки к выпуску")), status: "done", detail: nil, since: now - 900),
             ]
-            do {
-                _ = try Activity.request(attributes: MauAttributes(), content: .init(state: .init(rows: rows), staleDate: nil))
-                AppModel.log.notice("demo live activity started")
-            } catch {
-                AppModel.log.notice("demo live activity: \(error.localizedDescription, privacy: .public)")
+            Task {
+                // The store's lock screen shows a notification beside it (scripts/readme-shots).
+                _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
+                // One at a time: a demo launched again ends the one before.
+                for old in Activity<MauAttributes>.activities { await old.end(nil, dismissalPolicy: .immediate) }
+                do {
+                    _ = try Activity.request(attributes: MauAttributes(), content: .init(state: .init(rows: rows), staleDate: nil))
+                    AppModel.log.notice("demo live activity started")
+                } catch {
+                    AppModel.log.notice("demo live activity: \(error.localizedDescription, privacy: .public)")
+                }
             }
         }
         if let d = env["MAU_DEMO_DICTATION"] { Dictation.shared.demo(d, for: model.path.last ?? "demo:2") }

@@ -144,6 +144,18 @@ enum PushKey {
         return data
     }
 
+    #if DEBUG
+    /// The demo's Live Activity (Demo.swift, MAU_DEMO_LIVE): `text` sealed as the Mac seals what
+    /// it pushes, with this phone's key, or with one made for the demo when there is none, so
+    /// the widget opens it as it opens the Mac's.
+    static func demoSeal(_ text: String) -> String {
+        guard let key = read(fresh: true) ?? hex(for: "mau1:" + String(repeating: "d", count: 64)).flatMap({ _ in read(fresh: true) }),
+              let box = try? AES.GCM.seal(Data(text.utf8), using: SymmetricKey(data: key)).combined else { return text }
+        share(key)
+        return "e:" + box.base64EncodedString()
+    }
+    #endif
+
     /// Opens base64 of nonce | ciphertext | tag, with the key as stored now (an extension's
     /// process outlives a key the app replaced or deleted).
     static func open(_ sealed: String) -> Data? {
