@@ -758,15 +758,23 @@ class Voice private constructor(context: Context, private val launch: Launch) {
         debugTranscribed = true
         val out = File(external, "transcribe.txt")
         scope.launch {
-            val started = System.currentTimeMillis()
-            val heard = runCatching {
-                withContext(Dispatchers.IO) {
-                    app.backend.transcribe(wav.path, HostID.qualify("debug", null), Dictation.phoneLanguages(), object : TranscribeListener {
-                        override fun preparing(done: ULong, total: ULong) {}
-                        override fun transcribing() {}
-                    })
+            var started = System.currentTimeMillis()
+            var heard: Result<com.relsett.mau.core.Heard>
+            // The computer may not be there yet (a launch that pairs first): asked again for a while.
+            var tries = 0
+            do {
+                if (tries > 0) delay(3_000)
+                started = System.currentTimeMillis()
+                heard = runCatching {
+                    withContext(Dispatchers.IO) {
+                        app.backend.transcribe(wav.path, HostID.qualify("debug", null), Dictation.phoneLanguages(), object : TranscribeListener {
+                            override fun preparing(done: ULong, total: ULong) {}
+                            override fun transcribing() {}
+                        })
+                    }
                 }
-            }
+                val e = heard.exceptionOrNull()
+            } while (++tries < 20 && (e is MauException.Unreachable || e is MauException.Unpaired))
             val ms = System.currentTimeMillis() - started
             val line = heard.fold({ "${it.language}\t${ms} ms\t${it.text}" }, { "failed\t${ms} ms\t${it.javaClass.simpleName}: ${it.message}" })
             runCatching { out.writeText(line + "\n") }
