@@ -924,6 +924,98 @@ final class MauUITests: XCTestCase {
         XCTAssertTrue(element("start").exists, "not back on the new session")
         app.buttons["Cancel"].firstMatch.tap()
     }
+
+    /// The agent finishes while the list is on screen: its card's cat goes from reading to
+    /// dozing and keeps moving, in Recent (where the card stays and changes in place) as in
+    /// Workspaces (where it moves to New replies); also when it finished while the app was away.
+    func test37_dozingCatMovesInRecent() {
+        for (tab, away) in [("tab-recent", false), ("tab-recent", true), ("tab-spaces", false)] {
+            let button = element(tab)
+            XCTAssertTrue(button.waitForExistence(timeout: long), "no \(tab)")
+            button.tap()
+            openFakeSession()
+            send("work 4")
+            XCTAssertTrue(element("working").waitForExistence(timeout: long))
+            app.navigationBars.buttons.element(boundBy: 0).tap()
+            if away {
+                sleep(1)
+                XCUIDevice.shared.press(.home)
+                sleep(10)
+                app.activate()
+            }
+            let row = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier == 'session-row' AND label CONTAINS 'Fake session'")).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 10))
+            let finished = NSPredicate(format: "label CONTAINS 'Finished' OR label CONTAINS 'Закончено'")
+            expectation(for: finished, evaluatedWith: row)
+            waitForExpectations(timeout: long)
+            sleep(2)
+            XCTAssertTrue(moves(row), "the dozing cat stands still in \(tab)")
+            // Read again, for the next round and the next test.
+            row.tap()
+            XCTAssertTrue(composer.waitForExistence(timeout: 10))
+            app.navigationBars.buttons.element(boundBy: 0).tap()
+        }
+    }
+
+    /// In Recent the card of an agent that finishes moves up over a newer one: its cat dozes
+    /// and keeps moving after the move.
+    func test38_dozingCatMovesAfterMovingUp() {
+        let tabButton = element("tab-recent")
+        XCTAssertTrue(tabButton.waitForExistence(timeout: long))
+        tabButton.tap()
+        let rows = app.descendants(matching: .any).matching(identifier: "session-row")
+        XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: long))
+        let fakeID = rows.firstMatch.value as? String ?? ""
+        XCTAssertFalse(fakeID.isEmpty, "rows carry no id")
+        // A second session (B), started here.
+        app.buttons["new-session"].tap()
+        XCTAssertTrue(element("folder-row").waitForExistence(timeout: long), "no folders")
+        let tag = token("second")
+        let prompt = element("prompt")
+        prompt.tap()
+        prompt.typeText(tag)
+        app.buttons["start"].tap()
+        XCTAssertTrue(text(containing: "ECHO: \(tag)").waitForExistence(timeout: long), "B did not answer")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        func row(_ id: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'session-row' AND value == %@", id)).firstMatch
+        }
+        XCTAssertTrue(rows.element(boundBy: 1).waitForExistence(timeout: long), "B is not in the list")
+        let bID = (0..<rows.count).compactMap { rows.element(boundBy: $0).value as? String }.first { $0 != fakeID } ?? ""
+        // A works for a while; meanwhile B gets the newest message, so A is below B …
+        row(fakeID).tap()
+        send("work 20")
+        XCTAssertTrue(element("working").waitForExistence(timeout: long))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        row(bID).tap()
+        let ping = token("ping")
+        send(ping)
+        XCTAssertTrue(text(containing: "ECHO: \(ping)").waitForExistence(timeout: long))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(row(fakeID).waitForExistence(timeout: 10))
+        // … until it finishes and its reply puts it on top.
+        let finished = NSPredicate(format: "label CONTAINS 'Finished' OR label CONTAINS 'Закончено'")
+        expectation(for: finished, evaluatedWith: row(fakeID))
+        waitForExpectations(timeout: long)
+        sleep(2)
+        XCTAssertEqual(rows.firstMatch.value as? String, fakeID, "A did not move to the top")
+        XCTAssertTrue(moves(row(fakeID)), "the dozing cat stands still after moving up")
+        row(fakeID).tap()
+        XCTAssertTrue(composer.waitForExistence(timeout: 10))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+    }
+
+    /// The element's picture changes within `seconds` (a cat that moves).
+    private func moves(_ e: XCUIElement, seconds: Double = 5) -> Bool {
+        let first = e.screenshot().pngRepresentation
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline {
+            usleep(250_000)
+            if e.screenshot().pngRepresentation != first { return true }
+        }
+        return false
+    }
     // MARK: Several computers (SECOND=1 scripts/test-ios)
 
     /// A second computer's session is in the same list, under that computer's name, and a
