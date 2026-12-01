@@ -133,7 +133,7 @@ class AppModel(
         // from "Add computer" (added as another, it would be listed twice and share its data).
         val isPrimary = mac == list.storage?.mac || mac == connection.ticket.value?.let(Tickets::host)
         if ((addingHost.value && !isPrimary) || _extras.value.any { it.host == mac }) {
-            addHost(ticket, code.name)
+            addHost(ticket, code.name, fromAdd = addingHost.value)
             return
         }
         addingHost.value = false
@@ -160,6 +160,8 @@ class AppModel(
         if (!rescan && back.ticket == null) connection.forgetIdentity() else if (!rescan) connection.useNextIdentity()
         list.use(storage(mac))
         primaryList = null
+        // The other computers' sessions stay in the list.
+        publish()
         // The computer to go back to stays linked, for `leave` once the new one lets the phone in.
         val handOver = switching == null && back.ticket != null
         val (connected, old) = if (handOver) connection.connectHandingOver(ticket) else connection.connect(ticket) to null
@@ -174,6 +176,7 @@ class AppModel(
             connection.dropNextIdentity()
             list.use(current)
             primaryList = null
+            publish()
             return
         }
         // A third code while switching: the computer switched to until now is given up.
@@ -226,6 +229,7 @@ class AppModel(
         val refused = list.storage
         list.use(back.storage)
         primaryList = null
+        publish()
         if (refused?.mac != back.storage?.mac) refused?.wipe()
         back.link?.let { it.stop(); it.close() }
         connection.dropNextIdentity()
@@ -249,7 +253,9 @@ class AppModel(
 
     private fun newExtra(ticket: String, name: String): ExtraHost {
         val host = Tickets.host(ticket) ?: ""
-        return ExtraHost(ticket, name, Connection(platform?.secrets, scope, ExtraHost.account(host)), storage(host))
+        // A test's other computers too have identities of their own, apart from the owner's.
+        val account = if (testMode) "phone-key.test.$host" else ExtraHost.account(host)
+        return ExtraHost(ticket, name, Connection(platform?.secrets, scope, account), storage(host))
     }
 
     /** Links a computer besides the primary: its list joins the merged one, the backend sends its sessions' requests to it. */
@@ -273,7 +279,8 @@ class AppModel(
     }
 
     /** The computer scanned last, waiting for it to let the phone in (new: dropped if it does not). */
-    private data class Pending(val host: String, val new: Boolean)
+    /** `fromAdd`: scanned on "Add computer" (not the pairing screen, by a code of one already added). */
+    private data class Pending(val host: String, val new: Boolean, val fromAdd: Boolean)
     private var pending: Pending? = null
     private var pendingTimeout: Job? = null
 
@@ -299,36 +306,48 @@ class AppModel(
                 h.forget()
             }
             pairingError.value = error
-            addingHost.value = true
+            if (p.fromAdd) addingHost.value = true
         } else {
             pairingError.value = null
-            connectedHost.value = h?.name?.value
+            // The pairing screen of "Add computer" says so until it closes.
+            if (p.fromAdd) connectedHost.value = h?.name?.value
+        }
+    }
+
+    /** Stops waiting for the computer scanned last, saying nothing: a new one is not kept. */
+    private fun giveUp(p: Pending) {
+        pending = null
+        pendingTimeout?.cancel()
+        if (p.new) _extras.value.firstOrNull { it.host == p.host }?.let { h ->
+            drop(h)
+            h.forget()
         }
     }
 
     /** Adds the computer whose code `ticket` is, besides the primary. One already added pairs again instead. */
-    private fun addHost(ticket: String, name: String?) {
+    private fun addHost(ticket: String, name: String?, fromAdd: Boolean) {
         val host = Tickets.host(ticket) ?: return
         pairingError.value = null
         _extras.value.firstOrNull { it.host == host }?.let { h ->
             name?.let(h::rename)
-            waitFor(host, h.name.value, new = false)
+            waitFor(host, h.name.value, new = false, fromAdd)
             h.connect(ticket)
             saveHosts()
             return
         }
         val h = newExtra(ticket, name ?: platform?.extraName ?: "")
-        waitFor(host, h.name.value, new = true)
+        waitFor(host, h.name.value, new = true, fromAdd)
         attach(h)
         saveHosts()
     }
 
     /** The pairing screen stays up, saying it is connecting, until the computer answers. */
-    private fun waitFor(host: String, name: String, new: Boolean) {
-        pending?.let { if (it.host != host) settle(it.host, null) }
-        pending = Pending(host, new)
+    private fun waitFor(host: String, name: String, new: Boolean, fromAdd: Boolean) {
+        // Another code scanned meanwhile: the one before is given up (it never answered).
+        pending?.let { if (it.host != host) giveUp(it) }
+        pending = Pending(host, new, fromAdd)
         _connectingHost.value = name
-        addingHost.value = true
+        if (fromAdd) addingHost.value = true
         pendingTimeout?.cancel()
         pendingTimeout = scope.launch {
             delay(admissionMs)
@@ -336,16 +355,16 @@ class AppModel(
         }
     }
 
+    /** "Add computer": the pairing screen over the sessions, fresh. */
+    fun startAdding() {
+        connectedHost.value = null
+        pairingError.value = null
+        addingHost.value = true
+    }
+
     /** Stops waiting for a computer scanned (the pairing screen's Cancel): a new one is not kept. */
     fun cancelAdding() {
-        pending?.let { p ->
-            pending = null
-            pendingTimeout?.cancel()
-            if (p.new) _extras.value.firstOrNull { it.host == p.host }?.let { h ->
-                drop(h)
-                h.forget()
-            }
-        }
+        pending?.let(::giveUp)
         _connectingHost.value = null
         connectedHost.value = null
         pairingError.value = null
@@ -375,10 +394,10 @@ class AppModel(
     fun forgetHost(h: ExtraHost) {
         val link = h.connection.detach()
         drop(h)
-        scope.launch {
-            link?.let { leave(it) }
-            h.forget()
-        }
+        // Its key and cache go now (the link let go still holds the key for its `leave`): added
+        // again meanwhile, the computer's new pairing is not undone when the leave ends.
+        h.forget()
+        link?.let { scope.launch { leave(it) } }
     }
 
     /** Takes a computer out of the list and the routes (its key and cache go with `forget`). */
@@ -443,11 +462,36 @@ class AppModel(
         saveHosts()
     }
 
+    /** The kept list could not be read at launch: nothing is written over it until it can. */
+    private var hostsUnread = false
+
     private fun saveHosts() {
         val secrets = platform?.secrets ?: return
-        if (testMode) return
+        if (testMode || hostsUnread) return
         val file = HostsFile(keptPrimary, _primaryName.value, _extras.value.map { HostsFile.Extra(it.ticket, it.name.value) })
         secrets.write(file.encode(), HostsFile.ACCOUNT)
+    }
+
+    /**
+     * The computers kept from before. Unreadable (the Keystore failing for a moment), it is tried
+     * again on wake; what was paired meanwhile stays, and the kept ones join it.
+     */
+    private fun loadHosts() {
+        val secrets = platform?.secrets ?: return
+        val kept = try {
+            HostsFile.decode(secrets.read(HostsFile.ACCOUNT))
+        } catch (e: SecretStore.Unavailable) {
+            hostsUnread = true
+            return
+        }
+        hostsUnread = false
+        if (connection.ticket.value == null && switching == null) {
+            kept.primaryName?.let { _primaryName.value = it }
+            keptPrimary = kept.primary
+            kept.primary?.let(::start)
+        }
+        for (e in kept.extras) if (_extras.value.none { it.host == Tickets.host(e.ticket) }) attach(newExtra(e.ticket, e.name))
+        if (connection.ticket.value != keptPrimary || kept.extras.size != _extras.value.size) saveHosts()
     }
 
     /** Connects to the primary in `ticket` with its data as kept. */
@@ -460,6 +504,7 @@ class AppModel(
     // App life
 
     fun wake() {
+        if (hostsUnread) loadHosts()
         _extras.value.forEach { it.connection.wake() }
         connection.wake()
     }
@@ -504,7 +549,8 @@ class AppModel(
             val noBackup = context.noBackupFilesDir
             val platform = Platform(
                 SecretStore.keystore(noBackup),
-                MacStorage.root(noBackup),
+                // A test's computers keep their data apart from the owner's.
+                if (launch.testMode) java.io.File(noBackup, "test-macs") else MacStorage.root(noBackup),
                 context.getString(R.string.host_default),
                 context.getString(R.string.server_default),
             )
@@ -523,11 +569,7 @@ class AppModel(
                 }
                 launch.ticket2?.let { t -> m.attach(m.newExtra(Tickets.parse(t)!!.ticket, launch.ticket2Name ?: platform.extraName)) }
             } else {
-                val kept = HostsFile.decode(runCatching { platform.secrets.read(HostsFile.ACCOUNT) }.getOrNull())
-                kept.primaryName?.let { m._primaryName.value = it }
-                m.keptPrimary = kept.primary
-                kept.primary?.let(m::start)
-                for (e in kept.extras) m.attach(m.newExtra(e.ticket, e.name))
+                m.loadHosts()
             }
             m.watchNetwork(context)
             return m
@@ -539,14 +581,17 @@ class AppModel(
         val cm = context.getSystemService(ConnectivityManager::class.java) ?: return
         val main = Handler(Looper.getMainLooper())
         val callback = object : ConnectivityManager.NetworkCallback() {
-            // The first is the network there already: nothing changed.
-            private var first = true
+            // The network there already is reported at once: that is not a change. One that
+            // comes after none (the app started offline) is.
+            private var last: Network? = cm.activeNetwork
 
             override fun onAvailable(network: Network) {
-                if (first) first = false else main.post { networkChanged() }
+                if (network != last) main.post { networkChanged() }
+                last = network
             }
 
             override fun onLost(network: Network) {
+                if (network == last) last = null
                 main.post { networkChanged() }
             }
         }
