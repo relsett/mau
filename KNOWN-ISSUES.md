@@ -119,6 +119,15 @@ notes in every step. Run the tour after the UI suite with `FRESH=1`; then it pas
 - Code: `android/app/src/main/java/com/relsett/mau/AppModel.kt` (`forget`, `"phone-key.test"`),
   `Connection.kt` (`forgetIdentity`), `ComputersTest.kt`, `scripts/phone-test-android`.
 
+### Four watch UI tests fail on main and develop
+`scripts/test-watch`: testB_phoneAwaySaysSoAfterTwoMisses (no "not reachable" in 20 s),
+testC_noMacSaysHowToPair (no "Pair iPhone"), testD_aLostMacSaysHowOldTheListIs (the line reads
+"Can't reach the computer., Updated 10 min ago", the test wants "No connection to the Mac") and
+testE_aChatStillLoadingShowsASpinner (no `chat-loading`). A, F and G pass. The tests look older
+than the watch's words now; nothing under `ios/Watch` differs between main and develop.
+- Seen: watch simulator 2026-12-02 (develop 61b1130 and main 198f3da, the same four).
+- Code: `ios/WatchUITests/MauWatchUITests.swift`, `ios/Watch/`.
+
 ### `test99_forgetTheMacRevokesThePhone` fails with `SECOND=1`
 With a second computer paired (`SECOND=1 scripts/test-ios`, needed for test39 and test40),
 forgetting the first leaves the list of the second, not the pairing screen the test waits for:
