@@ -189,7 +189,7 @@ private fun groupName(model: AppModel, host: String?, folder: String?, space: St
     if (folder == null && space == null) return null
     return model.sessions.value.firstOrNull { s ->
         HostID.host(s.id) == host && (if (space != null) s.space == space else s.space == null && s.cwd.trimEnd('/') == folder?.trimEnd('/'))
-    }?.group?.ifEmpty { null }
+    }?.let { it.holderGroup ?: it.group.ifEmpty { null } }
 }
 
 /** New session, files, relays, licenses and the guide over the sessions. */

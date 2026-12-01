@@ -49,6 +49,14 @@ class HoldersTest {
         assertEquals(listOf(false, false, true), groups.map { it.byFolder })
     }
 
+    /** A Herdr that gives its spaces no number: they stay above the folders, the primary's first. */
+    @Test fun spacesWithoutANumberStayAboveFolders() {
+        fun space(id: String, sp: String, host: String? = null) = s("herdr", "/u/$sp", id = host?.let { HostID.qualify(id, it) } ?: id)
+            .copy(space = sp, group = sp)
+        val groups = SessionList.groups(listOf(s("tmux", "/u/x", id = "f"), space("a", "w2", "0123456789abcdef"), space("b", "w1")))
+        assertEquals(listOf("w1", "w2", "x"), groups.map { it.name })
+    }
+
     @Test fun theDemoHasTmuxOnlyWhenAsked() {
         assertEquals(listOf("herdr"), Holders.present(Demo.make(ru = false).first))
         assertEquals(listOf("herdr", "tmux"), Holders.present(Demo.make(ru = false, flags = setOf("TMUX")).first))
