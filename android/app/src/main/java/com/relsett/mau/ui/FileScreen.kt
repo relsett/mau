@@ -24,6 +24,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.CompositionLocalProvider
+import com.relsett.mau.SafeLinks
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -83,8 +87,8 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
- * A file an agent wrote or named, opened (ios/App/FileViewer.swift): text, code and Markdown as
- * text, a web page as a page, pictures, PDF pages (PdfRenderer); anything else opens in another
+ * A file an agent wrote or named, opened (ios/App/FileViewer.swift): Markdown as in the chat,
+ * text and code as text, a web page as a page, pictures, PDF pages (PdfRenderer); anything else opens in another
  * app. Share sends it on. Fetched into the cache with its progress; offline, the copy from before.
  */
 @Composable
@@ -162,6 +166,7 @@ fun FileScreen(model: AppModel, session: String, path: String, back: () -> Unit)
                 }
                 Box(Modifier.fillMaxSize().testTag("file-content")) {
                     when (ph.kind) {
+                        Kind.MARKDOWN -> MarkdownFile(ph.file) { link = it }
                         Kind.TEXT -> TextFile(ph.file)
                         Kind.WEB -> WebFile(ph.file, remote) { link = it }
                         Kind.IMAGE -> ImageFile(ph.file)
@@ -177,8 +182,9 @@ fun FileScreen(model: AppModel, session: String, path: String, back: () -> Unit)
             onDismissRequest = { link = null },
             title = { Text(stringResource(R.string.open_q, android.net.Uri.parse(url).host ?: url)) },
             text = { Text(url.take(400)) },
+            // Another app's scheme is never opened from here, only copied (SafeLinks).
             confirmButton = {
-                TextButton({
+                if (SafeLinks.opens(url)) TextButton({
                     link = null
                     Outside.open(context, url)
                 }) { Text(stringResource(R.string.file_open)) }
@@ -203,7 +209,12 @@ private sealed interface Phase {
 }
 
 /** How a file is shown here. */
-enum class Kind { TEXT, WEB, IMAGE, PDF, OTHER }
+enum class Kind { MARKDOWN, TEXT, WEB, IMAGE, PDF, OTHER }
+
+private val markdownExtensions = setOf("md", "markdown", "mdown", "mkd")
+
+/** Past this a Markdown file shows as text: drawn as the chat draws it, all at once, it would stall. */
+private const val MARKDOWN_MAX = 256L shl 10
 
 private val textExtensions = setOf(
     "md", "markdown", "mdown", "mkd", "txt", "log", "csv", "tsv", "json", "jsonl", "yaml", "yml", "toml", "xml", "ipynb",
@@ -217,6 +228,8 @@ fun kind(file: File): Kind {
         e in setOf("html", "htm", "xhtml", "svg") -> Kind.WEB
         e in setOf("png", "jpg", "jpeg", "gif", "webp", "heic", "bmp") -> Kind.IMAGE
         e == "pdf" -> Kind.PDF
+        // A big one as text: in pieces, it stays quick.
+        e in markdownExtensions && file.length() <= MARKDOWN_MAX -> if (readText(file) != null) Kind.MARKDOWN else Kind.OTHER
         // Too big or not UTF-8: another app may read it.
         e in textExtensions -> if (readText(file) != null) Kind.TEXT else Kind.OTHER
         e in AgentFiles.documents -> Kind.OTHER
@@ -232,6 +245,19 @@ fun readText(file: File): String? {
     if (data.take(8000).any { it == 0.toByte() }) return null
     val decoder = Charsets.UTF_8.newDecoder()
     return runCatching { decoder.decode(java.nio.ByteBuffer.wrap(data)).toString() }.getOrNull()
+}
+
+/** Markdown as the chat shows it, selectable; a link asks first (`link`: open a web or mail one, copy any). */
+@Composable
+private fun MarkdownFile(file: File, link: (String) -> Unit) {
+    var text by remember(file) { mutableStateOf<String?>(null) }
+    LaunchedEffect(file) { text = withContext(Dispatchers.IO) { readText(file) ?: "" } }
+    val t = text ?: return
+    CompositionLocalProvider(LocalLinkHandler provides link) {
+        SelectionContainer {
+            MarkdownView(t, modifier = Modifier.verticalScroll(rememberScrollState()).padding(16.dp).testTag("file-markdown"))
+        }
+    }
 }
 
 /** Text and code, monospaced and wrapped, selectable; in pieces, so a big file stays quick. */

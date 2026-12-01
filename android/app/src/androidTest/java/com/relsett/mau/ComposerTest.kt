@@ -73,7 +73,8 @@ class ComposerTest {
 
     /** test14_questionForm: one question at a time, a single pick moves on, several picks, then Answer. */
     @Test fun questionForm() {
-        open("demo:1", "MAU_DEMO_FORM" to "1").use {
+        val launch = arrayOf("MAU_DEMO" to "1", "MAU_DEMO_OPEN" to "demo:1", "MAU_DEMO_FORM" to "1")
+        Ui.launch(*launch).use {
             compose.waitFor("form-question", "Which login flow")
             compose.tag("form-option-2").performClick()
             compose.waitFor("form-question", "Where should it run?")
@@ -81,6 +82,9 @@ class ComposerTest {
             compose.tag("form-option-3").performClick()
             compose.waitFor("form-next", Ui.string(R.string.answer))
             compose.tag("form-next").performClick()
+            // The demo's computer takes the answers and works: wait for that in the model, not
+            // on the screen (polling the screen meanwhile can lose the change; KNOWN-ISSUES).
+            Ui.settle(*launch) { it.store("demo:1").let { s -> s.form == null && s.status == com.relsett.mau.core.Status.WORKING } }
             gone("form")
             compose.waitFor("working")
         }
