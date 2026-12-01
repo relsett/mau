@@ -18,6 +18,7 @@ import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -169,6 +170,8 @@ class SessionsListTest {
             compose.waitFor("menu-rename")
             compose.tag("menu-rename").performClick()
             compose.waitFor("rename-field")
+            // Focused at once, the keyboard up, as the iPhone's alert opens.
+            compose.waitUntil(5_000) { runCatching { compose.tag("rename-field").assertIsFocused() }.isSuccess }
             compose.tag("rename-field").performTextReplacement("Backoff, renamed")
             compose.tag("rename-save").performClick()
             compose.waitFor("session-row", "Backoff, renamed")

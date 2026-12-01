@@ -58,7 +58,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -370,12 +369,7 @@ fun SessionsScreen(
             onDismissRequest = { renaming = null },
             title = { Text(stringResource(R.string.rename)) },
             text = {
-                OutlinedTextField(
-                    name, { name = it }, Modifier.testTag("rename-field"),
-                    label = { Text(stringResource(R.string.name)) },
-                    placeholder = { Text(stringResource(R.string.list_agents_name)) },
-                    singleLine = true,
-                )
+                NameField(name, { name = it }, Modifier.testTag("rename-field"), stringResource(R.string.name), stringResource(R.string.list_agents_name))
             },
             confirmButton = {
                 TextButton({

@@ -220,8 +220,7 @@ fun SessionSettings(model: AppModel, title: String, store: SessionStore, agent: 
             title = { Text(stringResource(R.string.rename)) },
             // An empty name gives back the agent's own (the prompt says so).
             text = {
-                OutlinedTextField(name, { name = it }, Modifier.testTag("rename-field"), singleLine = true,
-                    label = { Text(stringResource(R.string.name)) }, placeholder = { Text(stringResource(R.string.agents_name)) })
+                NameField(name, { name = it }, Modifier.testTag("rename-field"), stringResource(R.string.name), stringResource(R.string.agents_name))
             },
             confirmButton = {
                 TextButton({

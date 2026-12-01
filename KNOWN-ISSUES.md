@@ -96,6 +96,21 @@ passed 8 in a row the same hour, though neither the scanner nor pairing differ b
 there. A fix is to wait for the preview to go, or paste without the system clipboard.
 - Code: `android/app/src/androidTest/java/com/relsett/mau/PairingTest.kt`, `Ui.kt` (`copy`).
 
+### Android UI tests: polling the screen can lose a change the app makes meanwhile
+On the Xiaomi 17 Pro Max (HyperOS 3), `ComposerTest.questionForm` failed about 1 run in 2: after
+Answer, the demo cleared the form and set the session working on the main thread, the store
+held `form=null, status=WORKING`, yet the screen never recomposed (the semantics tree still had
+the form and no working line; advancing the test clock, `sendApplyNotifications` and 3 s more
+changed nothing; writing `status` again brought it up to date at once). By hand, the same steps
+never failed (6 of 6), and with the test waiting on the model alone (`Ui.settle`, the main thread
+only) and then checking the screen, it passed 20 of 20 and 16 of 16. So the test's own polling of
+the tree from the instrumentation thread, at the moment the app writes, loses that write's
+invalidation (a Compose test-harness race, not seen in the app). `questionForm` now settles on
+the model first; another test that waits on the screen for a change the demo makes in the
+background can still hit it: wait with `Ui.settle` first.
+- Seen: phone e6c3e55c, 2026-12-01 (compose ui-test 1.8.3).
+- Code: `android/app/src/androidTest/java/com/relsett/mau/Ui.kt` (`settle`), `ComposerTest.kt` (`questionForm`).
+
 ### The tour leaves sandbox sessions open in Herdr
 `tidy()` does not find the sandbox row in the list ("sandbox row not in the list") and
 `testZ_cleanup` passes anyway: one full tour left 12 panes under `~/mau-sandbox/run11`.
