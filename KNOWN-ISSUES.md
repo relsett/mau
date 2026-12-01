@@ -108,6 +108,24 @@ saying the latest release cannot be downloaded. Release only after the repositor
 
 ## Tests and tooling
 
+### The Android tour after `scripts/test-android`: "The computer forgot this phone"
+Every test launch on Android (`MAU_UNPAIRED`, `MAU_TICKET`) keeps its key under the same test
+identity (`phone-key.test`). `ComputersTest` forgets a computer at its end, and `forget()` wipes
+that identity, so the tour's kept code (`~/.config/mau/android-tour-ticket`, already used) no
+longer belongs to the key the tour pairs with: the list says "The computer forgot this phone",
+the host log says `refused: not paired`, and the tour passes with "the Mac did not answer"
+notes in every step. Run the tour after the UI suite with `FRESH=1`; then it passes clean.
+- Seen: release regression 2026-12-01 (`run=rel2`; `FRESH=1 … run=rel3` passed, no notes).
+- Code: `android/app/src/main/java/com/relsett/mau/AppModel.kt` (`forget`, `"phone-key.test"`),
+  `Connection.kt` (`forgetIdentity`), `ComputersTest.kt`, `scripts/phone-test-android`.
+
+### `test99_forgetTheMacRevokesThePhone` fails with `SECOND=1`
+With a second computer paired (`SECOND=1 scripts/test-ios`, needed for test39 and test40),
+forgetting the first leaves the list of the second, not the pairing screen the test waits for:
+"no pairing screen after Forget". Without `SECOND=1` it passes. Fails the same way on main.
+- Seen: simulator 2026-12-01 (develop 61b1130 and main 198f3da).
+- Code: `ios/UITests/MauUITests.swift` (`test99_forgetTheMacRevokesThePhone`).
+
 ### Android `PairingTest.aComputerThatDoesNotAnswer` sometimes never pairs on the emulator
 The test copies a code (`Ui.copy`), then taps Paste code. Android 13+ shows its clipboard
 preview in the bottom left right after a copy, and on a 1080-wide screen its buttons lie over
@@ -144,6 +162,18 @@ Until fixed, after a tour run `herdr pane list` and `herdr pane close` every pan
 - Seen: phone tour 2026-11-24 and 2026-11-25 (`testP_agentFiles`, `testR_runCommand`).
 - Code: `ios/UITests/MauPhoneTour.swift` (`tidy`, `find`, `testZ_cleanup`).
 
+### `MauPhoneTour/testK_dozingCatInRecent`: "the sandbox card never showed finished in Recent"
+The step starts a Claude session in the sandbox, sends "sleep 20, then reply", goes back to
+Recent and waits 2 minutes for the card to say Finished. The reply comes (the chat shows "cat
+done" a minute in), yet the card the host sends still says Working when the step gives up,
+while other cards in the same list turn Finished. Herdr itself says `done` about 20 s after the
+turn (`herdr agent get`), and a fresh scan (`mau-host list`) says Idle, also when the box is
+emptied with Ctrl+U first as the host does; so it is in what the running host keeps for a
+session the phone has just had open. Main's app fails the same against the same host.
+- Seen: phone tour 2026-12-01 and 02 (run60, run61 with develop's app; run64 with main's app),
+  host develop 61b1130.
+- Code: `host/src/sessions.rs` (`scan_herdr`, `herdr_session`, `add_transcripts`).
+
 ### Tour steps that pass with notes
 - `testN1_photo`: "no picture attached": needs a Debug build with `MAU_TEST_PHOTO=1`
   (`CONFIG=Debug scripts/phone-test …`).
@@ -152,6 +182,11 @@ Until fixed, after a tour run `herdr pane list` and `herdr pane close` every pan
   not necessarily one with the messages it looks for (tea or coffee, a colour, a picture).
 - `testO_answerForm`: "no omp-ask session": it needs a session already waiting on a form
   (`FORM_SESSION`, `~/mau-sandbox/omp-ask` by default).
+- `testN8_dictateOnComputer` fails, not just notes, in the whole tour's Release build: the phone's
+  voice saying the message (`FakeSpeech`) is Debug only, so the take is the room and Whisper
+  makes up a phrase ("the computer's text did not reach Claude"). It passes with
+  `CONFIG=Debug scripts/phone-test -b MauPhoneTour/testN8_dictateOnComputer,MauPhoneTour/testZ_cleanup`
+  (2026-12-02, run65).
 
 ### `scripts/test-ios` stops after 15 minutes
 The watchdog waits 900 s for the summary line, then kills xcodebuild. The whole UI suite
