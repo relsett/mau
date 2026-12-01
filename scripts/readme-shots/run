@@ -3,6 +3,8 @@
 # laptop side, the Mau app in the simulator on the phone side, both seeing the same sessions.
 #
 #   scripts/readme-shots/run [en] [ru]       (default: en ru)
+#   SHOTS_VIDEO=1 scripts/readme-shots/run    also the App Review video, from the English run
+#                                             (scripts/readme-shots/video.py; SHOTS_VIDEO_OUT)
 #
 # Everything runs apart from your own: a Herdr session "mau-shots" whose HOME is a demo folder
 # (~/mau-sandbox/shots/demo, its own Herdr config, shell prompt and agent transcripts), drawn
@@ -47,6 +49,7 @@ HOST_PID=
 XB=
 
 stop_all() {
+  [ -n "${VID:-}" ] && touch "$RAWBASE/video/stop"
   [ -n "$XB" ] && kill $XB 2>/dev/null || true
   [ -n "$HOST_PID" ] && kill $HOST_PID 2>/dev/null || true
   HOST_PID=
@@ -212,6 +215,13 @@ run_lang() {
   sleep 3
   laptop l1-start
   sim
+  VID=
+  if [ -n "${SHOTS_VIDEO:-}" ] && [ "$lang" = en ]; then
+    rm -rf "$RAWBASE/video"; mkdir -p "$RAWBASE/video"
+    python3 -I scripts/readme-shots/video.py capture "$RAWBASE/video" "$RAW/sync" "$UDID" > "$RAWBASE/video/capture.log" 2>&1 &
+    VID=$!
+    for _ in $(seq 40); do [ -e "$RAWBASE/video/phone-t0" ] && break; sleep 0.5; done
+  fi
   (cd ios && TEST_RUNNER_MAU_TICKET=$TICKET TEST_RUNNER_SHOT_DIR=$RAW/phone TEST_RUNNER_SYNC_DIR=$RAW/sync \
     TEST_RUNNER_SHOT_LANG=$lang TEST_RUNNER_SHOT_PROMPT="$PROMPT" TEST_RUNNER_SHOT_VOICE="$VOICE" \
     xcodebuild test-without-building -scheme Mau -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$DD" \
@@ -258,6 +268,7 @@ for a in json.load(sys.stdin)['result']['agents']:
   done
   echo "[$lang] loop ended: $(ls "$RAW/sync" | tr '\n' ' ') xcodebuild alive: $(kill -0 $XB 2>/dev/null && echo yes || echo no)"
   sleep 3; kill $XB $LOGP 2>/dev/null || true; XB=
+  if [ -n "$VID" ]; then touch "$RAWBASE/video/stop"; wait $VID || true; fi
   grep -E "Test Case .*(passed|failed)|error:|XCTAssert" "$RAW/xcode.log" | sed 's/^.*Test Case/Test Case/' | head -20
   ls "$RAW/phone"
   stop_all
@@ -282,3 +293,7 @@ VENV=$ROOT/build/.venv
 "$VENV/bin/python" -I scripts/readme-shots/compose.py "$RAWBASE" "${SHOTS_README_OUT:-$ROOT/build/readme-shots/readme}" \
   "${SHOTS_STORE_OUT:-$ROOT/build/readme-shots/appstore}"
 echo "frames in ${SHOTS_README_OUT:-build/readme-shots/readme} and ${SHOTS_STORE_OUT:-build/readme-shots/appstore}"
+if [ -n "${SHOTS_VIDEO:-}" ] && [ -e "$RAWBASE/video/phone.mp4" ]; then
+  "$VENV/bin/python" -I scripts/readme-shots/video.py make "$RAWBASE/video" "$RAWBASE/en/sync" \
+    "${SHOTS_VIDEO_OUT:-$ROOT/build/review-video/mau-review-en.mp4}"
+fi
