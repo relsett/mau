@@ -412,6 +412,8 @@ struct Shared {
     pairing: std::sync::Arc<pairing::Pairing>,
     config: PathBuf,
     relay: std::sync::Arc<tokio::sync::watch::Sender<Relay>>,
+    /// Our relays: the host on ours listens on the second while the first is out of reach.
+    ours: relay::Ours,
     kept: server::Kept,
 }
 
@@ -419,7 +421,7 @@ struct Shared {
 async fn listen(shared: &Shared, relay: Relay) -> Result<Router> {
     let alpns = vec![mau_core::proto::ALPN.to_vec()];
     let endpoint = mau_core::bind(Some(shared.secret.clone()), alpns, shared.bind_ip, &relay).await?;
-    let server = server::Server::new(endpoint.clone(), shared.reg.clone(), shared.push.clone(), shared.pairing.clone(), relay, shared.relay.clone(), shared.config.clone(), shared.kept.clone());
+    let server = server::Server::new(endpoint.clone(), shared.reg.clone(), shared.push.clone(), shared.pairing.clone(), relay, shared.relay.clone(), shared.ours.clone(), shared.config.clone(), shared.kept.clone());
     let handler = server::Handler(server);
     Ok(Router::builder(endpoint).accept(mau_core::proto::ALPN, handler).spawn())
 }
@@ -427,15 +429,23 @@ async fn listen(shared: &Shared, relay: Relay) -> Result<Router> {
 /// How often the host looks at `relay.json` for a change made with `mau relay set`.
 const RELAY_FILE_CHECK: Duration = Duration::from_secs(3);
 
+/// How often the host looks at how its relay takes it (see `keep_on_ours`).
+const FALLBACK_TICK: Duration = Duration::from_secs(2);
+
 /// Starts serving: the phone protocol, the session registry and push notifications.
 pub async fn start(secret: SecretKey, bind_ip: Option<std::net::Ipv4Addr>, backends: sessions::Backends, config: PathBuf) -> Result<Host> {
+    start_on(secret, bind_ip, backends, config, relay::Ours::built_in()).await
+}
+
+/// `start` with `ours` for our relays.
+pub async fn start_on(secret: SecretKey, bind_ip: Option<std::net::Ipv4Addr>, backends: sessions::Backends, config: PathBuf, ours: relay::Ours) -> Result<Host> {
     let push_file = config.join("devices.json");
     let pairing = std::sync::Arc::new(pairing::Pairing::new(config.clone()));
     // The host's key also signs what it asks of the push server.
     let push_key = secret.clone();
     let reg = sessions::Registry::new(backends);
     let push = push::Push::load(push_file, pairing.clone(), reg.transcripts.clone(), Some(push_key));
-    let first = relay::current(&config);
+    let first = relay::load(&config).unwrap_or_else(|| ours.first.clone());
     relay::warn_if_tokenless(&first);
     let shared = Shared {
         secret,
@@ -445,6 +455,7 @@ pub async fn start(secret: SecretKey, bind_ip: Option<std::net::Ipv4Addr>, backe
         pairing,
         config: config.clone(),
         relay: std::sync::Arc::new(tokio::sync::watch::channel(first.clone()).0),
+        ours,
         kept: Default::default(),
     };
     let router = std::sync::Arc::new(tokio::sync::Mutex::new(listen(&shared, first).await?));
@@ -485,10 +496,15 @@ pub async fn start(secret: SecretKey, bind_ip: Option<std::net::Ipv4Addr>, backe
         tokio::spawn(async move {
             while !stopped.load(std::sync::atomic::Ordering::Relaxed) {
                 tokio::time::sleep(RELAY_FILE_CHECK).await;
-                let now = relay::current(&shared.config);
-                shared.relay.send_if_modified(|r| if *r != now { *r = now; true } else { false });
+                let now = relay::load(&shared.config).unwrap_or_else(|| shared.ours.first.clone());
+                // On ours, the host stays on whichever of them it is on.
+                shared.relay.send_if_modified(|r| if !shared.ours.same_place(r, &now) { *r = now; true } else { false });
             }
         });
+    }
+    {
+        let (shared, router, stopped) = (shared.clone(), router.clone(), stopped.clone());
+        tokio::spawn(keep_on_ours(shared, router, stopped));
     }
     // Moved to another relay: hang up, and listen there.
     {
@@ -532,6 +548,38 @@ pub async fn start(secret: SecretKey, bind_ip: Option<std::net::Ipv4Addr>, backe
     Ok(Host { router, stopped })
 }
 
+/// While the host is on ours: off to the second when the first has kept it out for a while,
+/// and back once the first lets it in again (`relay::Fallback`). It looks with its own identity,
+/// from an endpoint of its own. A relay of the person's own is left alone.
+async fn keep_on_ours(shared: Shared, router: std::sync::Arc<tokio::sync::Mutex<Router>>, stopped: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    let Some(second) = shared.ours.second.clone() else { return };
+    let first = shared.ours.first.clone();
+    let mut fallback = relay::Fallback::new(shared.ours.timing);
+    let go = |from: &Relay, to: &Relay| shared.relay.send_if_modified(|r| if r == from { *r = to.clone(); true } else { false });
+    while !stopped.load(std::sync::atomic::Ordering::Relaxed) {
+        tokio::time::sleep(FALLBACK_TICK).await;
+        let current = shared.relay.borrow().clone();
+        if current == first {
+            let state = mau_core::relay_state(router.lock().await.endpoint());
+            if fallback.on_first(std::time::Instant::now(), state)
+                && mau_core::reach_relay(&second, Some(shared.secret.clone()), mau_core::RELAY_CHECK).await == mau_core::Reach::In
+                && go(&first, &second)
+            {
+                eprintln!("{} is out of reach: listening on {} until it is back", first.url, second.url);
+            }
+        } else if current == second {
+            if fallback.check_due(std::time::Instant::now())
+                && fallback.checked(mau_core::reach_relay(&first, Some(shared.secret.clone()), mau_core::RELAY_CHECK).await)
+                && go(&second, &first)
+            {
+                eprintln!("{} is back: listening there again", first.url);
+            }
+        } else {
+            fallback.reset();
+        }
+    }
+}
+
 async fn serve() -> Result<()> {
     paths::tighten_existing();
     if !files::full_disk_access() {
@@ -544,11 +592,19 @@ async fn serve() -> Result<()> {
     let backends = local_backends();
     let dir = paths::config_dir();
     let host = start(load_or_create_key()?, bind_ip, backends, dir.clone()).await?;
-    let endpoint = host.endpoint().await;
     eprintln!("waiting for the relay {}…", relay::describe(&relay::current(&dir)));
-    tokio::time::timeout(Duration::from_secs(20), endpoint.online())
-        .await
-        .context("relay not reachable within 20 s (`mau relay reset` goes back to ours)")?;
+    // On ours, the host may go to the second relay first (`keep_on_ours`): that takes longer.
+    let wait = if relay::load(&dir).is_none() && mau_core::fallback_relay().is_some() { Duration::from_secs(90) } else { Duration::from_secs(20) };
+    let endpoint = tokio::time::timeout(wait, async {
+        loop {
+            let endpoint = host.endpoint().await;
+            if tokio::time::timeout(Duration::from_secs(1), endpoint.online()).await.is_ok() {
+                break endpoint;
+            }
+        }
+    })
+    .await
+    .with_context(|| format!("relay not reachable within {} s (`mau relay reset` goes back to ours)", wait.as_secs()))?;
     // The QR is a key to this host: only on a screen, never into the launchd log.
     if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
         show_qr(&mau_core::ticket(endpoint.id(), &pairing::Pairing::new(dir.clone()).renew()?, relay::load(&dir).as_ref()))?;
