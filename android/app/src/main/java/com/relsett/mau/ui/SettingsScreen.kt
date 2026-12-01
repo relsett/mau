@@ -35,22 +35,25 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.relsett.mau.AppModel
+import com.relsett.mau.Holders
 import com.relsett.mau.R
 
 /**
  * Settings, from the gear over the sessions (ios/App/SettingsView.swift): Leave the demo (in
- * the demo), Connection (Computers, Relays), Voice, Privacy, Help (How it works, Send log,
- * Verbose log), About (Licenses, version). Statistics and the relay's purchase are not on
- * Android. `open` goes to one of its pages (`Routes`).
+ * the demo), Connection (Computers, Relays), Sessions (the holders shown, `ListPrefs.hidden`),
+ * Voice, Privacy, Help (How it works, Send log, Verbose log), About (Licenses, version).
+ * Statistics and the relay's purchase are not on Android. `open` goes to one of its pages
+ * (`Routes`).
  */
 @Composable
-fun SettingsScreen(model: AppModel, back: () -> Unit, open: (String) -> Unit) {
+fun SettingsScreen(model: AppModel, list: ListPrefs, back: () -> Unit, open: (String) -> Unit) {
     val context = LocalContext.current
     val version = remember(context) {
         val info = context.packageManager.getPackageInfo(context.packageName, 0)
         "${info.versionName} (${info.longVersionCode})"
     }
     val verbose by model.verboseLog.collectAsState()
+    val sessions by model.sessions.collectAsState()
     val scope = rememberCoroutineScope()
     val ru = remember(context) { context.resources.configuration.locales[0].language == "ru" }
     Page(stringResource(R.string.settings), back, Modifier.testTag("settings")) {
@@ -66,6 +69,20 @@ fun SettingsScreen(model: AppModel, back: () -> Unit, open: (String) -> Unit) {
                 Divider()
             }
             SettingRow(stringResource(R.string.relays), Modifier.testTag("menu-relays"), onClick = { open(Routes.RELAYS) })
+        }
+        // Only when the sessions are in more than one holder (hiding the only one hides all), or
+        // one is still hidden from when there were more.
+        val holders = Holders.present(sessions)
+        if (holders.size > 1 || holders.any { it in list.hidden }) {
+            Section(stringResource(R.string.sessions)) {
+                val shown = holders.filterNot { it in list.hidden }
+                holders.forEachIndexed { i, h ->
+                    if (i > 0) Divider()
+                    val on = h !in list.hidden
+                    // The one holder still shown can't be hidden: the list would be empty.
+                    ToggleRow(Holders.name(h), on, Modifier.testTag("holder-$h"), set = { list.show(h, it) }, enabled = !(on && shown.size == 1))
+                }
+            }
         }
         Section {
             SettingRow(stringResource(R.string.voice), Modifier.testTag("menu-voice"), onClick = { open(Routes.VOICE) })
@@ -95,13 +112,13 @@ fun privacyPolicyUrl(ru: Boolean) = "https://relsett.github.io/mau/" + if (ru) "
 
 /** A row with a switch: the whole row turns it. */
 @Composable
-fun ToggleRow(title: String, on: Boolean, modifier: Modifier = Modifier, set: (Boolean) -> Unit) {
+fun ToggleRow(title: String, on: Boolean, modifier: Modifier = Modifier, set: (Boolean) -> Unit, enabled: Boolean = true) {
     Row(
-        modifier.fillMaxWidth().toggleable(on, onValueChange = set, role = Role.Switch).heightIn(min = 52.dp).padding(horizontal = 16.dp),
+        modifier.fillMaxWidth().toggleable(on, enabled = enabled, onValueChange = set, role = Role.Switch).heightIn(min = 52.dp).padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(title, Modifier.weight(1f))
-        Switch(on, onCheckedChange = null)
+        Text(title, Modifier.weight(1f), color = if (enabled) Color.Unspecified else LocalPalette.current.secondary)
+        Switch(on, onCheckedChange = null, enabled = enabled)
     }
 }
 

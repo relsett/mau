@@ -182,7 +182,7 @@ class DemoBackend(
     /** The new name shows at once; an empty one gives back the agent's own. */
     override suspend fun rename(session: String, title: String) {
         val (host, id) = HostID.split(session)
-        val own = (if (host == null) Demo.make(ru).first else Demo.server(ru)).firstOrNull { it.id == id }?.title ?: return
+        val own = (if (host == null) Demo.make(ru, flags = flags).first else Demo.server(ru)).firstOrNull { it.id == id }?.title ?: return
         val h = hosts().firstOrNull { it.host == host }
         if (h != null) h.didList(h.sessions.map { if (it.id == id) it.copy(title = title.ifEmpty { own }) else it })
         list.set(list.sessions.value.map { if (it.id == session) it.copy(title = title.ifEmpty { own }) else it })
@@ -231,9 +231,9 @@ class DemoBackend(
         const val KEY = "demo"
 
         /** Sets the stage: the sessions and the limits. */
-        fun stage(model: AppModel, ru: Boolean, empty: Boolean = false, lost: Boolean = false) {
+        fun stage(model: AppModel, ru: Boolean, empty: Boolean = false, lost: Boolean = false, flags: Set<String> = emptySet()) {
             model.connection.pretendOnline()
-            val sessions = if (empty) emptyList() else Demo.make(ru).first
+            val sessions = if (empty) emptyList() else Demo.make(ru, flags = flags).first
             // Oh My Pi is done with a reply not yet read: the list knew the session from before.
             model.list.set(sessions.map { if (it.id == Demo.UNREAD) it.copy(lastReplyMs = it.lastReplyMs - 60_000) else it })
             model.list.set(sessions)
@@ -336,7 +336,7 @@ object Demo {
                 space = space?.first, spaceOrder = space?.third ?: 0u,
             )
         }
-        val list = listOf(
+        var list = listOf(
             info("demo:1", "claude", t("✳ Fix flaky login test on CI", "✳ Нестабильный тест логина на CI"), "/Users/me/src/mau", Status.BLOCKED, 40_000, seen = false),
             info("demo:2", "codex", t("Migrate settings screen to the new design system", "Перевести экран настроек на новую дизайн-систему"), "/Users/me/src/website", Status.WORKING, 5_000, seen = false),
             info(UNREAD, "omp", t("Speed up search on the docs site", "Ускорить поиск по документации"), "/Users/me/src/website", Status.IDLE, 1_500_000, seen = false),
@@ -349,6 +349,18 @@ object Demo {
             info("demo:10", "codex", t("Trip packing list", "Список вещей в поездку"), "/Users/me/notes", Status.IDLE, 900_000_000),
             info("demo:9", "claude", t("✳ Pricing page copy", "✳ Текст страницы с ценами"), "/Users/me/src/website", Status.IDLE, 10_000_000, seen = false),
         )
+        // Two holders for the tests of their tabs (MAU_DEMO_TMUX): tmux's sessions, by its own.
+        if ("TMUX" in flags) {
+            fun tmux(id: String, title: String, cwd: String, session: String, ago: Long) = SessionInfo(
+                id = id, backend = "tmux", agent = "claude", title = title, cwd = cwd, status = Status.IDLE,
+                activityMs = now - ago, hasChat = true, lastMessageMs = now - ago, lastReplyMs = now - ago,
+                seenMs = now, group = Format.folder(cwd), space = null, spaceOrder = 1u, holderGroup = session,
+            )
+            list = list + listOf(
+                tmux("demo:t1", "✳ Nightly backup script", "/Users/me/ops", "ops", 600_000),
+                tmux("demo:t2", "✳ Disk usage report", "/Users/me/ops/reports", "ops", 1_200_000),
+            )
+        }
         fun msg(i: Int, role: Role, text: String) = ChatItem(i.toULong(), role, text, null, now, null, false)
         /** An edit names its file (`file`, the computer's path). */
         fun step(i: Int, name: String, text: String, detail: String?, state: ToolState, output: String? = null, file: String? = null, agent: String? = null) =
