@@ -2377,12 +2377,15 @@ mod tests {
         let server_asked = asked.clone();
         let replayed = Arc::new(Notify::new());
         let server_replayed = replayed.clone();
+        let listed = Arc::new(Notify::new());
+        let server_listed = listed.clone();
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let mut socket = accept_async(stream).await.unwrap();
             handshake(&mut socket).await;
             let list = request(&mut socket, "thread/list").await;
             result(&mut socket, &list, json!({"data":[], "nextCursor":null})).await;
+            server_listed.notify_one();
             let start = request(&mut socket, "thread/start").await;
             result(&mut socket, &start, json!({"thread":thread("new")})).await;
             let turn = request(&mut socket, "turn/start").await;
@@ -2412,6 +2415,10 @@ mod tests {
         });
         let app = CodexApp::start_test(format!("ws://{address}"));
         app.ws.wait_ready(Duration::from_secs(2)).await.unwrap();
+        // The catalog request goes first on connect; the test server answers in that order.
+        tokio::time::timeout(Duration::from_secs(3), listed.notified())
+            .await
+            .unwrap();
         app.new_session("/Users/me/project", Some("go".into()), None, None, None)
             .await
             .unwrap();
@@ -2435,12 +2442,15 @@ mod tests {
     async fn new_session_without_prompt_releases_the_thread() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
+        let listed = Arc::new(Notify::new());
+        let server_listed = listed.clone();
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let mut socket = accept_async(stream).await.unwrap();
             handshake(&mut socket).await;
             let list = request(&mut socket, "thread/list").await;
             result(&mut socket, &list, json!({"data":[], "nextCursor":null})).await;
+            server_listed.notify_one();
             let start = request(&mut socket, "thread/start").await;
             result(&mut socket, &start, json!({"thread":thread("empty")})).await;
             let released = request(&mut socket, "thread/unsubscribe").await;
@@ -2449,6 +2459,10 @@ mod tests {
         });
         let app = CodexApp::start_test(format!("ws://{address}"));
         app.ws.wait_ready(Duration::from_secs(2)).await.unwrap();
+        // The catalog request goes first on connect; the test server answers in that order.
+        tokio::time::timeout(Duration::from_secs(3), listed.notified())
+            .await
+            .unwrap();
         let id = app
             .new_session("/Users/me/project", None, None, None, None)
             .await
