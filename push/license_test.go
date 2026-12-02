@@ -11,6 +11,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -441,7 +443,7 @@ func TestNewRelayDevicesAreNotedSlowly(t *testing.T) {
 	if c := askRelay(s, id); c != http.StatusOK || !s.state.knownEndpoint(id) {
 		t.Fatalf("a device left out, a minute later: %d", c)
 	}
-	if _, ends := s.state.standing(id, trialLength); ends != now().Add(trialLength).Unix() {
+	if _, ends, _ := s.state.standing(id, trialLength); ends != now().Add(trialLength).Unix() {
 		t.Fatalf("its trial ends %d", ends)
 	}
 }
@@ -528,7 +530,7 @@ func TestALicenseRequestNotesThePhoneAndItsHosts(t *testing.T) {
 	if askRelay(s, phone.hex()) != 200 || askRelay(s, host.hex()) != 200 {
 		t.Fatal("noted devices refused")
 	}
-	if _, ends := s.state.standing(host.hex(), trialLength); ends != now().Add(trialLength).Unix() {
+	if _, ends, _ := s.state.standing(host.hex(), trialLength); ends != now().Add(trialLength).Unix() {
 		t.Fatalf("the host's trial ends %d", ends)
 	}
 	// One address notes at most notedPerAddressHour an hour.
@@ -590,5 +592,381 @@ func TestAFullLicenseMakesWayAndKeepsOthersDevices(t *testing.T) {
 	postAs(s, newPhone, licensePath, map[string]any{"hosts": []string{other.hex()}})
 	if s.state.licenseOf(other.hex()) != "2000000666" {
 		t.Fatal("a device moved off another person's license")
+	}
+}
+
+// adminDo runs one of the owner's commands (admin.go) and returns its answer.
+func adminDo(s *server, method, path string, body any) (int, string) {
+	var r *http.Request
+	if body != nil {
+		b, _ := json.Marshal(body)
+		r = httptest.NewRequest(method, path, strings.NewReader(string(b)))
+	} else {
+		r = httptest.NewRequest(method, path, nil)
+	}
+	w := httptest.NewRecorder()
+	s.admin(w, r)
+	return w.Code, w.Body.String()
+}
+
+// A host names the phones paired with it, signed with its own key: they join its license, so
+// an Android phone rides the license an iPhone bought for the same computer.
+func TestAHostBringsItsPhonesIntoItsLicense(t *testing.T) {
+	s, _, _ := setup(t)
+	store := newFakeAppStore(t, true)
+	s.roots, s.enforce = store.roots, true
+	t0 := time.Unix(1795000000, 0)
+	now = func() time.Time { return t0 }
+	iphone, host, android := newMac(t), newMac(t), newMac(t)
+	askRelay(s, android.hex())
+	// An unlicensed host naming its phones licenses nobody.
+	if r := licenseOf(t, postAs(s, host, licensePath, map[string]any{"phones": []string{android.hex()}})); r.Licensed {
+		t.Fatalf("an unlicensed host: %+v", r)
+	}
+	if s.state.licenseOf(android.hex()) != "" {
+		t.Fatal("an unlicensed host licensed its phone")
+	}
+	// The iPhone buys, naming the host; the host names its phones (the Android one too).
+	postAs(s, iphone, licensePath, map[string]any{"transaction": store.sign(t, purchase("2000000901")), "hosts": []string{host.hex()}})
+	w := postAs(s, host, licensePath, map[string]any{"phones": []string{iphone.hex(), android.hex(), "not hex"}})
+	if r := licenseOf(t, w); w.Code != 200 || !r.Licensed {
+		t.Fatalf("the licensed host: %d %+v", w.Code, r)
+	}
+	if s.state.licenseOf(android.hex()) != "2000000901" {
+		t.Fatal("the phone paired with a licensed host did not join its license")
+	}
+	// Past its trial, it gets in on the host's license.
+	now = func() time.Time { return t0.Add(2 * trialLength) }
+	if askRelay(s, android.hex()) != 200 {
+		t.Fatal("the phone on its host's license refused")
+	}
+	// Now licensed, the Android phone names a computer of its own: it joins too.
+	laptop := newMac(t)
+	postAs(s, android, licensePath, map[string]any{"hosts": []string{laptop.hex()}})
+	if s.state.licenseOf(laptop.hex()) != "2000000901" {
+		t.Fatal("the licensed Android phone's computer did not join")
+	}
+	if n := len(s.state.data.Licenses["2000000901"].Endpoints); n != 4 {
+		t.Fatalf("%d devices under the license", n)
+	}
+}
+
+// Knowing a licensed host's id (it is no secret) gets a phone nothing: naming it adds the host
+// to the namer's license, never the namer to the host's; and only the host's key speaks for it.
+func TestNamingALicensedHostDoesNotLetAPhoneIn(t *testing.T) {
+	s, _, _ := setup(t)
+	s.enforce = true
+	t0 := time.Unix(1795000000, 0)
+	now = func() time.Time { return t0 }
+	host, stranger := newMac(t), newMac(t)
+	if c, out := adminDo(s, http.MethodPost, "/grant", map[string]any{"id": host.hex()}); c != 200 {
+		t.Fatalf("grant: %d %s", c, out)
+	}
+	askRelay(s, stranger.hex())
+	now = func() time.Time { return t0.Add(2 * trialLength) }
+	// The stranger names the licensed host as its own, in either field.
+	for _, body := range []map[string]any{{"hosts": []string{host.hex()}}, {"phones": []string{host.hex()}}} {
+		if r := licenseOf(t, postAs(s, stranger, licensePath, body)); r.Licensed {
+			t.Fatalf("%v: the stranger got licensed", body)
+		}
+	}
+	if askRelay(s, stranger.hex()) != http.StatusForbidden {
+		t.Fatal("the stranger got in on someone else's host")
+	}
+	if s.state.licenseOf(host.hex()) == "" || len(s.state.data.Licenses[s.state.licenseOf(host.hex())].Endpoints) != 1 {
+		t.Fatal("the host's license changed")
+	}
+	// A request saying it is the host, but signed by the stranger, is turned away.
+	r, b := request(licensePath, map[string]any{"phones": []string{stranger.hex()}})
+	r.Header.Set("X-Forwarded-For", stranger.ip)
+	stranger.sign(r, b, now())
+	r.Header.Set("Mau-Key", host.hex())
+	if w := do(s, r); w.Code != http.StatusUnauthorized {
+		t.Fatalf("a forged host request: %d", w.Code)
+	}
+	// So is one the host signed, replayed with other phones in it.
+	r, b = request(licensePath, map[string]any{"phones": []string{}})
+	r.Header.Set("X-Forwarded-For", host.ip)
+	host.sign(r, b, now())
+	forged, _ := request(licensePath, map[string]any{"phones": []string{stranger.hex()}})
+	for k, v := range r.Header {
+		forged.Header[k] = v
+	}
+	if w := do(s, forged); w.Code != http.StatusUnauthorized {
+		t.Fatalf("a host's signature over another body: %d", w.Code)
+	}
+	if s.state.licenseOf(stranger.hex()) != "" {
+		t.Fatal("the stranger joined the host's license")
+	}
+}
+
+// The owner's grants: for good or until a day; the group grows into them; revoked, every
+// device of the group leaves; a purchase is not the owner's to grant or revoke.
+func TestGrantRevokeAndExpiry(t *testing.T) {
+	s, _, _ := setup(t)
+	store := newFakeAppStore(t, true)
+	s.roots, s.enforce = store.roots, true
+	t0 := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	now = func() time.Time { return t0 }
+	phone, host := newMac(t), newMac(t)
+	askRelay(s, phone.hex())
+	askRelay(s, host.hex())
+	now = func() time.Time { return t0.Add(2 * trialLength) }
+	if askRelay(s, phone.hex()) != http.StatusForbidden {
+		t.Fatal("in past the trial")
+	}
+	// Bad input.
+	for _, body := range []map[string]any{{"id": "abc"}, {"id": phone.hex(), "until": "June"}, {"id": phone.hex(), "until": "2026-12-01"}} {
+		if c, _ := adminDo(s, http.MethodPost, "/grant", body); c != http.StatusBadRequest {
+			t.Fatalf("%v: %d", body, c)
+		}
+	}
+	// Until a day: in through its end, UTC.
+	c, out := adminDo(s, http.MethodPost, "/grant", map[string]any{"id": phone.hex(), "until": "2027-01-31"})
+	if c != 200 || !strings.Contains(out, "until 2027-01-31") {
+		t.Fatalf("grant: %d %s", c, out)
+	}
+	grant := s.state.licenseOf(phone.hex())
+	if !strings.HasPrefix(grant, grantPrefix) || askRelay(s, phone.hex()) != 200 {
+		t.Fatalf("granted phone: %q", grant)
+	}
+	r := licenseOf(t, postAs(s, phone, licensePath, map[string]any{"hosts": []string{host.hex()}}))
+	if !r.Licensed || r.Until != time.Date(2027, 2, 1, 0, 0, 0, 0, time.UTC).Unix() {
+		t.Fatalf("standing: %+v", r)
+	}
+	// The grant covers the group as it grows: the host the phone names.
+	if s.state.licenseOf(host.hex()) != grant || askRelay(s, host.hex()) != 200 {
+		t.Fatal("the granted phone's host is not covered")
+	}
+	// The list shows it, by the license or by a device.
+	for _, q := range []string{"", grant, host.hex()} {
+		if c, out := adminDo(s, http.MethodGet, "/list?id="+q, nil); c != 200 || !strings.Contains(out, grant) || !strings.Contains(out, host.hex()) {
+			t.Fatalf("list %q: %d %s", q, c, out)
+		}
+	}
+	if _, out := adminDo(s, http.MethodGet, "/list?id="+newMac(t).hex(), nil); !strings.Contains(out, "not known") {
+		t.Fatalf("an unknown device: %s", out)
+	}
+	// Past its end, the whole group is out.
+	now = func() time.Time { return time.Date(2027, 2, 1, 0, 0, 1, 0, time.UTC) }
+	if askRelay(s, phone.hex()) != http.StatusForbidden || askRelay(s, host.hex()) != http.StatusForbidden {
+		t.Fatal("in after the grant ended")
+	}
+	if _, out := adminDo(s, http.MethodGet, "/list", nil); !strings.Contains(out, "ended") {
+		t.Fatalf("an ended grant: %s", out)
+	}
+	// Granted again (to any of its devices), for good: the same grant, the group back in.
+	if c, out := adminDo(s, http.MethodPost, "/grant", map[string]any{"id": host.hex()}); c != 200 || !strings.Contains(out, grant) || !strings.Contains(out, "for good") {
+		t.Fatalf("again: %d %s", c, out)
+	}
+	if askRelay(s, phone.hex()) != 200 || askRelay(s, host.hex()) != 200 {
+		t.Fatal("the renewed grant's group is out")
+	}
+	// Revoked by a device: everyone leaves; their trials stay where they were.
+	if c, out := adminDo(s, http.MethodPost, "/revoke", map[string]any{"id": phone.hex()}); c != 200 || !strings.Contains(out, "2 device(s)") {
+		t.Fatalf("revoke: %d %s", c, out)
+	}
+	if askRelay(s, phone.hex()) != http.StatusForbidden || askRelay(s, host.hex()) != http.StatusForbidden || s.state.data.Licenses[grant] != nil {
+		t.Fatal("in after the revoke")
+	}
+	if c, _ := adminDo(s, http.MethodPost, "/revoke", map[string]any{"id": grant}); c != http.StatusConflict {
+		t.Fatalf("revoked twice: %d", c)
+	}
+	// A purchase: neither granted over nor revoked.
+	buyer := newMac(t)
+	postAs(s, buyer, licensePath, map[string]any{"transaction": store.sign(t, purchase("2000000902"))})
+	if c, _ := adminDo(s, http.MethodPost, "/grant", map[string]any{"id": buyer.hex()}); c != http.StatusConflict {
+		t.Fatalf("grant over a purchase: %d", c)
+	}
+	if c, _ := adminDo(s, http.MethodPost, "/revoke", map[string]any{"id": buyer.hex()}); c != http.StatusConflict || s.state.licenseOf(buyer.hex()) != "2000000902" {
+		t.Fatalf("revoke of a purchase: %d", c)
+	}
+	// A grant to a device never seen: it is in from its first connection.
+	fresh := newMac(t)
+	adminDo(s, http.MethodPost, "/grant", map[string]any{"id": fresh.hex()})
+	if askRelay(s, fresh.hex()) != 200 {
+		t.Fatal("a device granted before it connected is out")
+	}
+	if c, _ := adminDo(s, http.MethodGet, "/grant", nil); c != http.StatusNotFound {
+		t.Fatalf("GET /grant: %d", c)
+	}
+}
+
+// Our other relays ask over HTTPS, with the secret only they have: without it the path says
+// nothing and notes nobody.
+func TestRemoteAccessNeedsTheSecret(t *testing.T) {
+	s, _, _ := setup(t)
+	id := newMac(t).hex()
+	ask := func(auth string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, remoteAccessPath, nil)
+		r.Header.Set("X-Iroh-Endpoint-Id", id)
+		if auth != "" {
+			r.Header.Set("Authorization", auth)
+		}
+		return do(s, r)
+	}
+	if w := ask("Bearer anything"); w.Code != http.StatusNotFound {
+		t.Fatalf("without a secret configured: %d", w.Code)
+	}
+	s.accessSecret = strings.Repeat("s", 40)
+	for _, auth := range []string{"", "Bearer " + secret, "Bearer " + strings.Repeat("s", 39), strings.Repeat("s", 40)} {
+		if w := ask(auth); w.Code != http.StatusUnauthorized || w.Body.String() == "true" {
+			t.Fatalf("%q: %d %s", auth, w.Code, w.Body)
+		}
+	}
+	if s.state.knownEndpoint(id) {
+		t.Fatal("noted without the secret")
+	}
+	w := ask("Bearer " + strings.Repeat("s", 40))
+	if w.Code != 200 || w.Body.String() != "true" || w.Header().Get(enforcedHeader) != "0" || !s.state.knownEndpoint(id) {
+		t.Fatalf("with the secret: %d %s %v", w.Code, w.Body, w.Header())
+	}
+	s.enforce = true
+	if w := ask("Bearer " + strings.Repeat("s", 40)); w.Header().Get(enforcedHeader) != "1" {
+		t.Fatal("the enforcing word is not said")
+	}
+}
+
+// gateFixture: the gate in front of the server, over HTTP with the secret, as on relay-ru. The
+// server can be taken away (down) and counts the questions that reach it.
+type gateFixture struct {
+	s     *server
+	g     *gate
+	down  bool
+	asked int
+}
+
+func newGateFixture(t *testing.T) *gateFixture {
+	s, _, _ := setup(t)
+	s.accessSecret = strings.Repeat("k", 40)
+	f := &gateFixture{s: s}
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if f.down {
+			http.Error(w, "bad gateway", http.StatusBadGateway) // Caddy, the server gone
+			return
+		}
+		f.asked++
+		s.ServeHTTP(w, r)
+	}))
+	t.Cleanup(up.Close)
+	f.g = newGate(up.URL+remoteAccessPath, s.accessSecret, newGateCache(gateMost))
+	return f
+}
+
+func (f *gateFixture) ask(id string) int {
+	r := httptest.NewRequest(http.MethodPost, accessPath, nil)
+	r.Header.Set("X-Iroh-Endpoint-Id", id)
+	w := httptest.NewRecorder()
+	f.g.ServeHTTP(w, r)
+	if w.Code == http.StatusOK && w.Body.String() != "true" {
+		return -1
+	}
+	return w.Code
+}
+
+// The gate next to a relay: while the server answers, it says what the server says (and asks
+// again only after gateFresh); while the server cannot be asked, a device the server let in
+// within a day gets in and a new one does not, unless nothing is enforced.
+func TestTheGateRemembersWhatTheServerSaid(t *testing.T) {
+	f := newGateFixture(t)
+	f.s.enforce = true
+	t0 := time.Unix(1795000000, 0)
+	now = func() time.Time { return t0 }
+	known, past, stranger := newMac(t).hex(), newMac(t).hex(), newMac(t).hex()
+	if f.ask(known) != 200 || f.ask(past) != 200 || f.asked != 2 {
+		t.Fatalf("in their trial: asked %d", f.asked)
+	}
+	// Asked again within gateFresh: answered at once.
+	now = func() time.Time { return t0.Add(gateFresh - time.Second) }
+	if f.ask(known) != 200 || f.asked != 2 {
+		t.Fatalf("a fresh answer asked the server again (%d)", f.asked)
+	}
+	// Later the server is asked again; it refuses `past` (its trial over), which is forgotten.
+	adminDo(f.s, http.MethodPost, "/grant", map[string]any{"id": known})
+	now = func() time.Time { return t0.Add(trialLength + time.Hour) }
+	if f.ask(known) != 200 || f.ask(past) != http.StatusForbidden || f.asked != 4 {
+		t.Fatalf("asked %d", f.asked)
+	}
+	// The server goes away.
+	f.down = true
+	now = func() time.Time { return t0.Add(trialLength + 2*time.Hour) }
+	if f.ask(known) != 200 {
+		t.Fatal("a device the server let in an hour ago is out while it is down")
+	}
+	if f.ask(past) != http.StatusServiceUnavailable || f.ask(stranger) != http.StatusServiceUnavailable {
+		t.Fatal("a device the server did not let in got in while it is down")
+	}
+	// A day after the server last let it in, it is out too.
+	now = func() time.Time { return t0.Add(trialLength + time.Hour + gateRemember) }
+	if f.ask(known) != http.StatusServiceUnavailable {
+		t.Fatal("in a day after the server's last word")
+	}
+	// A wrong secret is no answer either: nothing changes in what the gate remembers.
+	f.down = false
+	f.g.secret = strings.Repeat("x", 40)
+	if f.ask(stranger) != http.StatusServiceUnavailable || f.s.state.knownEndpoint(stranger) {
+		t.Fatal("asked with a wrong secret")
+	}
+	// Notes only (nothing enforced): with the server away, everyone gets in, as it would say.
+	f.g.secret = f.s.accessSecret
+	f.s.enforce = false
+	if f.ask(stranger) != 200 {
+		t.Fatal("refused while nothing is enforced")
+	}
+	f.down = true
+	if f.ask(newMac(t).hex()) != 200 {
+		t.Fatal("a new device refused with the server away, nothing enforced")
+	}
+	if f.ask("zz") != http.StatusBadRequest {
+		t.Fatal("a bad id answered")
+	}
+}
+
+// What the gate remembers is bounded (the one let in least lately makes way), and kept across
+// a restart.
+func TestTheGateCacheIsBoundedAndKept(t *testing.T) {
+	log.SetOutput(io.Discard)
+	t0 := time.Unix(1795000000, 0)
+	now = func() time.Time { return t0 }
+	t.Cleanup(func() { now = time.Now })
+	c := newGateCache(3)
+	ids := []string{fmt.Sprintf("%064x", 1), fmt.Sprintf("%064x", 2), fmt.Sprintf("%064x", 3), fmt.Sprintf("%064x", 4)}
+	for i, id := range ids[:3] {
+		now = func() time.Time { return t0.Add(time.Duration(i) * time.Minute) }
+		c.allowed(id)
+	}
+	c.allowed(ids[0]) // let in again: now the most lately
+	c.allowed(ids[3])
+	if in, _ := c.lookup(ids[1]); in || c.len() != 3 {
+		t.Fatalf("the one let in least lately stayed (%d)", c.len())
+	}
+	for _, id := range []string{ids[0], ids[2], ids[3]} {
+		if in, _ := c.lookup(id); !in {
+			t.Fatalf("%s forgotten", id[60:])
+		}
+	}
+	c.refused(ids[2])
+	c.setEnforced(false)
+	path := filepath.Join(t.TempDir(), gateFile)
+	if err := c.save(path); err != nil {
+		t.Fatal(err)
+	}
+	back := newGateCache(3)
+	if err := back.load(path); err != nil {
+		t.Fatal(err)
+	}
+	if in, _ := back.lookup(ids[0]); !in || back.len() != 2 || back.isEnforced() {
+		t.Fatalf("after a restart: %d, enforced %v", back.len(), back.isEnforced())
+	}
+	// Read a day later, nothing is left.
+	now = func() time.Time { return t0.Add(gateRemember + time.Hour) }
+	later := newGateCache(3)
+	later.load(path)
+	if later.len() != 0 {
+		t.Fatalf("%d remembered a day later", later.len())
+	}
+	// A gate that never heard from the server assumes enforcing.
+	if !newGateCache(3).isEnforced() {
+		t.Fatal("a new gate assumes nothing is enforced")
 	}
 }

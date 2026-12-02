@@ -45,8 +45,10 @@
 // POST /mau-push/v1/channel/delete {"env":"…","channel":"…"} → 200 {"ok":true}: a channel the
 // Mac no longer needs (its phone was forgotten).
 //
-// POST /mau-push/v1/license, and the relay's access checks on 127.0.0.1:3351: our relay's
-// free trial and lifetime license (license.go).
+// POST /mau-push/v1/license, the relay's access checks on 127.0.0.1:3351 and, for our other
+// relays, POST /mau-push/v1/access with their secret: our relay's free trial and lifetime
+// license (license.go). The owner's grants go through a socket only root reaches (admin.go).
+// `mau-push access` is not this server but the gate next to each relay (access.go).
 package main
 
 import (
@@ -163,12 +165,15 @@ var now = time.Now
 
 func main() {
 	log.SetFlags(0) // journald stamps lines itself
+	if len(os.Args) > 1 && os.Args[1] == "access" {
+		log.Fatal(runGate())
+	}
 	s, err := fromEnv()
 	if err != nil {
 		log.Fatal(err)
 	}
 	hs := &http.Server{
-		Addr:              listenAddr,
+		Addr:              envOr("MAU_PUSH_LISTEN", listenAddr),
 		Handler:           s,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
@@ -177,7 +182,7 @@ func main() {
 	}
 	// The relay's access checks: loopback only, never behind Caddy.
 	as := &http.Server{
-		Addr:              accessAddr,
+		Addr:              envOr("MAU_PUSH_ACCESS_LISTEN", accessAddr),
 		Handler:           http.HandlerFunc(s.access),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       5 * time.Second,
@@ -187,12 +192,24 @@ func main() {
 	go s.gcLoop()
 	// Only the relay uses it: pushes go on without it.
 	go func() { log.Printf("relay access listener: %v", as.ListenAndServe()) }()
+	// The owner's grants: systemd's RuntimeDirectory, which only this service and root reach.
+	if dir := envOr("MAU_ADMIN_DIR", os.Getenv("RUNTIME_DIRECTORY")); dir != "" {
+		go func() { log.Printf("admin socket: %v", s.serveAdmin(filepath.Join(dir, adminSocket))) }()
+	}
 	fcm := "off"
 	if s.fcm != nil {
 		fcm = s.fcm.project
 	}
-	log.Printf("listening on %s (relay access on %s, enforced %v), topic %s, key %s, fcm %s, state %s", listenAddr, accessAddr, s.enforce, s.topic, s.signer.keyID, fcm, s.state.path)
+	log.Printf("listening on %s (relay access on %s, for other relays %v, enforced %v), topic %s, key %s, fcm %s, state %s", hs.Addr, as.Addr, s.accessSecret != "", s.enforce, s.topic, s.signer.keyID, fcm, s.state.path)
 	log.Fatal(hs.ListenAndServe())
+}
+
+// envOr: the environment's value for k, or def when it is unset or empty.
+func envOr(k, def string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return def
 }
 
 func fromEnv() (*server, error) {
@@ -231,6 +248,10 @@ func fromEnv() (*server, error) {
 	s.manage = manageHosts
 	s.product = get("MAU_LICENSE_PRODUCT", defaultProduct)
 	s.enforce = os.Getenv("MAU_RELAY_ENFORCE") == "1"
+	// What our other relays' gates ask with (remoteAccess); none: they cannot ask.
+	if s.accessSecret = os.Getenv("MAU_ACCESS_SECRET"); s.accessSecret != "" && len(s.accessSecret) < 32 {
+		return nil, errors.New("MAU_ACCESS_SECRET is too short")
+	}
 	s.relaysFile = get("MAU_RELAYS_FILE", defaultRelaysFile)
 	// Android: a Firebase service account's JSON key. Without one, Android phones get nothing.
 	if path := os.Getenv("MAU_FCM_KEY_FILE"); path != "" {
@@ -414,6 +435,8 @@ type server struct {
 	roots   *x509.CertPool
 	product string
 	enforce bool
+	// What our other relays' gates send to ask (remoteAccessPath); "": they cannot.
+	accessSecret string
 
 	// The signed list of our relays served at relaysPath, as push/relays left it; "" serves none.
 	relaysFile string
@@ -593,6 +616,10 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
 	if path == relaysPath {
 		s.serveRelays(w, r)
+		return
+	}
+	if path == remoteAccessPath {
+		s.remoteAccess(w, r)
 		return
 	}
 	if path != sendPath && path != channelPath && path != channelDeletePath && path != licensePath {

@@ -6,18 +6,20 @@ Wants=network-online.target
 [Service]
 ExecStart=/opt/mau-push/mau-push
 # MAU_PUSH_TOKEN (copied from the relay's IROH_RELAY_ACCESS_TOKEN: what hosts from before
-# signing send) and MAU_APNS_KEY_ID.
+# signing send), MAU_APNS_KEY_ID; our relays' license (license.go): MAU_RELAY_ENFORCE (1 keeps
+# devices past their free trial without a license out of our relays; push/deploy's
+# MAU_RELAY_ACCESS) and MAU_ACCESS_SECRET (what our other relays ask with).
 EnvironmentFile=/opt/mau-push/env
 LoadCredential=apns-key:/opt/mau-push/AuthKey.p8
 Environment=MAU_APNS_KEY_FILE=/run/credentials/mau-push.service/apns-key
-# Our relay's license (license.go): 1 keeps devices past their free trial without one out of
-# the relay. 0 until the app can sell it; the relay asks us only once relay/config.toml says
-# access.http.
-Environment=MAU_RELAY_ENFORCE=0
 # The Macs it knows and the broadcast channels they made (state.json), kept across restarts:
 # a channel it forgot would never be deleted. systemd passes the path as STATE_DIRECTORY.
 StateDirectory=mau-push
 StateDirectoryMode=0700
+# The owner's grants (admin.go, push/license): a socket here, which only this service and root
+# reach. systemd passes the path as RUNTIME_DIRECTORY.
+RuntimeDirectory=mau-push
+RuntimeDirectoryMode=0700
 # Logs go to the journal namespace "mau", kept 14 days (relay/journald-mau.conf).
 LogNamespace=mau
 DynamicUser=yes
