@@ -7,7 +7,6 @@ import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
-import com.relsett.mau.Ui.waitForText
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -46,9 +45,14 @@ class NotificationTest {
         return null
     }
 
+    /** The demo is up with its second computer (whatever tab the list was left on by tests before). */
+    private fun ready() = compose.waitUntil(10_000) {
+        runCatching { Ui.model(*demo) { m -> m.extras.value.any { it.host == server } } }.getOrDefault(false)
+    }
+
     @Test fun showsWhatTheComputerSaidAndATapOpensItsSession() {
         Ui.launch(*demo).use {
-            compose.waitForText("Rotate the TLS certificates")
+            ready()
             val alert = Alert("Rotate the TLS certificates · ops", "Done: all four renewed.", "tmux:%2", server)
             Notifications.show(Ui.context, alert)
             val n = posted(alert)
@@ -80,7 +84,7 @@ class NotificationTest {
     /** Another app asking for the screen with a notification's extras opens nothing: only the app's own notifications can. */
     @Test fun onlyItsOwnNotificationsOpenASession() {
         Ui.launch(*demo).use { scenario ->
-            compose.waitForText("Rotate the TLS certificates")
+            ready()
             val intent = Intent(Ui.context, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                 .putExtra(Notifications.EXTRA_SESSION, "tmux:%2")
