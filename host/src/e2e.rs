@@ -701,9 +701,14 @@ struct LocalRelay {
 impl LocalRelay {
     /// None without an `iroh-relay` binary (`cargo install iroh-relay --features server`).
     fn start(port: u16, dir: &std::path::Path) -> Option<Self> {
+        Self::start_with(port, dir, "")
+    }
+
+    /// With `extra` at the end of its config (who gets in, as relay/config.toml says it).
+    fn start_with(port: u16, dir: &std::path::Path, extra: &str) -> Option<Self> {
         let bin = std::env::var("HOME").ok().map(|h| std::path::Path::new(&h).join(".cargo/bin/iroh-relay")).filter(|p| p.exists())?;
         let config = dir.join(format!("relay-{port}.toml"));
-        std::fs::write(&config, format!("enable_relay = true\nhttp_bind_addr = \"127.0.0.1:{port}\"\nenable_quic_addr_discovery = false\nenable_metrics = false\n")).unwrap();
+        std::fs::write(&config, format!("enable_relay = true\nhttp_bind_addr = \"127.0.0.1:{port}\"\nenable_quic_addr_discovery = false\nenable_metrics = false\n{extra}")).unwrap();
         let child = std::process::Command::new(bin).arg("--config-path").arg(&config).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().ok()?;
         Some(LocalRelay { child, url: format!("http://127.0.0.1:{port}/") })
     }
@@ -1064,4 +1069,138 @@ async fn transcribe_over_link() {
     assert!(matches!(&e, mau_core::MauError::Rejected { message } if message.contains("not a WAV")), "{e:?}");
     mau.stop();
     host.shutdown().await.unwrap();
+}
+
+/// A process of the test's, stopped when dropped.
+struct Child(std::process::Child);
+
+impl Drop for Child {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// One of the owner's commands on the push server's admin socket (push/admin.go), as
+/// push/license sends it over ssh.
+fn admin(sock: &std::path::Path, path: &str, body: &str) -> String {
+    use std::io::{Read, Write};
+    let mut s = std::os::unix::net::UnixStream::connect(sock).unwrap();
+    write!(s, "POST {path} HTTP/1.1\r\nHost: mau-push\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+    let mut out = String::new();
+    s.read_to_string(&mut out).unwrap();
+    out
+}
+
+/// Our relays' license, the way it runs on our servers: an `iroh-relay` with relay/config.toml's
+/// access section asks the gate (`mau-push access`), which asks the push server, enforcing. A
+/// device past its trial is refused; one the owner grants gets in; a phone its host names (signed
+/// with the host's key) joins the grant and gets in, while a stranger naming the host gets
+/// nothing; with the push server gone, the gate lets in what the server let in and no one new.
+/// Needs `iroh-relay`, Go and openssl, not the network: `cargo test -p mau-host e2e::our_relay`.
+#[tokio::test(flavor = "multi_thread")]
+async fn our_relay_lets_in_whom_the_server_does() {
+    let have = |cmd: &str| std::process::Command::new(cmd).arg("version").output().is_ok();
+    if !have("go") || !have("openssl") {
+        eprintln!("no go or openssl: skipped");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("mau-relay-license-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("state")).unwrap();
+    std::fs::create_dir_all(dir.join("gate")).unwrap();
+    // The access section exactly as our relays have it, but for the gate's port.
+    let config = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../relay/config.toml")).unwrap();
+    let access = &config[config.find("[access.http]").expect("relay/config.toml asks the gate")..];
+    let (push_port, access_port, gate_port, relay_port) = (33481, 33482, 33483, 33484);
+    let Some(relay) = LocalRelay::start_with(relay_port, &dir, &access.replace("127.0.0.1:3352", &format!("127.0.0.1:{gate_port}"))) else {
+        eprintln!("no iroh-relay: skipped");
+        return;
+    };
+
+    // The push server, built from push/, with a made-up APNs key: nothing goes to Apple here.
+    let bin = dir.join("mau-push");
+    let built = std::process::Command::new("go").args(["build", "-o"]).arg(&bin).arg(".").current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../push")).status().unwrap();
+    assert!(built.success(), "go build");
+    let key = dir.join("key.p8");
+    let made = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(format!("openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt -out {}", key.display()))
+        .status()
+        .unwrap();
+    assert!(made.success(), "openssl");
+    let keys: Vec<iroh::SecretKey> = (0..5).map(|_| iroh::SecretKey::generate()).collect();
+    let [host, phone, stranger, newcomer, fresh] = [0, 1, 2, 3, 4].map(|i| keys[i].clone());
+    // Host, phone and stranger first connected a month ago: their trials are over.
+    let month_ago = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() - 30 * 86_400;
+    let endpoints: serde_json::Map<String, serde_json::Value> =
+        [&host, &phone, &stranger].iter().map(|k| (k.public().to_string(), serde_json::json!({ "first": month_ago, "last": month_ago }))).collect();
+    std::fs::write(dir.join("state/state.json"), serde_json::json!({ "macs": {}, "channels": {}, "endpoints": endpoints }).to_string()).unwrap();
+    let mut push = Child(
+        std::process::Command::new(&bin)
+            .env_clear()
+            .env("MAU_PUSH_TOKEN", "a-token-for-the-test-only")
+            .env("MAU_APNS_KEY_ID", "ABCDEFGHIJ")
+            .env("MAU_APNS_KEY_FILE", &key)
+            .env("MAU_PUSH_STATE", dir.join("state"))
+            .env("MAU_RELAY_ENFORCE", "1")
+            .env("MAU_PUSH_LISTEN", format!("127.0.0.1:{push_port}"))
+            .env("MAU_PUSH_ACCESS_LISTEN", format!("127.0.0.1:{access_port}"))
+            .env("MAU_ADMIN_DIR", &dir)
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let _gate = Child(
+        std::process::Command::new(&bin)
+            .arg("access")
+            .env_clear()
+            .env("MAU_ACCESS_UPSTREAM", format!("http://127.0.0.1:{access_port}/access"))
+            .env("MAU_ACCESS_LISTEN", format!("127.0.0.1:{gate_port}"))
+            .env("MAU_ACCESS_STATE", dir.join("gate"))
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let sock = dir.join("admin.sock");
+    until("the push server and the gate up", 20, || {
+        sock.exists() && std::net::TcpStream::connect(("127.0.0.1", gate_port)).is_ok() && std::net::TcpStream::connect(("127.0.0.1", push_port)).is_ok()
+    })
+    .await;
+    // Signed requests dated the second the server started are refused.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let reach = |k: &iroh::SecretKey| {
+        let (relay, k) = (relay.relay(), k.clone());
+        async move { mau_core::reach_relay(&relay, Some(k), Duration::from_secs(15)).await }
+    };
+    use mau_core::Reach;
+
+    // Past their trial, none gets in; a device the relay meets for the first time does.
+    assert_eq!(reach(&host).await, Reach::Denied, "the host past its trial");
+    assert_eq!(reach(&phone).await, Reach::Denied, "the phone past its trial");
+    assert_eq!(reach(&fresh).await, Reach::In, "a new device in its trial");
+
+    // The owner grants the host a license: it gets in.
+    let granted = admin(&sock, "/grant", &format!("{{\"id\":\"{}\"}}", host.public()));
+    assert!(granted.contains("for good"), "{granted}");
+    assert_eq!(reach(&host).await, Reach::In, "the granted host");
+
+    // A stranger naming the host as its own gets nothing.
+    let url = format!("http://127.0.0.1:{push_port}/mau-push/v1/license");
+    let s = mau_core::license::ask(&url, &stranger, &[host.public().to_string()], &[]).await.unwrap();
+    assert!(!s.licensed && s.enforced, "{s:?}");
+    assert_eq!(reach(&stranger).await, Reach::Denied, "the stranger who named the host");
+
+    // The host names its phone, signed with its own key: the phone joins the grant.
+    let s = mau_core::license::ask(&url, &host, &[], &[phone.public().to_string()]).await.unwrap();
+    assert!(s.licensed, "{s:?}");
+    assert_eq!(reach(&phone).await, Reach::In, "the phone its licensed host named");
+
+    // The server goes away: the gate lets in what it let in, and no one new.
+    drop(push.0.kill());
+    let _ = push.0.wait();
+    assert_eq!(reach(&phone).await, Reach::In, "a device the server let in, the server away");
+    assert_eq!(reach(&newcomer).await, Reach::Denied, "a new device, the server away");
+    drop(relay);
+    let _ = std::fs::remove_dir_all(&dir);
 }

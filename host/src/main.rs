@@ -19,6 +19,7 @@ mod files;
 mod herdr;
 mod hooks;
 mod launch;
+mod license;
 mod meta;
 mod models;
 mod pairing;
@@ -63,6 +64,7 @@ async fn main() -> Result<()> {
         [cmd] if cmd == "phones" => phones(),
         [cmd, id] if cmd == "forget" => forget(id),
         [cmd, rest @ ..] if cmd == "relay" => relay_command(rest).await,
+        [cmd] if cmd == "license" => license::command(load_or_create_key()?, &paths::config_dir()).await,
         [cmd, agent @ ..] if cmd == "hook" => {
             use std::io::Read;
             let mut input = Vec::new();
@@ -82,7 +84,7 @@ async fn main() -> Result<()> {
     }
 }
 
-const USAGE: &str = "usage: mau [claude|codex …] | pair | phones | forget ID|all | relay [set URL [--token [-]] | reset] | install | uninstall";
+const USAGE: &str = "usage: mau [claude|codex …] | pair | phones | forget ID|all | relay [set URL [--token [-]] | reset] | license | install | uninstall";
 const RELAY_USAGE: &str = "usage: mau relay [set URL [--token [-]] | reset]
   --token alone asks for the token (or reads it from stdin: `… --token - < file`), as does
   MAU_RELAY_TOKEN_INPUT in the environment; `--token T` works too, but shows T to `ps`.";
@@ -592,6 +594,11 @@ pub async fn start_on(secret: SecretKey, bind: BindIp, backends: sessions::Backe
     let codex_app = backends.codex_app.clone();
     let reg = sessions::Registry::new(backends);
     let push = push::Push::load(push_file, pairing.clone(), reg.transcripts.clone(), Some(push_key));
+    // On our relays, the server hears of its phones: a license of the host's reaches them. Not
+    // from tests, whose hosts on "ours" are local relays.
+    if !cfg!(test) {
+        tokio::spawn(license::keep(secret.clone(), config.clone(), pairing.clone()));
+    }
     let first = relay::load(&config).unwrap_or_else(|| ours.first());
     relay::warn_if_tokenless(&first);
     let ip = bind.now(None).await;
