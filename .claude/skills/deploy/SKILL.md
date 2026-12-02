@@ -1,6 +1,6 @@
 ---
 name: deploy
-description: Deploy Mau's server side and Mac host: the iroh relay, the push server (APNs, FCM), the mau-host release on GitHub, and the local host this Mac's phone uses. Use when the user asks to deploy, release the host, or update the relay or push server; and to know what has to go out, and in which order, for a change.
+description: Deploy Mau's server side and Mac host: the iroh relay, the push server (APNs, FCM), the mau-host release on GitHub (with the Android APK), and the local host this Mac's phone uses. Use when the user asks to deploy, release the host, or update the relay or push server; and to know what has to go out, and in which order, for a change.
 ---
 
 # Deploying
@@ -17,6 +17,7 @@ user for the server (the relay and push server need it; the host release does no
 | `relay/` | `relay/deploy` | every phone and Mac |
 | `push/` | `push/deploy` (`DRY_RUN=1` first) | every Mac's alerts |
 | `host/` | `UPLOAD=1 scripts/release-host` (version bumped first) | everyone who runs the install line |
+| `android/`, `core/` | the same release: it carries `mau.apk` (host version and `versionCode` bumped first) | Android users who download it again |
 | `host/` (this Mac) | `scripts/local-host` | the user's own phone |
 | `ios/`, `core/` | the `testflight` skill | TestFlight testers |
 
@@ -29,7 +30,7 @@ different times. If a change can't, stop and tell the user before deploying anyt
 ## Steps
 
 ```sh
-source ~/.config/mau/release.env
+set -a; source ~/.config/mau/release.env; set +a   # exported: the scripts and Gradle read them
 relay/deploy                          # when relay/ changed
 DRY_RUN=1 push/deploy && push/deploy  # when push/ changed; keeps the APNs and FCM keys on the server
 # Android's FCM key, first time or new: MAU_FCM_KEY=~/.config/mau/fcm-service-account.json push/deploy
@@ -52,6 +53,20 @@ public, then the release, then `relay/deploy` (until then the server's old `/mau
 serving the old install line). Keep GitHub's immutable releases on for the repository
 (Settings → General → Releases), so nobody can swap a published release's `install.sh` or
 archives.
+
+The same release carries the Android app, `mau.apk` and `mau.apk.sha256`
+(`https://github.com/relsett/mau/releases/latest/download/mau.apk`, linked from the site), built
+first. Never publish it as a release of its own: that one would become latest, and the install
+line would stop working. Bump `versionCode` in `android/app/build.gradle.kts` when the app
+changed. It is signed with `~/.config/mau/android-release.jks` (PKCS12, key `mau`;
+`MAU_ANDROID_KEYSTORE` and `MAU_ANDROID_KEYSTORE_PASSWORD` in release.env), and release-host stops
+unless the APK carries that key's certificate alone (`APK_CERT`). The key is for good: an APK
+signed with another cannot update the installed app, so people would have to uninstall it
+and pair again. Keep the backup (`android-release.jks.bak-*` next to it, and one off this Mac);
+never print, commit or copy the password. With `UPLOAD=1` the APK is required: no key, no
+Android SDK or no `google-services.json` stops it before the build. The site's Android link
+(`docs/index.html`, served from main) finds the APK only once a release carries it: the first
+time, publish the release right after the merge into main.
 
 `scripts/release-host` signs the Linux archives with `~/.config/mau/host-signing-key`
 (`MAU_HOST_SIGNING_KEY` for another path) and stops if that key is not the one `install.sh`

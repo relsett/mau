@@ -1,6 +1,7 @@
 #!/bin/bash -e
 # Builds mau-host, signs it with Developer ID, notarizes it and packs dist/ for scripts/install.sh,
-# with the Linux builds (x86_64 and arm64, cross-built with cargo-zigbuild) next to it.
+# with the Linux builds (x86_64 and arm64, cross-built with cargo-zigbuild) and the Android app
+# (mau.apk, signed with the release key) next to it.
 #   scripts/release-host            build, sign, notarize → dist/ (nothing is published)
 #   UPLOAD=1 scripts/release-host   also publish dist/ as the GitHub release host-v<version>
 #                                   (`version` in host/Cargo.toml), marked latest
@@ -16,6 +17,11 @@ source "$HOME/.cargo/env"
 #   MAU_ASC_ISSUER     App Store Connect API issuer ID
 #   MAU_HOST_SIGNING_KEY  the ed25519 ssh key the Linux archives are signed with
 #                         (default ~/.config/mau/host-signing-key); install.sh carries its public half
+#   MAU_ANDROID_KEYSTORE           the Android release key (PKCS12, key `mau`), ~/.config/mau/android-release.jks
+#   MAU_ANDROID_KEYSTORE_PASSWORD  its password
+# Every APK must be signed with that key, or Android refuses it as an update (only an uninstall,
+# which takes the pairing with it, would let it in): keep a backup of the keystore. Without it,
+# the Android SDK and NDK (cargo-ndk) or google-services.json, dist/ has no APK and UPLOAD=1 stops.
 # UPLOAD=1 also needs gh, signed in with the right to create releases in REPO (install.sh's).
 need() { [[ -n ${!1} ]] || { echo "Set $1: $2" >&2; exit 1; }; }
 need MAU_SIGN_IDENTITY 'the codesigning identity, "Developer ID Application: Your Name (TEAMID)"'
@@ -29,6 +35,29 @@ SIGNING_KEY=${MAU_HOST_SIGNING_KEY:-$HOME/.config/mau/host-signing-key}
 SIGNER=$(sed -n "s/^SIGNER='\(.*\)'$/\1/p" scripts/install.sh)
 [[ $SIGNER == "mau-host $(ssh-keygen -y -f "$SIGNING_KEY" | cut -d' ' -f1-2)" ]] \
   || { echo "$SIGNING_KEY is not the key in scripts/install.sh (SIGNER)" >&2; exit 1; }
+export JAVA_HOME=${JAVA_HOME:-/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home}
+export ANDROID_HOME=${ANDROID_HOME:-$HOME/Library/Android/sdk}
+APKSIGNER=$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1)
+GOOGLE_SERVICES=${MAU_GOOGLE_SERVICES:-$HOME/.config/mau/google-services.json}
+# The release key's certificate (SHA-256), which every published APK must carry.
+APK_CERT=4ff9df205444af5463e0f5644177e76b158913c78280481250f7f4a0ff96b118
+no_apk() {
+  if [[ -z $MAU_ANDROID_KEYSTORE || ! -f $MAU_ANDROID_KEYSTORE ]]; then echo "no keystore (MAU_ANDROID_KEYSTORE)"
+  elif [[ -z $MAU_ANDROID_KEYSTORE_PASSWORD ]]; then echo "no MAU_ANDROID_KEYSTORE_PASSWORD"
+  elif [[ ! -x $APKSIGNER ]]; then echo "no Android SDK build-tools in $ANDROID_HOME"
+  elif ! ls -d "$ANDROID_HOME"/ndk/* >/dev/null 2>&1 && [[ -z $ANDROID_NDK_HOME ]]; then echo "no Android NDK in $ANDROID_HOME/ndk"
+  elif ! cargo ndk --version >/dev/null 2>&1; then echo "no cargo-ndk (cargo install cargo-ndk)"
+  elif ! rustup target list --installed | grep -qx aarch64-linux-android; then echo "no Rust target (rustup target add aarch64-linux-android)"
+  elif [[ ! -x $JAVA_HOME/bin/java ]]; then echo "no JDK at $JAVA_HOME (JAVA_HOME)"
+  elif ! command -v jq >/dev/null; then echo "no jq (brew install jq)"
+  elif [[ ! -f $GOOGLE_SERVICES ]]; then echo "no $GOOGLE_SERVICES (the app would have no push)"
+  fi
+}
+NO_APK=$(no_apk)
+if [[ -n $NO_APK ]]; then
+  [[ -z $UPLOAD ]] || { echo "Cannot build the Android app: $NO_APK" >&2; exit 1; }
+  echo "Building no Android app: $NO_APK" >&2
+fi
 IDENTITY=$MAU_SIGN_IDENTITY
 ASC=(--key "$ASC_KEY" --key-id "$MAU_ASC_KEY_ID" --issuer "$MAU_ASC_ISSUER")
 
@@ -71,6 +100,25 @@ fi
 cargo clean -q -p whisper-rs-sys --release
 MAU_REQUIRE_RELAY_TOKEN=1 cargo build --release -p mau-host
 rm -rf dist && mkdir dist
+# The Android app, for arm64 phones (first: a key or SDK problem shows before notarizing), with our relay's token and
+# Firebase's config (for push) as in a debug build, signed with the release key.
+if [[ -z $NO_APK ]]; then
+  EMULATOR= PROFILE=release MAU_REQUIRE_RELAY_TOKEN=1 scripts/build-android-core
+  (cd android && ./gradlew -q clean assembleRelease)
+  cp android/app/build/outputs/apk/release/app-release.apk dist/mau.apk
+  certs=$("$APKSIGNER" verify --min-sdk-version 29 --print-certs dist/mau.apk)
+  [[ $(grep -c 'certificate SHA-256 digest' <<<"$certs") == 1 ]] \
+    && grep -qx "Signer #1 certificate SHA-256 digest: $APK_CERT" <<<"$certs" \
+    || { echo "dist/mau.apk is not signed with the release key alone ($APK_CERT)" >&2; exit 1; }
+  unzip -l dist/mau.apk | grep -q ' lib/arm64-v8a/libmau_core\.so$' || { echo "dist/mau.apk has no mau-core" >&2; exit 1; }
+  # build.gradle.kts leaves Firebase out, quietly, when it cannot read google-services.json.
+  app_id=$(jq -er '.client[].client_info | select(.android_client_info.package_name == "com.relsett.mau") | .mobilesdk_app_id' "$GOOGLE_SERVICES") \
+    || { echo "$GOOGLE_SERVICES has no app com.relsett.mau" >&2; exit 1; }
+  unzip -p dist/mau.apk 'classes*.dex' | grep -qaF "$app_id" \
+    || { echo "dist/mau.apk has no Firebase config: it would get no push" >&2; exit 1; }
+  (cd dist && shasum -a 256 mau.apk > mau.apk.sha256)
+  ASSETS+=(mau.apk mau.apk.sha256)
+fi
 cp target/release/mau-host dist/
 codesign --force --options runtime --timestamp --sign "$IDENTITY" --identifier app.mau.host dist/mau-host
 ditto -c -k dist/mau-host dist/notarize.zip
@@ -110,7 +158,9 @@ echo "dist/ for $TAG ($COMMIT): ${ASSETS[*]}"
 curl --proto '=https' --tlsv1.2 -fsSL https://github.com/$REPO/releases/latest/download/install.sh | sh
 \`\`\`
 
-The Mac binary is signed with Developer ID and notarized; each Linux archive has an \`ssh-keygen\` signature (\`.sig\`, namespace \`mau-host\`) that install.sh checks.")
+The Mac binary is signed with Developer ID and notarized; each Linux archive has an \`ssh-keygen\` signature (\`.sig\`, namespace \`mau-host\`) that install.sh checks.
+
+The Android app (arm64, Android 10 and later) is \`mau.apk\`, signed with the certificate whose SHA-256 is \`$APK_CERT\`.")
 [[ $(gh api "repos/$REPO/releases/latest" --jq .tag_name) == "$TAG" ]] || gh release edit "$TAG" -R "$REPO" --latest >/dev/null
 [[ $(gh api "repos/$REPO/releases/latest" --jq .tag_name) == "$TAG" ]] || { echo "$TAG is not the latest release" >&2; exit 1; }
 diff <(printf '%s\n' "${ASSETS[@]}" | sort) <(gh release view "$TAG" -R "$REPO" --json assets --jq '.assets[].name' | sort) \
