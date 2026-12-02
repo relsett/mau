@@ -3,40 +3,29 @@ package com.relsett.mau
 import com.relsett.mau.core.AgentModel
 
 /**
- * Switching a session's model, mode and effort mid-session (the logic of ios/App/SessionSettings.swift):
- * Claude's four by `/model`, Codex's list by `/model <slug>`, Oh My Pi's catalog by `/switch`.
+ * Finding the model a session runs among those its computer offers (the logic of
+ * ios/App/SessionSettings.swift); what is typed to switch comes from the computer (`AgentSpec`).
  */
 object SessionModels {
-    /** Claude's models, as `/model` takes them. */
-    val claude = listOf("fable", "opus", "sonnet", "haiku")
+    /** What is typed for the computer's `template` (`AgentSpec.switchModel`, `effortCommand`) with `value` in its "{}". */
+    fun fill(template: String, value: String): String = template.replace("{}", value)
 
-    /** Claude Code's permission modes, in its Shift+Tab order. */
-    val modes = listOf("default", "acceptEdits", "plan", "auto")
-
-    val efforts = listOf("low", "medium", "high", "max")
-
-    /** "opus" for "Opus 5.5", "fable" for "Fable 5.2". */
-    fun claudeModel(shown: String?): String? {
-        val m = shown?.lowercase() ?: ""
-        return claude.firstOrNull { m.startsWith(it) }
-    }
-
-    /** Codex sets it through `/model` (the model stays as it is), Claude and Oh My Pi have `/effort`. */
-    fun effortCommand(agent: String, level: String): String =
-        if (agent == "codex") "/model --reasoning=$level" else "/effort $level"
-
-    /** Codex's `/model` takes a model by name (without one it opens a menu); Oh My Pi's `/switch` (its `/model` always opens the menu). */
-    fun switchCommand(agent: String, id: String): String = if (agent == "omp") "/switch $id" else "/model $id"
+    /** A few short names fit a segmented control; a longer list, or longer names, get a list of their own. */
+    fun segmented(models: List<AgentModel>): Boolean = models.isNotEmpty() && models.size <= 4 && models.all { it.name.length <= 8 }
 
     /**
      * The offered model the agent runs, by the name the header shows. Codex names its slug; of Oh
      * My Pi's selector the host keeps the last part ("deepseek-v4.1-flash" for
-     * "openrouter/deepseek/deepseek-v4.1-flash"), a Claude model's in Claude's words ("Opus 5.5").
+     * "openrouter/deepseek/deepseek-v4.1-flash"), a Claude model's in Claude's words ("Opus 5.5" for
+     * "anthropic/claude-opus-5-5", and for Claude Code's own "opus").
      */
     fun running(shown: String?, models: List<AgentModel>): String? {
         if (shown.isNullOrEmpty()) return null
         val last = { id: String -> id.split('/').last() }
-        return (models.firstOrNull { it.id == shown } ?: models.firstOrNull { last(it.id) == shown || pretty(last(it.id)) == shown })?.id
+        val lower = shown.lowercase()
+        return (models.firstOrNull { it.id == shown }
+            ?: models.firstOrNull { last(it.id) == shown || pretty(last(it.id)) == shown }
+            ?: models.firstOrNull { lower.startsWith(it.id.lowercase() + " ") || lower == it.id.lowercase() })?.id
     }
 
     /** The host's `pretty_model`: "claude-opus-5-5" is "Opus 5.5", other names stay. */

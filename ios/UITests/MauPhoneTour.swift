@@ -65,8 +65,10 @@ final class MauPhoneTour: XCTestCase {
 
     private func button(_ labels: String...) -> XCUIElement? {
         for l in labels {
-            let b = app.buttons[l]
-            if b.exists { return b }
+            // A sheet's button can share its name with one under the sheet (New Session's
+            // Codex and the list's Codex tab): the last one that can be tapped is the sheet's.
+            let all = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", l, l)).allElementsBoundByIndex
+            if let b = all.last(where: { $0.isHittable }) ?? all.first(where: { $0.exists }) { return b }
         }
         return nil
     }
@@ -471,9 +473,9 @@ final class MauPhoneTour: XCTestCase {
 
     /// Renames the sandbox session in the list, then closes it.
     /// The list's search: a row further down is not on the screen to be found otherwise.
-    private func find(_ name: String) {
+    private func find(_ name: String, tab: String = "tab-herdr") {
         // The live sessions: the app may have been left on Recent, where nothing closes.
-        let spaces = app.buttons["tab-herdr"]
+        let spaces = app.buttons[tab]
         if spaces.exists && spaces.isHittable { spaces.tap(); sleep(1) }
         let search = app.searchFields.firstMatch
         guard search.exists else { return }
@@ -489,8 +491,8 @@ final class MauPhoneTour: XCTestCase {
         sleep(1)
     }
 
-    private func tidy(name: String) {
-        find(name)
+    private func tidy(name: String, tab: String = "tab-herdr") {
+        find(name, tab: tab)
         // Under Spaces the folder is the group's title, not in the row: the search has left
         // just the sandbox's row then.
         let r = row(containing: name).exists || rows.count != 1 ? row(containing: name) : rows.firstMatch
@@ -1497,5 +1499,21 @@ final class MauPhoneTour: XCTestCase {
         }
         back()
         tidy(name: ProcessInfo.processInfo.environment["SANDBOX_SUB"] ?? "mau-sandbox")
+    }
+
+    // MARK: E2. A sandbox Codex Desktop thread
+
+    func testE2_sandboxCodexApp() {
+        guard startSandbox(agent: "Codex app", title: "sandbox", first: "Reply with exactly: codex app hello") else { return }
+        _ = waitFor("codex app hello", 120, "codex-app-first")
+        send("Run `sleep 15` in the shell, then reply with exactly: codex app slept")
+        sleep(5); shot("codex-app-working")
+        let stop = element("stop")
+        if wait(stop, 10) { stop.tap(); sleep(3); shot("codex-app-stopped") } else { note("Codex app: no Stop while working") }
+        send("Reply with exactly: codex app again")
+        _ = waitFor("codex app again", 90, "codex-app-again")
+        back()
+        // Codex Desktop's threads are under their own holder, not Herdr's.
+        tidy(name: ProcessInfo.processInfo.environment["SANDBOX_SUB"] ?? "mau-sandbox", tab: "tab-codex-app")
     }
 }

@@ -152,7 +152,7 @@ async fn e2e_tmux_fake_agent() {
     let secret = iroh::SecretKey::from_bytes(&bytes);
     let config = dir.join("config");
     let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(config.clone()).secret().unwrap(), None);
-    let router = crate::start(secret, crate::BindIp::Any, Backends { tmux: tmux.clone(), herdr: None }, config.clone()).await.unwrap();
+    let router = crate::start(secret, crate::BindIp::Any, Backends { tmux: tmux.clone(), herdr: None, codex_app: None }, config.clone()).await.unwrap();
 
     let app = Arc::new(App::default());
     let mau = Mau::new(ticket.clone(), None, None, None, vec![], app.clone()).unwrap();
@@ -429,7 +429,7 @@ async fn live_watch() {
     let dir = std::env::temp_dir().join("mau-live");
     std::fs::create_dir_all(&dir).unwrap();
     let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(dir.clone()).secret().unwrap(), None);
-    let backends = Backends { tmux: Tmux::default(), herdr: Some(crate::herdr::Herdr::default()) };
+    let backends = Backends { tmux: Tmux::default(), herdr: Some(crate::herdr::Herdr::default()), codex_app: None };
     let router = crate::start(secret, crate::BindIp::Any, backends, dir.clone()).await.unwrap();
     let app = Arc::new(App::default());
     let mau = Mau::new(ticket.clone(), None, None, None, vec![], app.clone()).unwrap();
@@ -461,7 +461,7 @@ async fn live_stop_then_send() {
     std::fs::create_dir_all(&dir).unwrap();
     let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(dir.clone()).secret().unwrap(), None);
     let herdr = crate::herdr::Herdr::default();
-    let backends = Backends { tmux: Tmux::default(), herdr: Some(herdr.clone()) };
+    let backends = Backends { tmux: Tmux::default(), herdr: Some(herdr.clone()), codex_app: None };
     let router = crate::start(secret, crate::BindIp::Any, backends, dir.clone()).await.unwrap();
     let app = Arc::new(App::default());
     let mau = Mau::new(ticket.clone(), None, None, None, vec![], app.clone()).unwrap();
@@ -526,7 +526,7 @@ async fn live_new_session() {
     let dir = std::env::temp_dir().join("mau-live");
     std::fs::create_dir_all(&dir).unwrap();
     let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(dir.clone()).secret().unwrap(), None);
-    let backends = Backends { tmux: Tmux::default(), herdr: Some(crate::herdr::Herdr::default()) };
+    let backends = Backends { tmux: Tmux::default(), herdr: Some(crate::herdr::Herdr::default()), codex_app: None };
     let router = crate::start(secret, crate::BindIp::Any, backends, dir.clone()).await.unwrap();
     let app = Arc::new(App::default());
     let mau = Mau::new(ticket.clone(), None, None, None, vec![], app.clone()).unwrap();
@@ -552,6 +552,102 @@ impl mau_core::Progress for Count {
     }
 }
 
+fn codex_app_replied(app: &crate::codex_app::CodexApp, thread: &str, expected: &str) -> bool {
+    app.threads()
+        .iter()
+        .find(|t| t.id == thread)
+        .and_then(|t| t.transcript.as_ref())
+        .is_some_and(|path| {
+            let mut tail = crate::transcript::Tail::new(
+                path.to_path_buf(),
+                crate::transcript::Kind::Codex,
+                false,
+            );
+            tail.advance();
+            tail.since(0, 0)
+                .iter()
+                .any(|item| item.role == Role::Assistant && item.text.trim() == expected)
+        })
+}
+
+/// Real Codex Desktop and its bundled app-server. Creates and archives only a new sandbox thread.
+/// `MAU_LIVE_CWD=~/mau-sandbox/codex-app cargo test -p mau-host live_codex_app -- --ignored --nocapture`
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn live_codex_app() {
+    let cwd = std::env::var("MAU_LIVE_CWD").expect("MAU_LIVE_CWD");
+    assert!(
+        cwd.contains("mau-sandbox"),
+        "live writes belong in the sandbox"
+    );
+    std::fs::create_dir_all(&cwd).unwrap();
+    let app = crate::codex_app::CodexApp::start()
+        .unwrap()
+        .expect("Codex Desktop app-server");
+    app.wait_ready(std::time::Duration::from_secs(30))
+        .await
+        .expect("the bundled app-server is ready");
+    let approved_path = std::path::Path::new(&cwd)
+        .parent()
+        .expect("sandbox parent")
+        .join(format!("codex-app-approved-{}", std::process::id()));
+    let _ = std::fs::remove_file(&approved_path);
+    let mut created = None;
+    let run = async {
+        let id = app
+            .new_session(
+                &cwd,
+                Some("Reply with exactly: app live one".into()),
+                None,
+                None,
+                None,
+            )
+            .await?;
+        created = Some(id.clone());
+        let thread = id.trim_start_matches("codex-app:").to_string();
+        until("Codex app first reply", 120, || {
+            codex_app_replied(&app, &thread, "app live one")
+        })
+        .await;
+        until("Codex app first turn settled", 15, || {
+            app.threads().iter().find(|t| t.id == thread).is_some_and(|t| t.info.status == Status::Idle)
+        })
+        .await;
+        app.send(&thread, &format!("Run exactly this shell command and nothing else: touch {}. Then reply with exactly: approved live", approved_path.display())).await?;
+        until("Codex app approval request", 60, || {
+            app.threads().iter().find(|t| t.id == thread).is_some_and(|t| t.choices.iter().any(|c| c.label == "Accept"))
+        })
+        .await;
+        let accept = app.threads().into_iter().find(|t| t.id == thread).and_then(|t| t.choices.into_iter().find(|c| c.label == "Accept")).map(|c| c.key).expect("Accept decision");
+        app.answer(&thread, &accept, None).await?;
+        until("Codex app approved command", 60, || {
+            approved_path.exists() && codex_app_replied(&app, &thread, "approved live")
+        })
+        .await;
+        until("Codex app approved turn settled", 15, || {
+            app.threads().iter().find(|t| t.id == thread).is_some_and(|t| t.info.status == Status::Idle)
+        })
+        .await;
+
+        app.send(
+            &thread,
+            "Run `sleep 15` in the shell, then reply with exactly: app live stopped",
+        )
+        .await?;
+        app.send(&thread, "Also keep this steer in the same turn")
+            .await?;
+        app.stop(&thread).await?;
+        Ok::<String, anyhow::Error>(id)
+    }
+    .await;
+    if let Some(id) = created {
+        let _ = app.archive(&id).await;
+    }
+    let _ = std::fs::remove_file(&approved_path);
+    app.shutdown().await;
+    run.unwrap();
+}
+
 /// The Mac fetches the Whisper model, then the phone's core copies files over the link:
 /// `cargo test -p mau-host model_over_link -- --ignored --nocapture`
 #[tokio::test(flavor = "multi_thread")]
@@ -563,7 +659,7 @@ async fn model_over_link() {
     let dir = std::env::temp_dir().join(format!("mau-model-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(dir.clone()).secret().unwrap(), None);
-    let router = crate::start(secret, crate::BindIp::Any, Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None }, dir.clone()).await.unwrap();
+    let router = crate::start(secret, crate::BindIp::Any, Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None, codex_app: None }, dir.clone()).await.unwrap();
     let app = Arc::new(App::default());
     let mau = Mau::new(ticket.clone(), None, None, None, vec![], app.clone()).unwrap();
     until("online", 30, || *app.online.lock().unwrap()).await;
@@ -605,9 +701,14 @@ struct LocalRelay {
 impl LocalRelay {
     /// None without an `iroh-relay` binary (`cargo install iroh-relay --features server`).
     fn start(port: u16, dir: &std::path::Path) -> Option<Self> {
+        Self::start_with(port, dir, "")
+    }
+
+    /// With `extra` at the end of its config (who gets in, as relay/config.toml says it).
+    fn start_with(port: u16, dir: &std::path::Path, extra: &str) -> Option<Self> {
         let bin = std::env::var("HOME").ok().map(|h| std::path::Path::new(&h).join(".cargo/bin/iroh-relay")).filter(|p| p.exists())?;
         let config = dir.join(format!("relay-{port}.toml"));
-        std::fs::write(&config, format!("enable_relay = true\nhttp_bind_addr = \"127.0.0.1:{port}\"\nenable_quic_addr_discovery = false\nenable_metrics = false\n")).unwrap();
+        std::fs::write(&config, format!("enable_relay = true\nhttp_bind_addr = \"127.0.0.1:{port}\"\nenable_quic_addr_discovery = false\nenable_metrics = false\n{extra}")).unwrap();
         let child = std::process::Command::new(bin).arg("--config-path").arg(&config).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().ok()?;
         Some(LocalRelay { child, url: format!("http://127.0.0.1:{port}/") })
     }
@@ -641,7 +742,7 @@ async fn a_phone_moves_the_host_to_another_relay() {
     let secret = iroh::SecretKey::from_bytes(&bytes);
     crate::relay::save(&dir, Some(&a.relay())).unwrap();
     let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(dir.clone()).secret().unwrap(), Some(&a.relay()));
-    let host = crate::start(secret, crate::BindIp::Any, Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None }, dir.clone()).await.unwrap();
+    let host = crate::start(secret, crate::BindIp::Any, Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None, codex_app: None }, dir.clone()).await.unwrap();
 
     // The first phone knows only relay A; the second has B in its list too.
     let app = Arc::new(App::default());
@@ -693,9 +794,9 @@ async fn the_host_falls_back_to_our_second_relay_and_returns() {
     crate::getrandom(&mut bytes).unwrap();
     let secret = iroh::SecretKey::from_bytes(&bytes);
     let timing = crate::relay::Timing { down_for: Duration::from_secs(2), check_back: Duration::from_secs(2), back_after: 1 };
-    let ours = crate::relay::Ours { first: a.relay(), second: Some(b.relay()), timing };
+    let ours = crate::relay::Ours::fixed(vec![a.relay(), b.relay()], timing);
     let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(dir.clone()).secret().unwrap(), Some(&a.relay()));
-    let backends = Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None };
+    let backends = Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None, codex_app: None };
     let host = crate::start_on(secret.clone(), crate::BindIp::Any, backends, dir.clone(), ours).await.unwrap();
 
     let app = Arc::new(App::default());
@@ -725,6 +826,70 @@ async fn the_host_falls_back_to_our_second_relay_and_returns() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Ours are three: the first goes away and the host moves to the second, the second goes away
+/// too and it moves to the third, the first comes back and so does the host; then a new list
+/// leaves the first out and the host moves to the first of the new one. The phone follows each
+/// time through its list. Three local `iroh-relay`s stand for ours. Needs `iroh-relay`, not the
+/// network.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_host_goes_down_our_list_and_back() {
+    let dir = std::env::temp_dir().join(format!("mau-relay-list-e2e-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (Some(a), Some(b), Some(c)) = (LocalRelay::start(33467, &dir), LocalRelay::start(33468, &dir), LocalRelay::start(33469, &dir)) else {
+        eprintln!("no iroh-relay: skipped");
+        return;
+    };
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut bytes = [0u8; 32];
+    crate::getrandom(&mut bytes).unwrap();
+    let secret = iroh::SecretKey::from_bytes(&bytes);
+    let timing = crate::relay::Timing { down_for: Duration::from_secs(2), check_back: Duration::from_secs(2), back_after: 1 };
+    let ours = crate::relay::Ours::fixed(vec![a.relay(), b.relay(), c.relay()], timing);
+    let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(dir.clone()).secret().unwrap(), Some(&a.relay()));
+    let backends = Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None, codex_app: None };
+    let host = crate::start_on(secret.clone(), crate::BindIp::Any, backends, dir.clone(), ours.clone()).await.unwrap();
+    let on = |url: String| move |host: &crate::Host| host_relay(host).is_some_and(|u| u == url);
+
+    let app = Arc::new(App::default());
+    let mau = Mau::new(ticket, None, None, None, vec![b.relay(), c.relay()], app.clone()).unwrap();
+    until("online on the first relay", 30, || *app.online.lock().unwrap()).await;
+
+    // The first goes away: the second; then the second too: the third.
+    let (a_url, b_url, c_url) = (a.url.clone(), b.url.clone(), c.url.clone());
+    drop(a);
+    let on_b = on(b_url);
+    until("the host on the second relay", 30, || on_b(&host)).await;
+    until("the phone finds it on the second", 120, || app.moves.lock().unwrap().contains(&Some(b.relay()))).await;
+    drop(b);
+    let on_c = on(c_url.clone());
+    until("the host on the third relay", 60, || on_c(&host)).await;
+    assert_eq!(host.endpoint().await.id(), secret.public(), "the same identity");
+    assert_eq!(crate::relay::load(&dir), None, "not the person's choice: nothing kept");
+    until("the phone finds it on the third", 120, || app.moves.lock().unwrap().contains(&Some(c.relay()))).await;
+    until("online on the third relay", 30, || *app.online.lock().unwrap()).await;
+    mau.recent().await.unwrap();
+
+    // The first is back: so is the host, and the phone follows.
+    let a = LocalRelay::start(33467, &dir).unwrap();
+    let on_a = on(a_url);
+    until("the host back on the first relay", 60, || on_a(&host)).await;
+    until("the phone finds it on the first again", 120, || app.moves.lock().unwrap().last() == Some(&Some(a.relay()))).await;
+    until("online on the first relay again", 30, || *app.online.lock().unwrap()).await;
+
+    // A new list without the first: the host leaves it for the first of the new list.
+    ours.set(vec![c.relay()]);
+    until("the host on the new list's first", 60, || on_c(&host)).await;
+    until("the phone finds it there", 120, || app.moves.lock().unwrap().last() == Some(&Some(c.relay()))).await;
+    until("online there", 30, || *app.online.lock().unwrap()).await;
+    mau.recent().await.unwrap();
+
+    mau.stop();
+    host.shutdown().await.unwrap();
+    drop((a, c));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The Mac moves to another network: the host rebuilds its endpoint on the same relay, bound
 /// to the new address, with the same identity, and stays on our first relay; an address gone
 /// by the time it binds is looked up again rather than tried for good. Loopback addresses stand
@@ -746,9 +911,9 @@ async fn the_host_rebinds_on_another_network() {
     let secret = iroh::SecretKey::from_bytes(&bytes);
     // Quick to leave the first: a rebind must not look like the first being out of reach.
     let timing = crate::relay::Timing { down_for: Duration::from_secs(2), check_back: Duration::from_secs(2), back_after: 1 };
-    let ours = crate::relay::Ours { first: a.relay(), second: Some(b.relay()), timing };
+    let ours = crate::relay::Ours::fixed(vec![a.relay(), b.relay()], timing);
     let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(dir.clone()).secret().unwrap(), Some(&a.relay()));
-    let backends = Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None };
+    let backends = Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None, codex_app: None };
     let address = Arc::new(Mutex::new(Some(std::net::Ipv4Addr::LOCALHOST)));
     let bind = crate::BindIp::Lookup({
         let address = address.clone();
@@ -793,7 +958,7 @@ async fn the_host_rebinds_on_another_network() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
 async fn live_our_second_relay() {
-    let second = mau_core::fallback_relay().expect("a second relay");
+    let second = mau_core::our_relays().get(1).cloned().expect("a second relay");
     mau_core::check_relay(&second, mau_core::RELAY_CHECK).await.expect("the second relay lets us in");
     let wrong = mau_core::Relay { url: second.url.clone(), token: Some("not-the-token".into()) };
     assert_eq!(mau_core::reach_relay(&wrong, None, mau_core::RELAY_CHECK).await, mau_core::Reach::Denied);
@@ -805,9 +970,9 @@ async fn live_our_second_relay() {
     crate::getrandom(&mut bytes).unwrap();
     let secret = iroh::SecretKey::from_bytes(&bytes);
     // A host that listens on the second as if the first were out of reach.
-    let ours = crate::relay::Ours { first: second.clone(), second: None, timing: Default::default() };
+    let ours = crate::relay::Ours::fixed(vec![second.clone()], Default::default());
     let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(dir.clone()).secret().unwrap(), None);
-    let backends = Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None };
+    let backends = Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None, codex_app: None };
     let host = crate::start_on(secret, crate::BindIp::Any, backends, dir.clone(), ours).await.unwrap();
     let started = Instant::now();
     let app = Arc::new(App::default());
@@ -864,7 +1029,7 @@ async fn transcribe_over_link() {
     let secret = iroh::SecretKey::from_bytes(&bytes);
     crate::relay::save(&dir, Some(&relay.relay())).unwrap();
     let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(dir.clone()).secret().unwrap(), Some(&relay.relay()));
-    let host = crate::start(secret, crate::BindIp::Any, Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None }, dir.clone()).await.unwrap();
+    let host = crate::start(secret, crate::BindIp::Any, Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None, codex_app: None }, dir.clone()).await.unwrap();
     let app = Arc::new(App::default());
     let mau = Arc::new(Mau::new(ticket, None, None, None, vec![], app.clone()).unwrap());
     until("online", 30, || *app.online.lock().unwrap()).await;
@@ -904,4 +1069,138 @@ async fn transcribe_over_link() {
     assert!(matches!(&e, mau_core::MauError::Rejected { message } if message.contains("not a WAV")), "{e:?}");
     mau.stop();
     host.shutdown().await.unwrap();
+}
+
+/// A process of the test's, stopped when dropped.
+struct Child(std::process::Child);
+
+impl Drop for Child {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// One of the owner's commands on the push server's admin socket (push/admin.go), as
+/// push/license sends it over ssh.
+fn admin(sock: &std::path::Path, path: &str, body: &str) -> String {
+    use std::io::{Read, Write};
+    let mut s = std::os::unix::net::UnixStream::connect(sock).unwrap();
+    write!(s, "POST {path} HTTP/1.1\r\nHost: mau-push\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+    let mut out = String::new();
+    s.read_to_string(&mut out).unwrap();
+    out
+}
+
+/// Our relays' license, the way it runs on our servers: an `iroh-relay` with relay/config.toml's
+/// access section asks the gate (`mau-push access`), which asks the push server, enforcing. A
+/// device past its trial is refused; one the owner grants gets in; a phone its host names (signed
+/// with the host's key) joins the grant and gets in, while a stranger naming the host gets
+/// nothing; with the push server gone, the gate lets in what the server let in and no one new.
+/// Needs `iroh-relay`, Go and openssl, not the network: `cargo test -p mau-host e2e::our_relay`.
+#[tokio::test(flavor = "multi_thread")]
+async fn our_relay_lets_in_whom_the_server_does() {
+    let have = |cmd: &str| std::process::Command::new(cmd).arg("version").output().is_ok();
+    if !have("go") || !have("openssl") {
+        eprintln!("no go or openssl: skipped");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("mau-relay-license-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("state")).unwrap();
+    std::fs::create_dir_all(dir.join("gate")).unwrap();
+    // The access section exactly as our relays have it, but for the gate's port.
+    let config = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../relay/config.toml")).unwrap();
+    let access = &config[config.find("[access.http]").expect("relay/config.toml asks the gate")..];
+    let (push_port, access_port, gate_port, relay_port) = (33481, 33482, 33483, 33484);
+    let Some(relay) = LocalRelay::start_with(relay_port, &dir, &access.replace("127.0.0.1:3352", &format!("127.0.0.1:{gate_port}"))) else {
+        eprintln!("no iroh-relay: skipped");
+        return;
+    };
+
+    // The push server, built from push/, with a made-up APNs key: nothing goes to Apple here.
+    let bin = dir.join("mau-push");
+    let built = std::process::Command::new("go").args(["build", "-o"]).arg(&bin).arg(".").current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../push")).status().unwrap();
+    assert!(built.success(), "go build");
+    let key = dir.join("key.p8");
+    let made = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(format!("openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt -out {}", key.display()))
+        .status()
+        .unwrap();
+    assert!(made.success(), "openssl");
+    let keys: Vec<iroh::SecretKey> = (0..5).map(|_| iroh::SecretKey::generate()).collect();
+    let [host, phone, stranger, newcomer, fresh] = [0, 1, 2, 3, 4].map(|i| keys[i].clone());
+    // Host, phone and stranger first connected a month ago: their trials are over.
+    let month_ago = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() - 30 * 86_400;
+    let endpoints: serde_json::Map<String, serde_json::Value> =
+        [&host, &phone, &stranger].iter().map(|k| (k.public().to_string(), serde_json::json!({ "first": month_ago, "last": month_ago }))).collect();
+    std::fs::write(dir.join("state/state.json"), serde_json::json!({ "macs": {}, "channels": {}, "endpoints": endpoints }).to_string()).unwrap();
+    let mut push = Child(
+        std::process::Command::new(&bin)
+            .env_clear()
+            .env("MAU_PUSH_TOKEN", "a-token-for-the-test-only")
+            .env("MAU_APNS_KEY_ID", "ABCDEFGHIJ")
+            .env("MAU_APNS_KEY_FILE", &key)
+            .env("MAU_PUSH_STATE", dir.join("state"))
+            .env("MAU_RELAY_ENFORCE", "1")
+            .env("MAU_PUSH_LISTEN", format!("127.0.0.1:{push_port}"))
+            .env("MAU_PUSH_ACCESS_LISTEN", format!("127.0.0.1:{access_port}"))
+            .env("MAU_ADMIN_DIR", &dir)
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let _gate = Child(
+        std::process::Command::new(&bin)
+            .arg("access")
+            .env_clear()
+            .env("MAU_ACCESS_UPSTREAM", format!("http://127.0.0.1:{access_port}/access"))
+            .env("MAU_ACCESS_LISTEN", format!("127.0.0.1:{gate_port}"))
+            .env("MAU_ACCESS_STATE", dir.join("gate"))
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let sock = dir.join("admin.sock");
+    until("the push server and the gate up", 20, || {
+        sock.exists() && std::net::TcpStream::connect(("127.0.0.1", gate_port)).is_ok() && std::net::TcpStream::connect(("127.0.0.1", push_port)).is_ok()
+    })
+    .await;
+    // Signed requests dated the second the server started are refused.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let reach = |k: &iroh::SecretKey| {
+        let (relay, k) = (relay.relay(), k.clone());
+        async move { mau_core::reach_relay(&relay, Some(k), Duration::from_secs(15)).await }
+    };
+    use mau_core::Reach;
+
+    // Past their trial, none gets in; a device the relay meets for the first time does.
+    assert_eq!(reach(&host).await, Reach::Denied, "the host past its trial");
+    assert_eq!(reach(&phone).await, Reach::Denied, "the phone past its trial");
+    assert_eq!(reach(&fresh).await, Reach::In, "a new device in its trial");
+
+    // The owner grants the host a license: it gets in.
+    let granted = admin(&sock, "/grant", &format!("{{\"id\":\"{}\"}}", host.public()));
+    assert!(granted.contains("for good"), "{granted}");
+    assert_eq!(reach(&host).await, Reach::In, "the granted host");
+
+    // A stranger naming the host as its own gets nothing.
+    let url = format!("http://127.0.0.1:{push_port}/mau-push/v1/license");
+    let s = mau_core::license::ask(&url, &stranger, &[host.public().to_string()], &[]).await.unwrap();
+    assert!(!s.licensed && s.enforced, "{s:?}");
+    assert_eq!(reach(&stranger).await, Reach::Denied, "the stranger who named the host");
+
+    // The host names its phone, signed with its own key: the phone joins the grant.
+    let s = mau_core::license::ask(&url, &host, &[], &[phone.public().to_string()]).await.unwrap();
+    assert!(s.licensed, "{s:?}");
+    assert_eq!(reach(&phone).await, Reach::In, "the phone its licensed host named");
+
+    // The server goes away: the gate lets in what it let in, and no one new.
+    drop(push.0.kill());
+    let _ = push.0.wait();
+    assert_eq!(reach(&phone).await, Reach::In, "a device the server let in, the server away");
+    assert_eq!(reach(&newcomer).await, Reach::Denied, "a new device, the server away");
+    drop(relay);
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -39,7 +39,7 @@ struct SessionHeader: View {
                 Group {
                     if link != .fine {
                         LinkLabel(state: link)
-                    } else if let line = Self.line(store.meta) {
+                    } else if let line = Self.line(store.meta, modes: Catalog.shared.agent(agent, on: HostID.split(store.id).host)?.modes ?? []) {
                         line.accessibilityIdentifier("meta-line")
                     }
                 }
@@ -59,12 +59,15 @@ struct SessionHeader: View {
         .sheet(isPresented: $showFiles) { SessionFilesView(store: store) }
     }
 
-    /// "Opus 5.5 · Plan · 42%": the context turns orange, then red, as it fills.
-    static func line(_ meta: Meta?) -> Text? {
+    /// "Opus 5.5 · Plan · 42%": the mode when it is not the agent's usual one (the first of
+    /// `modes`); the context turns orange, then red, as it fills.
+    @MainActor static func line(_ meta: Meta?, modes: [Named]) -> Text? {
         guard let meta else { return nil }
         var parts: [Text] = []
         if let m = meta.model { parts.append(Text(verbatim: m)) }
-        if let mode = meta.mode, mode != "default", let name = ClaudeMode(rawValue: mode)?.title { parts.append(Text(name)) }
+        if let mode = meta.mode, mode != modes.first?.id, let m = modes.first(where: { $0.id == mode }) {
+            parts.append(Text(verbatim: Catalog.shared.word(m.name)))
+        }
         if let c = meta.contextPct {
             let pct = Text(verbatim: "\(Int(c.rounded()))%")
             parts.append(c >= 75 ? pct.foregroundColor(Usage.color(c)) : pct)
@@ -72,20 +75,5 @@ struct SessionHeader: View {
         guard var line = parts.first else { return nil }
         for p in parts.dropFirst() { line = line + Text(verbatim: " · ") + p }
         return line
-    }
-}
-
-/// Claude Code's permission modes, in its Shift+Tab order.
-enum ClaudeMode: String, CaseIterable, Identifiable {
-    case `default`, acceptEdits, plan, auto
-    var id: String { rawValue }
-
-    var title: LocalizedStringKey {
-        switch self {
-        case .default: "Ask"
-        case .acceptEdits: "Edits"
-        case .plan: "Plan"
-        case .auto: "Auto"
-        }
     }
 }

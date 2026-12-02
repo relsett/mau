@@ -34,16 +34,6 @@ default route, an endpoint silent for `down_for` while a fresh look gets in rebi
 interfaces.
 - Code: `host/src/main.rs` (`to_bind`, `watch_address`, `keep_on_ours`).
 
-### Our second relay does not check the relay license
-The first relay will ask the push server about each device (iroh-relay `access.http` to
-127.0.0.1:3351 on its own server, not enforced yet); the second, on another server, cannot reach
-that, and admits anyone with the shared token. A device the first turns away does not leave for
-the second (a host moves only when the first does not answer at all), but a client built to dial
-the second directly rides free once enforcement starts on the first. Closing it needs the push
-server's license check reachable from the second over HTTPS (a change on the first server), or
-the second relay asking it through a tunnel.
-- Code: `relay/config.toml` (`[access]`), `relay/deploy-ru`, `push/license.go`.
-
 ### Caddy's logs on our second relay's server are kept as that server keeps them
 On the first relay's server Caddy logs into the "mau" journal namespace, kept 14 days as the
 privacy policy says (`relay/caddy-logs.conf`). On the second its Caddy is not ours to restart, so
@@ -106,6 +96,14 @@ phone works (checked 2026-12-01), and the simulator's `test12_renameAndClose` pa
 the synthetic tap (iOS 26 glass has eaten them before), not the app.
 - Seen: phone tour 2026-12-01 (run41), screenshot `rename` then `renamed` with the alert up.
 - Code: `ios/UITests/MauPhoneTour.swift` (`tidy`).
+
+### Codex Desktop's app-server listens without a token
+The server Mau starts for Codex Desktop is a WebSocket on 127.0.0.1 without authentication, so another local process (another account on the Mac too) can connect and run Codex as this user. The server supports `--ws-auth capability-token`, but Codex Desktop sends no token on its local connection, and it cannot use a Unix socket: it connects through its own SOCKS proxy, which fails on `ws+unix://` ("Received invalid Socks5 initial handshake"). Tried against Codex Desktop 158.0.8127.89 on 2026-12-02.
+- Code: `host/src/codex_app/proc.rs` (`server_args`).
+
+### Codex Desktop's own MCP tools reject Mau's app-server
+Codex Desktop authorizes its `codex_app` tools pipe by process ancestry as well as signature. The server supervised by Mau descends from `mau-host`, not ChatGPT.app, so its MCP children are rejected and tools such as `create_thread`, `send_message_to_thread` and `automation_update` are unavailable. Ordinary Mau chat, messages, approvals and Stop do not depend on those tools. Secret `requestUserInput` questions are rejected as unsupported rather than shown in Mau's ordinary text field. `AnswerForm` has no request identity, so a very late answer to an identical replacement form cannot be distinguished from an answer to the current one. Reproduced against Codex Desktop 26.1120.50957 / CLI 0.171.0-alpha.13.2 on 2026-12-01.
+- Code: `host/src/codex_app/`, `ios/App/FormCard.swift`.
 
 ### A Herdr tab named "7", "Shell" or "New thread" shows the agent's title
 Herdr labels a tab itself with its number, "Shell" or "New thread" until the agent names it,

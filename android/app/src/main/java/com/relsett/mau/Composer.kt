@@ -2,12 +2,6 @@ package com.relsett.mau
 
 /** What the composer and the question card decide (the logic of ios/App/SessionView.swift). */
 object Composing {
-    /** The agent's usual commands, when its computer can't list them (offline, the demo). */
-    fun slashCommands(agent: String): List<String> = when (agent.lowercase()) {
-        "codex" -> listOf("/new", "/compact", "/model", "/status", "/review", "/init", "/approvals")
-        else -> listOf("/clear", "/compact", "/model", "/resume", "/cost", "/context", "/review", "/init")
-    }
-
     /** The word being completed: the whole text while it is a "/command", or the last word while it starts with "@". */
     fun word(text: String): String? {
         if (text.startsWith("/") && text.none { it.isWhitespace() }) return text

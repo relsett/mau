@@ -44,6 +44,15 @@
     <string name="add_relay">Add relay</string>
     <string name="add_mau_relay">Add Mau relay</string>
     <string name="mau_relay">Mau relay</string>
+    <string name="relay_licensed">Licensed</string>
+    <string name="relay_not_started">Free for 14 days</string>
+    <plurals name="relay_trial_days">
+        <item quantity="one">Free trial: %d day left</item>
+        <item quantity="other">Free trial: %d days left</item>
+    </plurals>
+    <string name="relay_last_day">Your free trial ends today</string>
+    <string name="relay_trial_over">Your free trial is over</string>
+    <string name="relay_own_free">Use your own relay for free</string>
     <string name="relay_remove">Remove</string>
     <string name="move_q">Move %1$s to %2$s?</string>
     <string name="move">Move</string>

@@ -44,6 +44,17 @@
     <string name="add_relay">Добавить реле</string>
     <string name="add_mau_relay">Вернуть реле Mau</string>
     <string name="mau_relay">Реле Mau</string>
+    <string name="relay_licensed">Лицензия есть</string>
+    <string name="relay_not_started">14 дней бесплатно</string>
+    <plurals name="relay_trial_days">
+        <item quantity="one">Бесплатный период: остался %d день</item>
+        <item quantity="few">Бесплатный период: осталось %d дня</item>
+        <item quantity="many">Бесплатный период: осталось %d дней</item>
+        <item quantity="other">Бесплатный период: осталось %d дня</item>
+    </plurals>
+    <string name="relay_last_day">Бесплатный период заканчивается сегодня</string>
+    <string name="relay_trial_over">Бесплатный период закончился</string>
+    <string name="relay_own_free">Использовать своё реле бесплатно</string>
     <string name="relay_remove">Убрать</string>
     <string name="move_q">Перенести %1$s на %2$s?</string>
     <string name="move">Перенести</string>

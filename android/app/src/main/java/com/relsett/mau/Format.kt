@@ -18,12 +18,8 @@ object Format {
         return name.ifEmpty { path }
     }
 
-    fun agent(raw: String): String = when (raw.lowercase()) {
-        "claude" -> "Claude"
-        "codex" -> "Codex"
-        "omp" -> "Oh My Pi"
-        else -> raw.replaceFirstChar { it.uppercase() }
-    }
+    /** The agent's name as its computer calls it (`Catalog`). */
+    fun agent(raw: String): String = Catalog.shared.agentName(raw)
 }
 
 /** What the list sorts by: the last message, else the last output. */

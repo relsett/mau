@@ -1,6 +1,7 @@
 //! The models a new session can start with, per agent.
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use mau_core::proto::AgentModel;
@@ -8,13 +9,40 @@ use serde_json::Value;
 
 /// Oh My Pi's catalog takes seconds to list: kept this long.
 const OMP_FRESH: Duration = Duration::from_secs(600);
+/// No catalog (no Oh My Pi here, or it failed): not asked again for this long, so a phone
+/// connecting does not start a login shell each time.
+const OMP_NONE_FRESH: Duration = Duration::from_secs(120);
 static OMP: Mutex<Option<(Instant, Vec<AgentModel>)>> = Mutex::new(None);
+/// A listing of Oh My Pi's catalog is running: one at a time.
+static LISTING: AtomicBool = AtomicBool::new(false);
 
-pub async fn list() -> Vec<AgentModel> {
+/// Every agent's models; Oh My Pi's waited for at most `wait` when they are not kept. Codex
+/// Desktop runs the same Codex models under its own agent id.
+pub async fn list(wait: Duration, with_codex_app: bool) -> Vec<AgentModel> {
     let mut out = claude();
-    out.extend(codex());
-    out.extend(omp().await);
+    let codex = codex();
+    if with_codex_app {
+        out.extend(codex.iter().map(|m| AgentModel {
+            agent: "codex-app".into(),
+            id: m.id.clone(),
+            name: m.name.clone(),
+        }));
+    }
+    out.extend(codex);
+    out.extend(omp(wait).await);
     out
+}
+
+/// Starts listing Oh My Pi's catalog unless it is kept, so a phone that has just connected
+/// finds it ready.
+pub fn warm() {
+    if !fresh() {
+        start_listing();
+    }
+}
+
+fn fresh() -> bool {
+    OMP.lock().unwrap().as_ref().is_some_and(|(at, list)| at.elapsed() < if list.is_empty() { OMP_NONE_FRESH } else { OMP_FRESH })
 }
 
 fn claude() -> Vec<AgentModel> {
@@ -48,21 +76,41 @@ fn parse_codex(text: &str) -> Vec<AgentModel> {
     list.into_iter().map(|(_, m)| m).collect()
 }
 
-/// `omp models --json`, chat models only, through a login shell for the user's PATH.
-async fn omp() -> Vec<AgentModel> {
-    if let Some((at, list)) = OMP.lock().unwrap().as_ref()
-        && at.elapsed() < OMP_FRESH
-    {
-        return list.clone();
+/// Oh My Pi's models: the kept ones while fresh, else a new listing waited for at most `wait`
+/// (it goes on in the background and is kept for the next ask); the old ones meanwhile.
+async fn omp(wait: Duration) -> Vec<AgentModel> {
+    let until = Instant::now() + wait;
+    if !fresh() {
+        start_listing();
+        while LISTING.load(Ordering::Acquire) && Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
     }
+    OMP.lock().unwrap().as_ref().map(|(_, list)| list.clone()).unwrap_or_default()
+}
+
+fn start_listing() {
+    if LISTING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    tokio::spawn(async {
+        let list = list_omp().await;
+        // An empty listing does not replace a catalog kept before (a slow or failed run).
+        let mut kept = OMP.lock().unwrap();
+        if !list.is_empty() || kept.as_ref().is_none_or(|(_, old)| old.is_empty()) {
+            *kept = Some((Instant::now(), list));
+        }
+        drop(kept);
+        LISTING.store(false, Ordering::Release);
+    });
+}
+
+/// `omp models --json`, chat models only, through a login shell for the user's PATH.
+async fn list_omp() -> Vec<AgentModel> {
     let shell = crate::launch::login_shell();
     let run = tokio::process::Command::new(shell).args(["-lic", "omp models --json"]).kill_on_drop(true).output();
     let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(40), run).await else { return vec![] };
-    let list = parse_omp(&String::from_utf8_lossy(&out.stdout));
-    if !list.is_empty() {
-        *OMP.lock().unwrap() = Some((Instant::now(), list.clone()));
-    }
-    list
+    parse_omp(&String::from_utf8_lossy(&out.stdout))
 }
 
 fn parse_omp(text: &str) -> Vec<AgentModel> {

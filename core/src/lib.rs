@@ -10,7 +10,9 @@ use iroh::{
 
 uniffi::setup_scaffolding!();
 
+pub mod license;
 pub mod proto;
+pub mod relays;
 mod client;
 #[cfg(target_os = "android")]
 mod android;
@@ -98,12 +100,14 @@ pub fn set_debug_logging(on: bool) {
     applog::set_verbose(on);
 }
 
-/// Our relay: where phones and hosts meet unless the person picks their own (`Relay`).
+/// Our relay: where phones and hosts meet unless the person picks their own (`Relay`). Ours are
+/// a list our servers hand out (`relays`); this one is first in the list built in, and is how
+/// the apps name ours, whatever the list says.
 pub const RELAY_URL: &str = "https://relay.driftstatic.com";
-/// Our second relay, in another datacenter: a host on ours moves there while it cannot reach
-/// the first, and back once it can (`mau-host`), and phones look for it on both. To the person
-/// the two are one relay ("Mau relay"): a ticket never names either, and `is_default_relay`
-/// takes both. Apps from before look only on the first.
+/// Our second relay in the list built in, in another datacenter: a host on ours moves down the
+/// list while it cannot reach the first, and back once it can (`mau-host`), and phones look for
+/// it on all of ours. To the person they are one relay ("Mau relay"): a ticket never names one,
+/// and `is_default_relay` takes each. Apps from before look only on the first.
 pub const RELAY_FALLBACK_URL: &str = "https://relay-ru.driftstatic.com";
 /// Its access token, baked in by `build.rs`; empty in a build made without one, which cannot
 /// use our relay (see `our_token`).
@@ -152,7 +156,8 @@ impl From<anyhow::Error> for MauError {
 
 pub(crate) type Result<T, E = MauError> = std::result::Result<T, E>;
 
-/// Our relay's address. `MAU_RELAY_URL` overrides it for local testing (`iroh-relay --dev`).
+/// Our relay's address as the apps name ours. `MAU_RELAY_URL` overrides it for local testing
+/// (`iroh-relay --dev`), and then ours are it and `MAU_RELAY_FALLBACK_URL` (`relays::current`).
 fn relay_url() -> RelayUrl {
     std::env::var("MAU_RELAY_URL").ok().as_deref().unwrap_or(RELAY_URL).parse().expect("valid relay url")
 }
@@ -166,37 +171,28 @@ fn token_of(baked: &str) -> Option<String> {
     Some(baked.trim().to_string()).filter(|t| !t.is_empty())
 }
 
-/// Our second relay's address, if there is one. `MAU_RELAY_FALLBACK_URL` overrides it (empty:
-/// none); a build pointed at a relay of its own with `MAU_RELAY_URL` has none unless it names one.
-fn fallback_url() -> Option<RelayUrl> {
-    match std::env::var("MAU_RELAY_FALLBACK_URL") {
-        Ok(url) => url.trim().parse().ok(),
-        Err(_) if std::env::var_os("MAU_RELAY_URL").is_some() => None,
-        Err(_) => Some(RELAY_FALLBACK_URL.parse().expect("valid relay url")),
-    }
-}
-
-/// Whether `url` is one of ours.
+/// Whether `url` is one of ours: in our list, the name the apps give ours, or one that was in
+/// the list earlier in this run.
 fn is_ours(url: &RelayUrl) -> bool {
-    *url == relay_url() || fallback_url().is_some_and(|f| f == *url)
+    *url == relay_url() || relays::is_ours(url)
 }
 
-/// Our relay, with its token.
+/// One of ours as iroh takes it: with the list's token for it, else the one built in.
+fn our_relay(r: &relays::OurRelay) -> Relay {
+    Relay { url: r.url.to_string(), token: r.token.clone().or_else(our_token) }
+}
+
+/// Our first relay, with its token: where a host on ours listens.
 pub fn default_relay() -> Relay {
-    Relay { url: relay_url().to_string(), token: our_token() }
+    our_relay(&relays::current().relays[0])
 }
 
-/// Our second relay, with the same token, if there is one (see `RELAY_FALLBACK_URL`).
-pub fn fallback_relay() -> Option<Relay> {
-    fallback_url().map(|url| Relay { url: url.to_string(), token: our_token() })
-}
-
-/// Our relays, the first first.
+/// Our relays, the first first (`relays::current`).
 pub fn our_relays() -> Vec<Relay> {
-    std::iter::once(default_relay()).chain(fallback_relay()).collect()
+    relays::current().relays.iter().map(our_relay).collect()
 }
 
-/// Our relay's address, as the app lists it.
+/// Our relay's address, as the app lists it: the same whatever our list says.
 #[uniffi::export]
 pub fn default_relay_url() -> String {
     relay_url().to_string()
@@ -242,11 +238,12 @@ pub fn is_default_relay(relay: &Relay) -> bool {
 fn relay_parts(relay: &Relay) -> anyhow::Result<(RelayUrl, Option<String>)> {
     let url = relay_address(&relay.url)?;
     let token = relay.token.clone().filter(|t| !t.trim().is_empty()).map(|t| t.trim().to_string());
-    let token = token.or_else(|| is_ours(&url).then(our_token).flatten());
+    let token = token.or_else(|| is_ours(&url).then(|| relays::token_of(&url).or_else(our_token)).flatten());
     Ok((url, token))
 }
 
-/// Our relays' last known addresses, used when DNS does not give a usable one. VPN apps in
+/// Our relays' last known addresses in the list built in (the list in use may give others,
+/// `relays::pin`), used when DNS does not give a usable one. VPN apps in
 /// "fake-IP" mode (Clash and friends) answer DNS with addresses inside the tunnel (seen:
 /// 172.19.0.5); after the VPN reconnects those stop working, and address discovery against
 /// the relay fails until a DNS reset (2+ min stuck on the relay in the 14:29 UTC run).
@@ -266,21 +263,18 @@ mod relay_dns {
     const RELAY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
     /// The system resolver, except that our relay hosts always have an answer: DNS's public
-    /// addresses first, then the pinned one. Addresses a public host cannot have (private,
-    /// CGNAT, the 198.18/15 range VPNs use for fake IPs) are dropped. The TCP relay dial tries
-    /// every address in turn; address discovery takes the first, so it is a real one if DNS
-    /// gave one, else the pinned one.
+    /// addresses first, then the pinned one (`relays::pin`). Addresses a public host cannot have
+    /// (private, CGNAT, the 198.18/15 range VPNs use for fake IPs) are dropped. The TCP relay
+    /// dial tries every address in turn; address discovery takes the first, so it is a real one
+    /// if DNS gave one, else the pinned one.
     #[derive(Debug)]
     pub struct RelayFirst {
-        /// Each relay host, and its pinned address.
-        pub pins: &'static [(&'static str, Ipv4Addr)],
         pub system: DnsResolver,
     }
 
     impl RelayFirst {
         fn pinned(&self, host: &str) -> Option<Ipv4Addr> {
-            let host = host.trim_end_matches('.');
-            self.pins.iter().find(|(h, _)| host.eq_ignore_ascii_case(h)).map(|(_, ip)| *ip)
+            crate::relays::pin(host)
         }
 
         fn is_relay(&self, host: &str) -> bool {
@@ -372,7 +366,7 @@ mod relay_dns {
         }
 
         fn reset(&self) -> Box<dyn Resolver> {
-            Box::new(RelayFirst { pins: self.pins, system: DnsResolver::new() })
+            Box::new(RelayFirst { system: DnsResolver::new() })
         }
     }
 }
@@ -395,7 +389,7 @@ pub async fn bind(
         Some(token) => RelayMap::from(url).with_auth_token(token),
         None => RelayMap::from(url),
     };
-    let dns = iroh::dns::DnsResolver::custom(relay_dns::RelayFirst { pins: RELAY_PINS, system: iroh::dns::DnsResolver::new() });
+    let dns = iroh::dns::DnsResolver::custom(relay_dns::RelayFirst { system: iroh::dns::DnsResolver::new() });
     let mut builder = Endpoint::builder(presets::Minimal)
         .dns_resolver(dns)
         .relay_mode(RelayMode::Custom(relays))
@@ -753,7 +747,7 @@ mod tests {
 
     #[test]
     fn our_two_relays_are_one_to_the_person() {
-        let second = fallback_relay().expect("a second relay");
+        let second = our_relays()[1].clone();
         assert_eq!(our_relays(), [default_relay(), second.clone()]);
         assert_eq!(second.url, "https://relay-ru.driftstatic.com/");
         assert_eq!(second.token, our_token());
@@ -767,11 +761,40 @@ mod tests {
         assert_eq!(parse_ticket(&named).unwrap().2, default_relay());
     }
 
+    fn listed(urls: &[(&str, Option<&str>)]) -> relays::List {
+        let relays = urls.iter().map(|(u, t)| relays::OurRelay { url: u.parse().unwrap(), ip: None, token: t.map(String::from) }).collect();
+        relays::List { issued: 1, relays }
+    }
+
+    #[test]
+    fn ours_are_whatever_our_list_says() {
+        let list = listed(&[("https://r3.example.com/", None), ("https://relay.driftstatic.com/", None), ("https://r4.example.com/", Some("own"))]);
+        relays::with_list(list, || {
+            // The first of the list is where a host on ours listens; each is ours, and ours to a ticket.
+            assert_eq!(default_relay().url, "https://r3.example.com/");
+            assert_eq!(our_relays().len(), 3);
+            for url in ["r3.example.com", "relay.driftstatic.com", "r4.example.com"] {
+                assert!(is_default_relay(&Relay { url: url.into(), token: None }), "{url}");
+            }
+            assert!(!is_default_relay(&Relay { url: RELAY_FALLBACK_URL.into(), token: None }), "left the list");
+            let id: EndpointId = ID.parse().unwrap();
+            assert_eq!(ticket(id, SECRET, Some(&our_relays()[2])), format!("mau1:{ID}-{SECRET}"));
+            // A relay with a token of its own in the list gets it; the others the one built in.
+            assert_eq!(relay_parts(&Relay { url: "r4.example.com".into(), token: None }).unwrap().1.as_deref(), Some("own"));
+            assert_eq!(relay_parts(&Relay { url: "r3.example.com".into(), token: None }).unwrap().1, our_token());
+            // The apps name ours as before, whatever the list.
+            assert_eq!(default_relay_url(), "https://relay.driftstatic.com/");
+            let none = listed(&[("https://r3.example.com/", None)]);
+            relays::with_list(none, || assert!(is_default_relay(&Relay { url: RELAY_URL.into(), token: None })));
+        });
+    }
+
     #[test]
     fn both_relay_hosts_are_pinned() {
         for url in [RELAY_URL, RELAY_FALLBACK_URL] {
             let host = url.trim_start_matches("https://");
             assert!(RELAY_PINS.iter().any(|(h, _)| *h == host), "{host}");
+            assert!(relays::pin(host).is_some());
         }
     }
 

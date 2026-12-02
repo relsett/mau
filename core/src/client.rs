@@ -21,7 +21,7 @@ use tokio::sync::{Notify, watch};
 
 use crate::{
     MauError, RELAY_CHECK, Result, applog, bind, default_relay, is_default_relay, our_relays, parse_ticket, relay_address,
-    proto::{self, AgentModel, AgentUsage, ChatItem, Choice, Completion, Dir, Event, FormAnswer, Meta, ModelInfo, PastSession, QuestionForm, Relay, RemoteFile, Reply, Request, SessionInfo, Space, Status, ToolState, Heard},
+    proto::{self, AgentModel, AgentUsage, Capabilities, ChatItem, Choice, Completion, Dir, Event, FormAnswer, Meta, ModelInfo, PastSession, QuestionForm, Relay, RemoteFile, Reply, Request, SessionInfo, Space, Status, ToolState, Heard},
     spawn_direct_path_keeper,
 };
 
@@ -90,6 +90,26 @@ pub enum RelayCheck {
     BadAddress,
     /// Nothing let us in: not there, not a relay, or the token is wrong.
     NoAnswer,
+}
+
+/// Keeps our relays' list fresh (`relays`): takes the one kept in `dir` (a folder of the app's
+/// own) at once, then fetches it now and every few hours, keeping each newer one there. Once, at
+/// launch, before the first `Mau`; later calls do nothing.
+#[uniffi::export]
+pub fn start_relay_list(dir: String) {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        let dir = std::path::PathBuf::from(dir);
+        crate::relays::load_cache(&dir);
+        RT.spawn(crate::relays::keep(dir));
+    });
+}
+
+/// Our relays now, the first first. To the person they are one relay ("Mau relay"), named by
+/// `default_relay_url`.
+#[uniffi::export]
+pub fn our_relay_urls() -> Vec<String> {
+    crate::our_relays().into_iter().map(|r| r.url).collect()
 }
 
 /// Whether the phone can use `relay`: it connects to it with its own endpoint, for up to ten
@@ -221,6 +241,9 @@ struct Inner {
     /// Where to look for the host: the first is where it was last (the ticket's relay); the
     /// rest are the app's other relays, tried in turn when it is not there (see `run`).
     relays: Mutex<Vec<Relay>>,
+    /// The generation of our relays' list `relays` was made with: a newer list puts its relays
+    /// in place of the ones before (`follow_list`).
+    list_generation: AtomicU64,
     /// The pairing secret from the QR, if it had one.
     secret: Option<String>,
     /// The phone's own identity: the Mac remembers it once paired.
@@ -672,6 +695,14 @@ impl Mau {
         }
     }
 
+    /// The computer's agents, holders and their words.
+    pub async fn capabilities(&self) -> Result<Capabilities> {
+        match self.ask(Request::Capabilities).await? {
+            Reply::Capabilities { capabilities } => Ok(capabilities),
+            other => Err(unexpected(other)),
+        }
+    }
+
     /// Herdr's spaces in sidebar order; empty when the Mac does not run Herdr.
     pub async fn spaces(&self) -> Result<Vec<Space>> {
         match self.ask(Request::Spaces).await? {
@@ -742,6 +773,7 @@ impl Inner {
         Inner {
             host,
             relays: Mutex::new(relays),
+            list_generation: AtomicU64::new(crate::relays::generation()),
             secret,
             // One identity for every endpoint of this object: a new one on another relay
             // would be a phone the host does not know.
@@ -859,12 +891,27 @@ impl Inner {
 
     /// The relay to look for the host on after `n` turns through the list.
     fn relay_at(&self, n: usize) -> Relay {
+        self.follow_list();
         let relays = self.relays.lock().unwrap();
         relays[n % relays.len()].clone()
     }
 
     fn relay_count(&self) -> usize {
+        self.follow_list();
         self.relays.lock().unwrap().len()
+    }
+
+    /// Our relays' list changed (`relays`): ours are the new list's from now on. Where the
+    /// host was last stays first, one that left the list too, until it is found elsewhere.
+    fn follow_list(&self) {
+        let generation = crate::relays::generation();
+        if self.list_generation.swap(generation, Ordering::Relaxed) == generation {
+            return;
+        }
+        let mut relays = self.relays.lock().unwrap();
+        let first = relays[0].clone();
+        let rest = relays.split_off(1);
+        *relays = candidates(first, rest);
     }
 
     /// The host is on `relay`: look there first from now on, and tell the app if that is news.
@@ -889,6 +936,8 @@ impl Inner {
                     }
                     let (mut list, rest): (Vec<Relay>, Vec<Relay>) = relays.drain(..).partition(is_default_relay);
                     list.extend(rest);
+                    // One that left our list is looked at no more once the host is elsewhere.
+                    list.retain(|r| *r == relay || !is_default_relay(r) || is_listed(r));
                     *relays = list;
                 }
                 !(was_ours && ours)
@@ -1057,6 +1106,11 @@ async fn run(inner: Arc<Inner>) {
                 if relay_failures >= per_relay && inner.relay_count() > 1 {
                     relay_turn += 1;
                     relay_failures = 0;
+                    // Not on any relay we know of: our list may have changed meanwhile (the host
+                    // follows a new one at once), so ask for it again (`relays::nudge`).
+                    if relay_turn % inner.relay_count() == 0 {
+                        crate::relays::nudge();
+                    }
                 }
                 tokio::select! {
                     _ = tokio::time::sleep(jittered(backoff)) => backoff = (backoff * 2).min(BACKOFF_LAST),
@@ -1385,9 +1439,14 @@ async fn watch_session(inner: Arc<Inner>, id: String, chat_from: u64, chat_key: 
     }
 }
 
+/// Whether `relay` is in our relays' list now (`relays::is_listed`).
+fn is_listed(relay: &Relay) -> bool {
+    relay_address(&relay.url).is_ok_and(|u| crate::relays::is_listed(&u))
+}
+
 /// Where to look for a host: `first`, then the other relays of the list, each once (by its
-/// address); ones that are not relay addresses are left out. Ours stands for both of our relays
-/// (`our_relays`), the one named first.
+/// address); ones that are not relay addresses are left out. Ours stands for all of our relays
+/// (`our_relays`), the one named first; one that left our list is kept only as `first`.
 fn candidates(first: Relay, others: Vec<Relay>) -> Vec<Relay> {
     let mut out: Vec<Relay> = vec![];
     let add = |r: Relay, out: &mut Vec<Relay>| {
@@ -1466,7 +1525,7 @@ mod tests {
         let mine = relay("https://relay.example.com/");
         let list = candidates(mine.clone(), vec![relay("relay.example.com"), relay("not a url"), default_relay(), relay("http://10.0.0.2:3340")]);
         let urls: Vec<&str> = list.iter().map(|r| r.url.as_str()).collect();
-        let second = crate::fallback_relay().unwrap();
+        let second = our_relays()[1].clone();
         assert_eq!(urls, [mine.url.as_str(), default_relay().url.as_str(), second.url.as_str(), "http://10.0.0.2:3340/"]);
     }
 
@@ -1492,7 +1551,7 @@ mod tests {
         inner.found_on(default_relay());
         assert_eq!(*moves.0.lock().unwrap(), [Some(mine.clone()), None]);
         // Ours stay side by side.
-        assert_eq!(*inner.relays.lock().unwrap(), [default_relay(), crate::fallback_relay().unwrap(), mine]);
+        assert_eq!(*inner.relays.lock().unwrap(), [default_relay(), our_relays()[1].clone(), mine]);
     }
 
     #[test]
@@ -1500,7 +1559,7 @@ mod tests {
         let moves = Arc::new(Moves(Mutex::new(vec![])));
         let (host, _, ours) = parse_ticket("mau1:ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6").unwrap();
         let mine = relay("https://relay.example.com/");
-        let second = crate::fallback_relay().unwrap();
+        let second = our_relays()[1].clone();
         // The app lists ours by its first address only: the second comes with it.
         let list = candidates(ours.clone(), vec![relay(crate::RELAY_URL), mine.clone()]);
         assert_eq!(list, [ours.clone(), second.clone(), mine.clone()]);
@@ -1523,14 +1582,14 @@ mod tests {
         let mine = relay("https://relay.example.com/");
         let inner = Inner::new(host, None, candidates(mine.clone(), vec![]), None, None, None, Arc::new(Quiet));
         inner.found_on(default_relay());
-        assert_eq!(*inner.relays.lock().unwrap(), [default_relay(), crate::fallback_relay().unwrap(), mine]);
+        assert_eq!(*inner.relays.lock().unwrap(), [default_relay(), our_relays()[1].clone(), mine]);
     }
 
     #[test]
     fn a_host_on_its_own_relay_is_looked_for_on_ours_only_if_listed() {
         let mine = relay("https://relay.example.com/");
         assert_eq!(candidates(mine.clone(), vec![]), [mine.clone()]);
-        assert_eq!(candidates(mine.clone(), vec![relay(crate::RELAY_URL)]), [mine, default_relay(), crate::fallback_relay().unwrap()]);
+        assert_eq!(candidates(mine.clone(), vec![relay(crate::RELAY_URL)]), [mine, default_relay(), our_relays()[1].clone()]);
     }
 
     #[test]
@@ -1539,12 +1598,64 @@ mod tests {
         let mau = Mau { inner: Arc::new(Inner::new(host, secret, vec![ours.clone()], None, None, None, Arc::new(Quiet))) };
         let mine = relay("https://relay.example.com/");
         mau.set_relays(vec![mine.clone()]);
-        let second = crate::fallback_relay().unwrap();
+        let second = our_relays()[1].clone();
         assert_eq!(*mau.inner.relays.lock().unwrap(), [ours.clone(), second.clone(), mine]);
         // Where the host is stays, even taken out of the list (ours: both).
         mau.set_relays(vec![]);
         assert_eq!(*mau.inner.relays.lock().unwrap(), [ours, second]);
         mau.inner.stopped.send_replace(true);
+    }
+
+    fn our_list(urls: &[&str]) -> crate::relays::List {
+        let relays = urls.iter().map(|u| crate::relays::OurRelay { url: u.parse().unwrap(), ip: None, token: None }).collect();
+        crate::relays::List { issued: 1, relays }
+    }
+
+    #[test]
+    fn a_host_on_ours_is_looked_for_on_every_relay_of_our_list() {
+        let ours = ["https://r1.example.com/", "https://r2.example.com/", "https://r3.example.com/"];
+        crate::relays::with_list(our_list(&ours), || {
+            let moves = Arc::new(Moves(Mutex::new(vec![])));
+            let (host, _, first) = parse_ticket("mau1:ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6").unwrap();
+            assert_eq!(first.url, ours[0]);
+            let mine = relay("https://mine.example.com/");
+            // The app names ours by the address it always had: all three come with it.
+            let list = candidates(first, vec![relay(crate::RELAY_URL), mine.clone()]);
+            let urls: Vec<&str> = list.iter().map(|r| r.url.as_str()).collect();
+            assert_eq!(urls, [ours[0], ours[1], ours[2], mine.url.as_str()]);
+            // Found on the third: looked for there first, ours side by side, and no news.
+            let inner = Inner::new(host, None, list, None, None, None, moves.clone());
+            let third = our_relays()[2].clone();
+            inner.found_on(third.clone());
+            let urls: Vec<String> = inner.relays.lock().unwrap().iter().map(|r| r.url.clone()).collect();
+            assert_eq!(urls, [ours[2], ours[0], ours[1], mine.url.as_str()]);
+            assert!(moves.0.lock().unwrap().is_empty());
+            assert_eq!(third.token, crate::our_token(), "ours bring their token");
+        });
+    }
+
+    #[test]
+    fn a_new_list_takes_the_place_of_the_old_one() {
+        let (host, _, _) = parse_ticket("mau1:ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6").unwrap();
+        let mine = relay("https://mine.example.com/");
+        let moves = Arc::new(Moves(Mutex::new(vec![])));
+        let old = ["https://r1.example.com/", "https://r2.example.com/"];
+        crate::relays::with_list(our_list(&old), || {
+            let inner = Inner::new(host, None, candidates(default_relay(), vec![mine.clone()]), None, None, None, moves.clone());
+            assert_eq!(inner.relay_count(), 3);
+            // The host was last on r2. A new list takes r2 out and brings r3: r2 stays first, as
+            // the host may be there still; r1 and r3 follow.
+            inner.found_on(our_relays()[1].clone());
+            crate::relays::with_list(our_list(&["https://r1.example.com/", "https://r3.example.com/"]), || {
+                let urls = || inner.relays.lock().unwrap().iter().map(|r| r.url.clone()).collect::<Vec<_>>();
+                assert_eq!(inner.relay_count(), 4);
+                assert_eq!(urls(), [old[1], old[0], "https://r3.example.com/", mine.url.as_str()]);
+                // Found on r3: r2 is looked at no more, and to the app nothing moved.
+                inner.found_on(our_relays()[1].clone());
+                assert_eq!(urls(), ["https://r3.example.com/", old[0], mine.url.as_str()]);
+                assert!(moves.0.lock().unwrap().is_empty());
+            });
+        });
     }
 
     const WIFI: Option<Ipv4Addr> = Some(Ipv4Addr::new(192, 168, 1, 20));
