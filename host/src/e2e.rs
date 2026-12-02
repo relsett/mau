@@ -582,9 +582,11 @@ async fn live_codex_app() {
     );
     std::fs::create_dir_all(&cwd).unwrap();
     let app = crate::codex_app::CodexApp::start()
-        .await
         .unwrap()
         .expect("Codex Desktop app-server");
+    app.wait_ready(std::time::Duration::from_secs(30))
+        .await
+        .expect("the bundled app-server is ready");
     let approved_path = std::path::Path::new(&cwd)
         .parent()
         .expect("sandbox parent")

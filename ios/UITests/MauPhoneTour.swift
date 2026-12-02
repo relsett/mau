@@ -471,9 +471,9 @@ final class MauPhoneTour: XCTestCase {
 
     /// Renames the sandbox session in the list, then closes it.
     /// The list's search: a row further down is not on the screen to be found otherwise.
-    private func find(_ name: String) {
+    private func find(_ name: String, tab: String = "tab-herdr") {
         // The live sessions: the app may have been left on Recent, where nothing closes.
-        let spaces = app.buttons["tab-herdr"]
+        let spaces = app.buttons[tab]
         if spaces.exists && spaces.isHittable { spaces.tap(); sleep(1) }
         let search = app.searchFields.firstMatch
         guard search.exists else { return }
@@ -489,8 +489,8 @@ final class MauPhoneTour: XCTestCase {
         sleep(1)
     }
 
-    private func tidy(name: String) {
-        find(name)
+    private func tidy(name: String, tab: String = "tab-herdr") {
+        find(name, tab: tab)
         // Under Spaces the folder is the group's title, not in the row: the search has left
         // just the sandbox's row then.
         let r = row(containing: name).exists || rows.count != 1 ? row(containing: name) : rows.firstMatch
@@ -1511,6 +1511,7 @@ final class MauPhoneTour: XCTestCase {
         send("Reply with exactly: codex app again")
         _ = waitFor("codex app again", 90, "codex-app-again")
         back()
-        tidy(name: ProcessInfo.processInfo.environment["SANDBOX_SUB"] ?? "mau-sandbox")
+        // Codex Desktop's threads are under their own holder, not Herdr's.
+        tidy(name: ProcessInfo.processInfo.environment["SANDBOX_SUB"] ?? "mau-sandbox", tab: "tab-codex-app")
     }
 }
