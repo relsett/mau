@@ -367,7 +367,7 @@ impl reqwest::dns::Resolve for Dns {
     }
 }
 
-fn client() -> anyhow::Result<reqwest::Client> {
+pub(crate) fn client() -> anyhow::Result<reqwest::Client> {
     let tls = iroh::tls::CaTlsConfig::default().client_config(iroh::tls::default_provider())?;
     let dns = iroh::dns::DnsResolver::custom(relay_dns::RelayFirst { system: iroh::dns::DnsResolver::new() });
     Ok(reqwest::Client::builder()

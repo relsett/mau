@@ -59,7 +59,8 @@ type endpointInfo struct {
 }
 
 type licenseInfo struct {
-	Product   string   `json:"product"`
+	Product string `json:"product"`
+	// The App Store's "Production" or "Sandbox", or grantEnv for one the owner gave.
 	Env       string   `json:"env"`
 	Purchased int64    `json:"purchased"` // unix
 	Endpoints []string `json:"endpoints"`
@@ -570,20 +571,23 @@ func (st *store) licensedLocked(e *endpointInfo) bool {
 	return lic != nil && (lic.Until == 0 || now().Unix() < lic.Until)
 }
 
-// standing: whether the device is licensed, and when its trial ends (0: it has not used the
-// relay yet).
-func (st *store) standing(id string, trial time.Duration) (bool, int64) {
+// standing: whether the device is licensed, when its trial ends (0: it has not used the
+// relay yet), and when its license ends (0: never, or none).
+func (st *store) standing(id string, trial time.Duration) (bool, int64, int64) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	e := st.data.Endpoints[id]
 	if e == nil {
-		return false, 0
+		return false, 0, 0
 	}
 	ends := int64(0)
 	if e.First != 0 {
 		ends = e.First + int64(trial/time.Second)
 	}
-	return st.licensedLocked(e), ends
+	if !st.licensedLocked(e) {
+		return false, ends, 0
+	}
+	return true, ends, st.data.Licenses[e.License].Until
 }
 
 // licenseOf: the license a device is under, or "".
@@ -773,4 +777,138 @@ func (st *store) forgetOtherApps(topic string) int {
 		st.dirty = true
 	}
 	return n
+}
+
+// A license the owner gave by hand (admin.go), not bought: its id is grantPrefix and random hex.
+const (
+	grantEnv    = "Grant"
+	grantPrefix = "grant-"
+)
+
+var errPurchased = errors.New("licensed by a purchase: nothing to grant")
+
+// grant licenses device id until `until` (unix; 0: for good), with the group it grows into. A
+// device under a grant has that grant's end changed (an ended one comes back, with its group);
+// one under a purchase that holds is left as it is (errPurchased). Unknown, the device is noted
+// (its trial would start at its first connection; licensed, it needs none). `newID` makes the
+// new grant's id. Returns the grant's id.
+func (st *store) grant(id string, until int64, newID func() string) (string, error) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	e := st.data.Endpoints[id]
+	if e != nil {
+		if lic := st.data.Licenses[e.License]; lic != nil && lic.Env == grantEnv {
+			lic.Until = until
+			st.dirty = true
+			return e.License, nil
+		}
+		if st.licensedLocked(e) {
+			return e.License, errPurchased
+		}
+	}
+	if e == nil {
+		if !st.roomLocked(now().Unix(), trialLength) {
+			return "", errors.New("the store is full")
+		}
+		e = &endpointInfo{Last: now().Unix()}
+		st.data.Endpoints[id] = e
+	}
+	if old := st.data.Licenses[e.License]; old != nil {
+		old.Endpoints = slices.DeleteFunc(old.Endpoints, func(x string) bool { return x == id })
+	}
+	license := newID()
+	st.data.Licenses[license] = &licenseInfo{Product: "grant", Env: grantEnv, Purchased: now().Unix(), Until: until, Endpoints: []string{id}}
+	e.License = license
+	st.dirty = true
+	return license, nil
+}
+
+// revokeGrant ends the grant `which` names (its id, or one of its devices): every device leaves
+// it, their trials where they were. A purchase is not the owner's to end here (Apple's refund
+// does that). Returns the grant and how many devices left.
+func (st *store) revokeGrant(which string) (string, int, error) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	license := which
+	if e := st.data.Endpoints[which]; e != nil {
+		license = e.License
+	}
+	lic := st.data.Licenses[license]
+	switch {
+	case lic == nil:
+		return "", 0, errors.New("no license there")
+	case lic.Env != grantEnv:
+		return license, 0, errors.New("licensed by a purchase, not a grant")
+	}
+	for _, d := range lic.Endpoints {
+		if e := st.data.Endpoints[d]; e != nil && e.License == license {
+			e.License = ""
+		}
+	}
+	delete(st.data.Licenses, license)
+	st.dirty = true
+	return license, len(lic.Endpoints), nil
+}
+
+// licenseView is one license as the owner's list shows it.
+type licenseView struct {
+	ID      string
+	Env     string
+	Since   int64
+	Until   int64
+	Holds   bool
+	Devices []deviceView
+}
+
+type deviceView struct {
+	ID          string
+	First, Last int64
+}
+
+// licenses lists the licenses, grants first then purchases, each by when it began; with `only`
+// (a device or a license id) just the one it names.
+func (st *store) licenses(only string) []licenseView {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if e := st.data.Endpoints[only]; e != nil {
+		only = e.License
+		if only == "" {
+			return nil
+		}
+	}
+	var out []licenseView
+	for id, lic := range st.data.Licenses {
+		if only != "" && id != only {
+			continue
+		}
+		v := licenseView{ID: id, Env: lic.Env, Since: lic.Purchased, Until: lic.Until, Holds: lic.Until == 0 || now().Unix() < lic.Until}
+		for _, d := range lic.Endpoints {
+			dv := deviceView{ID: d}
+			if e := st.data.Endpoints[d]; e != nil {
+				dv.First, dv.Last = e.First, e.Last
+			}
+			v.Devices = append(v.Devices, dv)
+		}
+		out = append(out, v)
+	}
+	slices.SortFunc(out, func(a, b licenseView) int {
+		if ga, gb := a.Env == grantEnv, b.Env == grantEnv; ga != gb {
+			if ga {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Or(cmp.Compare(a.Since, b.Since), cmp.Compare(a.ID, b.ID))
+	})
+	return out
+}
+
+// device: what the store has of one device, for the owner (known false: nothing).
+func (st *store) device(id string) (e endpointInfo, known bool) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if d := st.data.Endpoints[id]; d != nil {
+		return *d, true
+	}
+	return endpointInfo{}, false
 }

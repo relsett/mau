@@ -190,12 +190,14 @@ You need an Apple-silicon Mac with:
 
 ### The relay
 
-Our relay serves only clients that know its access token, and the token is not in this
-repository: `core/build.rs` bakes it into the official builds from `MAU_RELAY_TOKEN` or
-`~/.config/mau/relay-token`. A build without it works the same, except that it cannot use our
-relay: run a relay of your own (see below) and pick it on the host with `mau relay set`, or in
-the app (Settings → Relays), as in [Your own relay](#your-own-relay). A host built without the token
-says so when it starts on our relay.
+Our relays let a device in during its free trial or under a license: they ask our push server
+about each one (see the relay license in [FEATURES.md](FEATURES.md)). Until that is switched on
+they take an access token instead, which is not in this repository: `core/build.rs` bakes it
+into the official builds from `MAU_RELAY_TOKEN` or `~/.config/mau/relay-token`. A build without
+it works the same, except that it cannot use our relay then: run a relay of your own (see below)
+and pick it on the host with `mau relay set`, or in the app (Settings → Relays), as in
+[Your own relay](#your-own-relay). A host built without the token says so when it starts on our
+relay.
 
 For local testing, `MAU_RELAY_URL` replaces our relays at run time on both sides (for example,
 a relay started with `iroh-relay --dev`), and `MAU_RELAY_FALLBACK_URL` adds a second one after
@@ -296,7 +298,10 @@ through `PUSH_URL` (below).
 
 **Relay** (`relay/`). `relay/deploy` downloads the official `iroh-relay` release (checksum
 pinned), installs `config.toml` and the systemd units, adds the Caddy site, and opens UDP 7842
-for QUIC address discovery. The relay's token ships in every host, so what bounds it is
+for QUIC address discovery. Who gets in is `MAU_RELAY_ACCESS`: `notes` or `enforce` asks our
+push server about each device through a gate next to the relay (`mau-push access`,
+`mau-relay-access.service`), which remembers the answers for a day; `token` takes the access
+token alone (the deploy skill has the order). Anyone may try to connect, so what bounds it is
 elsewhere: each client is capped at 4 MB/s (`config.toml`), Caddy lets through at most 4096
 relay clients at once (`mau-relay.caddy`), and nftables at most 64 connections to TCP 443 at
 once from one IPv4 address or IPv6 /64, for everything on 443, not only the relay
@@ -316,7 +321,8 @@ Our second relay sits on a server that serves other sites too, so `relay/deploy-
 push server nor the downloads (`mau-relay-only.caddy`), Caddy reloaded but never restarted and
 its logs left where they are, no per-address limit on 443, and UDP 7842 let in by a unit of its
 own (`mau-relay-udp.service`) instead of an edit of `/etc/nftables.conf`. It takes the first
-relay's token and never makes one.
+relay's token and never makes one, and its gate asks the push server over HTTPS with the secret
+`push/deploy` made (`~/.config/mau/relay-access-secret`).
 
 **Push server** (`push/`, optional). `mau-push` signs APNs requests with your APNs key (`.p8`
 from your Apple Developer account) for your app's bundle ID (`MAU_APNS_TOPIC`,

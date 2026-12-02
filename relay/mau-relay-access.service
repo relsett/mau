@@ -1,0 +1,47 @@
+[Unit]
+Description=Mau relay's gate: asks our push server who may connect, and remembers
+After=network-online.target
+Wants=network-online.target
+Before=mau-relay.service
+
+[Service]
+# push/access.go: iroh-relay asks on 127.0.0.1:3352 (relay/config.toml); MAU_ACCESS_UPSTREAM (our
+# push server: its loopback on its own server, https://…/mau-push/v1/access elsewhere) and
+# MAU_ACCESS_SECRET (for https) come from the env file relay/deploy writes.
+ExecStart=/opt/mau-relay/mau-access access
+EnvironmentFile=/opt/mau-relay/access.env
+# What the server let in, kept across restarts (STATE_DIRECTORY): a restart while the server is
+# away must not lock out the devices it let in.
+StateDirectory=mau-relay-access
+StateDirectoryMode=0700
+# Logs go to the journal namespace "mau", kept 14 days (relay/journald-mau.conf).
+LogNamespace=mau
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+MemoryDenyWriteExecute=yes
+LockPersonality=yes
+# At most 100,000 devices remembered (tens of MB) and 64 questions at once.
+MemoryMax=256M
+TasksMax=128
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target

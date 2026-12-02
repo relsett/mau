@@ -12,9 +12,25 @@
 #                                 per-address limit on tcp/443 (it would count the other sites'
 #                                 clients too); udp/7842 is let in by a unit of its own
 #                                 (mau-relay-udp.service), /etc/nftables.conf is not touched.
+#   MAU_RELAY_ACCESS=notes|enforce|token   who may connect (default: what the server has now; a new
+#                                 relay asks the server):
+#     notes, enforce              the relay asks our push server about each device (access.http,
+#                                 through the gate mau-relay-access.service, push/access.go), and the
+#                                 push server decides: push/deploy's MAU_RELAY_ACCESS says whether it
+#                                 only notes devices (notes) or keeps out those past their trial
+#                                 without a license (enforce). Here the two are the same. No shared
+#                                 token: it is in every app and host, a way around the license.
+#     token                       the shared token alone, as before the license: nobody is asked.
+#   MAU_ACCESS_UPSTREAM=…         where the gate asks (default: the push server on this server,
+#                                 http://127.0.0.1:3351/access; with MAU_RELAY_ONLY=1
+#                                 https://relay.driftstatic.com/mau-push/v1/access, with the secret)
+#   MAU_ACCESS_SECRET_FILE=…      that secret, for an https:// upstream (default
+#                                 ~/.config/mau/relay-access-secret; push/deploy makes it and gives
+#                                 the push server its copy: deploy the push server first)
 # Needs the domain's DNS A record pointing at the server first.
 # The Caddy site comes from relay/caddy-site, which stops it if the host has no GitHub release yet.
-# Touches only: /opt/mau-relay, /etc/caddy/sites/mau-relay.caddy, mau-relay* units,
+# Touches only: /opt/mau-relay, /etc/caddy/sites/mau-relay.caddy, mau-relay* units (the gate's
+# state in /var/lib/mau-relay-access),
 # /etc/systemd/journald@mau.conf and caddy.service.d/mau-logs.conf (Caddy's logs go to the
 # "mau" journal namespace, kept 14 days: Caddy restarts once when that is new), adds
 # udp/7842 to nftables (live rule + /etc/nftables.conf), and installs the per-address limit on
@@ -37,7 +53,28 @@ SHA256=75254641e3fad7fcbac6dee4d485556fbe06ef708340a9d8810469270ba626b8
 CERT_DIR=/var/lib/caddy/.local/share/caddy/certificates/acme-v02.api.letsencrypt.org-directory/$DOMAIN
 TOKEN_FILE=${MAU_RELAY_TOKEN_FILE:-$HOME/.config/mau/relay-token}
 SSH=(ssh -i "${SSH_KEY:-$HOME/.ssh/id_rsa}" "$HOST")
+GO=${GO:-$(command -v go || echo /opt/homebrew/bin/go)}
 cd "$(dirname "$0")"
+
+# Who may connect: as asked, else as the server has it now (a relay with the shared token keeps
+# it until asked otherwise), else (a new relay) ask the push server.
+ACCESS=$MAU_RELAY_ACCESS
+if [[ -z $ACCESS ]]; then
+  ACCESS=$("${SSH[@]}" "if sudo grep -q '^shared_token' /opt/mau-relay/config.toml 2>/dev/null; then echo token; else echo notes; fi")
+  echo "MAU_RELAY_ACCESS not set: keeping $ACCESS"
+fi
+[[ $ACCESS == notes || $ACCESS == enforce || $ACCESS == token ]] || { echo "MAU_RELAY_ACCESS is notes, enforce or token, not $ACCESS"; exit 1; }
+if [[ $ACCESS != token ]]; then
+  if [[ -n $ONLY ]]; then UPSTREAM=${MAU_ACCESS_UPSTREAM:-https://relay.driftstatic.com/mau-push/v1/access}
+  else UPSTREAM=${MAU_ACCESS_UPSTREAM:-http://127.0.0.1:3351/access}
+  fi
+  SECRET_FILE=${MAU_ACCESS_SECRET_FILE:-$HOME/.config/mau/relay-access-secret}
+  SECRET=
+  if [[ $UPSTREAM == https://* ]]; then
+    [[ -s $SECRET_FILE ]] || { echo "No $SECRET_FILE: run push/deploy first (it makes the secret and gives the push server its copy)"; exit 1; }
+    SECRET=$(cat "$SECRET_FILE")
+  fi
+fi
 
 # Ask the zone's own name servers: public resolvers cache NXDOMAIN for up to an hour (SOA minimum 3600),
 # while Let's Encrypt queries the authoritative servers directly.
@@ -55,6 +92,17 @@ if [[ -n $ONLY && ! -s $TOKEN_FILE ]]; then echo "No $TOKEN_FILE: a second relay
 if [[ ! -s $TOKEN_FILE ]]; then
   mkdir -p "$(dirname "$TOKEN_FILE")"
   (umask 077; openssl rand -hex 32 > "$TOKEN_FILE")
+fi
+
+# The push server must answer the gate before the relay asks it: from this server, with the
+# secret. A device id that is no id gets 400 and the server's enforcing word (push/license.go),
+# and is noted nowhere; a wrong secret gets 401, no server at all no word.
+if [[ $ACCESS != token ]]; then
+  # The secret goes over stdin, never onto a command line.
+  ANSWER=$({ [[ -n $SECRET ]] && printf 'Authorization: Bearer %s\n' "$SECRET"; true; } | "${SSH[@]}" \
+    "curl -sS -o /dev/null -D - --max-time 10 -X POST -H @- -H 'X-Iroh-Endpoint-Id: not-an-id' '$UPSTREAM'" 2>&1 || true)
+  grep -qi '^mau-enforced:' <<< "$ANSWER" || { echo "The push server does not answer the gate at $UPSTREAM (deploy it first, with the secret: push/deploy):"; echo "$ANSWER" | head -3; exit 1; }
+  echo "The push server answers at $UPSTREAM (enforced: $(sed -n 's/^[Mm]au-[Ee]nforced: *\([01]\).*/\1/p' <<< "$ANSWER"))"
 fi
 
 # 1. Caddy site → certificate. Staged in a directory of our own; the old site comes back if
@@ -85,7 +133,14 @@ done
     tar xzf $TARBALL ./iroh-relay
     sudo install -m 755 iroh-relay /opt/mau-relay/iroh-relay.new && sudo mv -f /opt/mau-relay/iroh-relay.new /opt/mau-relay/iroh-relay
   fi"
-"${SSH[@]}" "sudo sh -c 'cat > /opt/mau-relay/config.toml.new && mv -f /opt/mau-relay/config.toml.new /opt/mau-relay/config.toml'" < config.toml
+# The config: who gets in is its last section (config.toml asks the gate; with token, the shared
+# token in its place). Put in place only after the gate is up (step 3).
+if [[ $ACCESS == token ]]; then
+  CONFIG=$(sed '/^# Who gets in:/,$d' config.toml; printf '%s\n' '# Who gets in: whoever has the shared token (IROH_RELAY_ACCESS_TOKEN in /opt/mau-relay/env), as' \
+    '# before the license (relay/deploy, MAU_RELAY_ACCESS=token).' '[access]' 'shared_token = ["overridden-by-env"]')
+else
+  CONFIG=$(cat config.toml)
+fi
 printf 'IROH_RELAY_ACCESS_TOKEN=%s\n' "$(cat "$TOKEN_FILE")" \
   | "${SSH[@]}" "sudo sh -c 'umask 077; cat > /opt/mau-relay/env.new && mv -f /opt/mau-relay/env.new /opt/mau-relay/env'"
 
@@ -101,8 +156,36 @@ printf 'IROH_RELAY_ACCESS_TOKEN=%s\n' "$(cat "$TOKEN_FILE")" \
 for u in mau-relay.service mau-relay-cert.path mau-relay-cert.service; do
   sed "s|@CERT_DIR@|$CERT_DIR|g; s|@DOMAIN@|$DOMAIN|g" $u | "${SSH[@]}" "sudo tee /etc/systemd/system/$u >/dev/null"
 done
+# The gate (push/access.go, built here for linux/amd64): binary, where it asks and with what
+# secret (root-only), unit; up before the relay asks it. With token, taken away after the relay
+# restarts on the token (below).
+if [[ $ACCESS != token ]]; then
+  BUILD=$(mktemp -d)
+  trap 'rm -rf "$BUILD"' EXIT
+  (cd ../push && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 "$GO" build -trimpath -ldflags='-s -w' -o "$BUILD/mau-access" .)
+  SUM=$(shasum -a 256 "$BUILD/mau-access" | cut -d' ' -f1)
+  "${SSH[@]}" "set -e; d=\$(mktemp -d); trap 'rm -rf \"\$d\"' EXIT; cat > \"\$d/mau-access\"
+    echo '$SUM  '\"\$d/mau-access\" | sha256sum -c --quiet
+    sudo install -m 755 \"\$d/mau-access\" /opt/mau-relay/mau-access.new && sudo mv -f /opt/mau-relay/mau-access.new /opt/mau-relay/mau-access" < "$BUILD/mau-access"
+  { printf 'MAU_ACCESS_UPSTREAM=%s\n' "$UPSTREAM"; [[ -n $SECRET ]] && printf 'MAU_ACCESS_SECRET=%s\n' "$SECRET"; true; } \
+    | "${SSH[@]}" "sudo sh -c 'umask 077; cat > /opt/mau-relay/access.env.new && mv -f /opt/mau-relay/access.env.new /opt/mau-relay/access.env'"
+  "${SSH[@]}" "sudo tee /etc/systemd/system/mau-relay-access.service >/dev/null && sudo systemctl daemon-reload \
+    && sudo systemctl enable mau-relay-access.service >/dev/null 2>&1 && sudo systemctl restart mau-relay-access.service" < mau-relay-access.service
+  for i in $(seq 1 10); do
+    [[ $("${SSH[@]}" "curl -s -o /dev/null -w '%{http_code}' -X POST -H 'X-Iroh-Endpoint-Id: not-an-id' http://127.0.0.1:3352/access") == 400 ]] && break
+    [[ $i == 10 ]] && { echo "The gate did not start"; "${SSH[@]}" "sudo journalctl --namespace=mau -u mau-relay-access -n 20 --no-pager"; exit 1; }
+    sleep 1
+  done
+fi
+"${SSH[@]}" "sudo sh -c 'cat > /opt/mau-relay/config.toml.new && mv -f /opt/mau-relay/config.toml.new /opt/mau-relay/config.toml'" <<< "$CONFIG"
 "${SSH[@]}" "sudo systemctl daemon-reload && sudo systemctl enable --now mau-relay-cert.path >/dev/null 2>&1 \
   && sudo systemctl enable mau-relay.service >/dev/null 2>&1 && sudo systemctl restart mau-relay.service"
+# With the token, the gate goes once the relay no longer asks it: its unit too, or the relay's
+# Wants= would start it again.
+if [[ $ACCESS == token ]]; then
+  "${SSH[@]}" "sudo systemctl disable --now mau-relay-access.service >/dev/null 2>&1 || true
+    sudo rm -f /etc/systemd/system/mau-relay-access.service && sudo systemctl daemon-reload"
+fi
 
 # 4. Firewall: udp/7842 for QUIC address discovery.
 if [[ -n $ONLY ]]; then
@@ -140,7 +223,7 @@ fi
 
 # 6. Health.
 for i in $(seq 1 15); do
-  if curl -fsS -o /dev/null --resolve "$DOMAIN:443:$IP" "https://$DOMAIN/ping"; then echo "OK https://$DOMAIN ($VERSION)"; exit 0; fi
+  if curl -fsS -o /dev/null --resolve "$DOMAIN:443:$IP" "https://$DOMAIN/ping"; then echo "OK https://$DOMAIN ($VERSION, access: $ACCESS)"; exit 0; fi
   sleep 2
 done
 echo "Relay did not answer"; "${SSH[@]}" "sudo journalctl --namespace=mau -u mau-relay -n 40 --no-pager"; exit 1
