@@ -86,6 +86,11 @@ const (
 	sendPath          = "/mau-push/v1/send"
 	channelPath       = "/mau-push/v1/channel"
 	channelDeletePath = "/mau-push/v1/channel/delete"
+	// Our relays, as a list signed off this server (push/relays): phones and hosts fetch it.
+	relaysPath = "/mau-push/v1/relays"
+	// Where push/relays puts it; the same file Caddy serves on a relay without this server.
+	defaultRelaysFile = "/opt/mau-relays/relays.json"
+	maxRelaysFile     = 64 << 10
 	// The in-app purchase that licenses our relay for good.
 	defaultProduct = "com.relsett.mau.relay"
 	maxBody        = 8 << 10
@@ -226,6 +231,7 @@ func fromEnv() (*server, error) {
 	s.manage = manageHosts
 	s.product = get("MAU_LICENSE_PRODUCT", defaultProduct)
 	s.enforce = os.Getenv("MAU_RELAY_ENFORCE") == "1"
+	s.relaysFile = get("MAU_RELAYS_FILE", defaultRelaysFile)
 	// Android: a Firebase service account's JSON key. Without one, Android phones get nothing.
 	if path := os.Getenv("MAU_FCM_KEY_FILE"); path != "" {
 		// A key it cannot use leaves Android without alerts, not the iPhones too.
@@ -408,6 +414,9 @@ type server struct {
 	roots   *x509.CertPool
 	product string
 	enforce bool
+
+	// The signed list of our relays served at relaysPath, as push/relays left it; "" serves none.
+	relaysFile string
 }
 
 func newServer(secret, topic string, signer *jwtSigner, client *http.Client, hosts map[string]string) *server {
@@ -454,6 +463,30 @@ type payload struct {
 	} `json:"aps"`
 	Session string          `json:"session,omitempty"`
 	Data    json.RawMessage `json:"data,omitempty"`
+}
+
+// serveRelays hands out the signed list of our relays as it is on disk: it is signed, so this
+// server only passes it on (and cannot change it). Read on each request: push/relays replaces
+// it with a rename, and a phone or a host asks every few hours at most.
+func (s *server) serveRelays(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		reply(w, http.StatusMethodNotAllowed, result{Reason: "MethodNotAllowed"})
+		return
+	}
+	var doc []byte
+	f, err := os.Open(s.relaysFile)
+	if err == nil {
+		doc, err = io.ReadAll(io.LimitReader(f, maxRelaysFile+1))
+		f.Close()
+	}
+	if err != nil || len(doc) == 0 || len(doc) > maxRelaysFile {
+		reply(w, http.StatusNotFound, result{Reason: "NotFound"})
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "max-age=300")
+	w.Write(doc)
 }
 
 func reply(w http.ResponseWriter, code int, r result) {
@@ -558,6 +591,10 @@ func (s *server) authenticate(r *http.Request, body []byte, asMac bool) (caller,
 
 func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
+	if path == relaysPath {
+		s.serveRelays(w, r)
+		return
+	}
 	if path != sendPath && path != channelPath && path != channelDeletePath && path != licensePath {
 		reply(w, http.StatusNotFound, result{Reason: "NotFound"})
 		return

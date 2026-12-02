@@ -646,18 +646,17 @@ fn reply_with<T>(r: Result<T>, ok: impl FnOnce(T) -> Reply) -> Reply {
 
 /// Moves the host to `relay` (`None`: ours) once it can reach it; it hangs up right after
 /// answering (see `crate::start`). Ours: the first of our relays that lets it in, and a host on
-/// either of them stays where it is.
+/// any of them stays where it is.
 async fn set_relay(server: &Server, relay: Option<mau_core::Relay>) -> Result<()> {
     let target = match &relay {
         Some(r) if !server.ours.contains(r) => mau_core::Relay { url: mau_core::relay_address(&r.url)?.to_string(), token: r.token.clone().filter(|t| !t.trim().is_empty()) },
-        _ => server.ours.first.clone(),
+        _ => server.ours.first(),
     };
     if server.ours.same_place(&target, &server.relay) {
         return Ok(());
     }
     let target = if server.ours.contains(&target) {
-        let ours = std::iter::once(server.ours.first.clone()).chain(server.ours.second.clone()).collect();
-        crate::relay::first_reachable(ours).await.context("the host cannot reach this relay")?
+        crate::relay::first_reachable(server.ours.list()).await.context("the host cannot reach this relay")?
     } else {
         mau_core::check_relay(&target, mau_core::RELAY_CHECK).await.context("the host cannot reach this relay")?;
         target

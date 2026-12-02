@@ -693,7 +693,7 @@ async fn the_host_falls_back_to_our_second_relay_and_returns() {
     crate::getrandom(&mut bytes).unwrap();
     let secret = iroh::SecretKey::from_bytes(&bytes);
     let timing = crate::relay::Timing { down_for: Duration::from_secs(2), check_back: Duration::from_secs(2), back_after: 1 };
-    let ours = crate::relay::Ours { first: a.relay(), second: Some(b.relay()), timing };
+    let ours = crate::relay::Ours::fixed(vec![a.relay(), b.relay()], timing);
     let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(dir.clone()).secret().unwrap(), Some(&a.relay()));
     let backends = Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None };
     let host = crate::start_on(secret.clone(), crate::BindIp::Any, backends, dir.clone(), ours).await.unwrap();
@@ -725,6 +725,70 @@ async fn the_host_falls_back_to_our_second_relay_and_returns() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Ours are three: the first goes away and the host moves to the second, the second goes away
+/// too and it moves to the third, the first comes back and so does the host; then a new list
+/// leaves the first out and the host moves to the first of the new one. The phone follows each
+/// time through its list. Three local `iroh-relay`s stand for ours. Needs `iroh-relay`, not the
+/// network.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_host_goes_down_our_list_and_back() {
+    let dir = std::env::temp_dir().join(format!("mau-relay-list-e2e-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (Some(a), Some(b), Some(c)) = (LocalRelay::start(33467, &dir), LocalRelay::start(33468, &dir), LocalRelay::start(33469, &dir)) else {
+        eprintln!("no iroh-relay: skipped");
+        return;
+    };
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut bytes = [0u8; 32];
+    crate::getrandom(&mut bytes).unwrap();
+    let secret = iroh::SecretKey::from_bytes(&bytes);
+    let timing = crate::relay::Timing { down_for: Duration::from_secs(2), check_back: Duration::from_secs(2), back_after: 1 };
+    let ours = crate::relay::Ours::fixed(vec![a.relay(), b.relay(), c.relay()], timing);
+    let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(dir.clone()).secret().unwrap(), Some(&a.relay()));
+    let backends = Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None };
+    let host = crate::start_on(secret.clone(), crate::BindIp::Any, backends, dir.clone(), ours.clone()).await.unwrap();
+    let on = |url: String| move |host: &crate::Host| host_relay(host).is_some_and(|u| u == url);
+
+    let app = Arc::new(App::default());
+    let mau = Mau::new(ticket, None, None, None, vec![b.relay(), c.relay()], app.clone()).unwrap();
+    until("online on the first relay", 30, || *app.online.lock().unwrap()).await;
+
+    // The first goes away: the second; then the second too: the third.
+    let (a_url, b_url, c_url) = (a.url.clone(), b.url.clone(), c.url.clone());
+    drop(a);
+    let on_b = on(b_url);
+    until("the host on the second relay", 30, || on_b(&host)).await;
+    until("the phone finds it on the second", 120, || app.moves.lock().unwrap().contains(&Some(b.relay()))).await;
+    drop(b);
+    let on_c = on(c_url.clone());
+    until("the host on the third relay", 60, || on_c(&host)).await;
+    assert_eq!(host.endpoint().await.id(), secret.public(), "the same identity");
+    assert_eq!(crate::relay::load(&dir), None, "not the person's choice: nothing kept");
+    until("the phone finds it on the third", 120, || app.moves.lock().unwrap().contains(&Some(c.relay()))).await;
+    until("online on the third relay", 30, || *app.online.lock().unwrap()).await;
+    mau.recent().await.unwrap();
+
+    // The first is back: so is the host, and the phone follows.
+    let a = LocalRelay::start(33467, &dir).unwrap();
+    let on_a = on(a_url);
+    until("the host back on the first relay", 60, || on_a(&host)).await;
+    until("the phone finds it on the first again", 120, || app.moves.lock().unwrap().last() == Some(&Some(a.relay()))).await;
+    until("online on the first relay again", 30, || *app.online.lock().unwrap()).await;
+
+    // A new list without the first: the host leaves it for the first of the new list.
+    ours.set(vec![c.relay()]);
+    until("the host on the new list's first", 60, || on_c(&host)).await;
+    until("the phone finds it there", 120, || app.moves.lock().unwrap().last() == Some(&Some(c.relay()))).await;
+    until("online there", 30, || *app.online.lock().unwrap()).await;
+    mau.recent().await.unwrap();
+
+    mau.stop();
+    host.shutdown().await.unwrap();
+    drop((a, c));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The Mac moves to another network: the host rebuilds its endpoint on the same relay, bound
 /// to the new address, with the same identity, and stays on our first relay; an address gone
 /// by the time it binds is looked up again rather than tried for good. Loopback addresses stand
@@ -746,7 +810,7 @@ async fn the_host_rebinds_on_another_network() {
     let secret = iroh::SecretKey::from_bytes(&bytes);
     // Quick to leave the first: a rebind must not look like the first being out of reach.
     let timing = crate::relay::Timing { down_for: Duration::from_secs(2), check_back: Duration::from_secs(2), back_after: 1 };
-    let ours = crate::relay::Ours { first: a.relay(), second: Some(b.relay()), timing };
+    let ours = crate::relay::Ours::fixed(vec![a.relay(), b.relay()], timing);
     let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(dir.clone()).secret().unwrap(), Some(&a.relay()));
     let backends = Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None };
     let address = Arc::new(Mutex::new(Some(std::net::Ipv4Addr::LOCALHOST)));
@@ -793,7 +857,7 @@ async fn the_host_rebinds_on_another_network() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
 async fn live_our_second_relay() {
-    let second = mau_core::fallback_relay().expect("a second relay");
+    let second = mau_core::our_relays().get(1).cloned().expect("a second relay");
     mau_core::check_relay(&second, mau_core::RELAY_CHECK).await.expect("the second relay lets us in");
     let wrong = mau_core::Relay { url: second.url.clone(), token: Some("not-the-token".into()) };
     assert_eq!(mau_core::reach_relay(&wrong, None, mau_core::RELAY_CHECK).await, mau_core::Reach::Denied);
@@ -805,7 +869,7 @@ async fn live_our_second_relay() {
     crate::getrandom(&mut bytes).unwrap();
     let secret = iroh::SecretKey::from_bytes(&bytes);
     // A host that listens on the second as if the first were out of reach.
-    let ours = crate::relay::Ours { first: second.clone(), second: None, timing: Default::default() };
+    let ours = crate::relay::Ours::fixed(vec![second.clone()], Default::default());
     let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(dir.clone()).secret().unwrap(), None);
     let backends = Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None };
     let host = crate::start_on(secret, crate::BindIp::Any, backends, dir.clone(), ours).await.unwrap();
