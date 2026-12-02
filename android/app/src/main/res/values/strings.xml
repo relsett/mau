@@ -104,14 +104,6 @@
     <string name="mode">Mode</string>
     <string name="model">Model</string>
     <string name="effort">Effort</string>
-    <string name="effort_low">Low</string>
-    <string name="effort_medium">Medium</string>
-    <string name="effort_high">High</string>
-    <string name="effort_max">Max</string>
-    <string name="mode_ask">Ask</string>
-    <string name="mode_edits">Edits</string>
-    <string name="mode_plan">Plan</string>
-    <string name="mode_auto">Auto</string>
     <string name="model_when_done">The model and effort can be changed once the agent is done.</string>
     <string name="agents_name">The agent\'s name</string>
     <string name="rename_failed">Couldn\'t rename the session</string>

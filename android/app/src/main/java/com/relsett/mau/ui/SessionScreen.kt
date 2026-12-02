@@ -49,7 +49,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.relsett.mau.AppModel
+import com.relsett.mau.Catalog
 import com.relsett.mau.Format
+import com.relsett.mau.HostID
+import com.relsett.mau.core.Named
 import com.relsett.mau.R
 import com.relsett.mau.SessionStore
 import com.relsett.mau.core.ConnState
@@ -84,11 +87,11 @@ fun SessionScreen(
     val title = info?.let { Format.title(it.title) } ?: ""
     var settings by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().background(p.page).imePadding().testTag("session")) {
-        SessionHeader(model, store, title, back, openFiles = openFiles, openSettings = { settings = true })
+        SessionHeader(model, store, title, agent, back, openFiles = openFiles, openSettings = { settings = true })
         ChatView(
             model, store,
             hasChat = info?.hasChat ?: false,
-            canChat = agent in setOf("claude", "codex", "omp"),
+            canChat = Catalog.shared.agent(agent, HostID.host(id))?.chat == true,
             showsWorking = false,
             openSubagent = openSubagent,
             openFile = openFile,
@@ -133,11 +136,11 @@ enum class SessionLink { Fine, Connecting, Updating, Offline, Lost }
 
 /**
  * The session's title with one quiet line under it (ios/App/SessionHeader.swift): how the link
- * stands when it is not fine, else the model, Claude's mode when it is not the usual one, and how
+ * stands when it is not fine, else the model, the agent's mode when it is not the usual one, and how
  * full the context is. It is the session's menu: its files and its settings.
  */
 @Composable
-private fun SessionHeader(model: AppModel, store: SessionStore, title: String, back: () -> Unit, openFiles: () -> Unit, openSettings: () -> Unit) {
+private fun SessionHeader(model: AppModel, store: SessionStore, title: String, agent: String, back: () -> Unit, openFiles: () -> Unit, openSettings: () -> Unit) {
     val p = LocalPalette.current
     var menu by remember { mutableStateOf(false) }
     val link = sessionLink(model, store)
@@ -158,7 +161,7 @@ private fun SessionHeader(model: AppModel, store: SessionStore, title: String, b
                 }
                 when {
                     link != SessionLink.Fine -> LinkLabel(link)
-                    else -> metaLine(store.meta, p)?.let {
+                    else -> metaLine(store.meta, Catalog.shared.agent(agent, HostID.host(store.id))?.modes.orEmpty(), p)?.let {
                         Text(it, Modifier.testTag("meta-line"), style = ChatFont.note, fontWeight = FontWeight.Medium, color = p.secondary, maxLines = 1)
                     }
                 }
@@ -177,13 +180,16 @@ private fun SessionHeader(model: AppModel, store: SessionStore, title: String, b
     }
 }
 
-/** "Opus 5.5 · Plan · 42%": the context turns orange, then red, as it fills. */
+/**
+ * "Opus 5.5 · Plan · 42%": the mode when it is not the agent's usual one (the first of `modes`);
+ * the context turns orange, then red, as it fills.
+ */
 @Composable
-private fun metaLine(meta: Meta?, p: Palette): AnnotatedString? {
+private fun metaLine(meta: Meta?, modes: List<Named>, p: Palette): AnnotatedString? {
     meta ?: return null
     val parts = mutableListOf<AnnotatedString>()
     meta.model?.let { parts += AnnotatedString(it) }
-    meta.mode?.takeIf { it != "default" }?.let { m -> modeTitle(m)?.let { parts += AnnotatedString(it) } }
+    meta.mode?.takeIf { it != modes.firstOrNull()?.id }?.let { m -> modes.firstOrNull { it.id == m }?.let { parts += AnnotatedString(Catalog.shared.word(it.name)) } }
     meta.contextPct?.let { c ->
         val pct = "${Math.round(c)}%"
         parts += if (c >= 75) buildAnnotatedString { withStyle(SpanStyle(color = contextColor(c, p))) { append(pct) } } else AnnotatedString(pct)

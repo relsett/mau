@@ -86,10 +86,7 @@ final class DemoBackend: Backend {
     func close(_ session: String) async throws { list.remove(session) }
     func folders() async throws -> [String] { Demo.folders }
 
-    func agentModels(on host: String?) async throws -> [AgentModel] {
-        [AgentModel(agent: "claude", id: "opus", name: "Opus"), AgentModel(agent: "claude", id: "sonnet", name: "Sonnet"),
-         AgentModel(agent: "codex", id: "gpt-6-astra", name: "GPT-6-Astra"), AgentModel(agent: "codex", id: "gpt-6-sol", name: "GPT-6-Sol")]
-    }
+    func capabilities(on host: String?) async throws -> Capabilities { Demo.capabilities }
 
     func spaces() async throws -> [Space] { [Space(id: "w1", name: "Mau", number: 1), Space(id: "w2", name: Demo.t("Notes", "Заметки"), number: 2)] }
     func dir(_ path: String) async throws -> Dir { Dir(path: path.isEmpty ? "/Users/me" : path, children: ["notes", "src"]) }
@@ -138,6 +135,7 @@ final class DemoBackend: Backend {
     static func stage(_ model: AppModel) {
         let list = model.list
         model.connection.pretendOnline()
+        Catalog.shared.demo = Demo.capabilities
         let (sessions, seeds) = Demo.make()
         // Oh My Pi is done with a reply not yet read: the list knew the session from before.
         list.set(sessions.map { s in
@@ -282,6 +280,39 @@ final class DemoBackend: Backend {
 
 /// Sample data for the demo. Nothing here is used with a Mac.
 enum Demo {
+    /// What the demo's Mac says about its agents and holders, as a host does
+    /// (host/src/capabilities.rs).
+    static let capabilities: Capabilities = {
+        func named(_ kind: String, _ ids: [String]) -> [Named] { ids.map { Named(id: $0, name: "\(kind).\($0)") } }
+        let efforts = named("effort", ["low", "medium", "high", "max"])
+        func agent(_ id: String, _ models: [(String, String)], switchModel: String, idleOnly: Bool, effort: String,
+                   modes: [String] = [], compact: Bool, sendNow: Bool = false, commands: [String]) -> AgentSpec {
+            AgentSpec(id: id, name: "agent.\(id)", starts: true, chat: true,
+                      models: models.map { AgentModel(agent: id, id: $0.0, name: $0.1) }, switchModel: switchModel,
+                      idleOnly: idleOnly, efforts: efforts, effortCommand: effort, modes: named("mode", modes),
+                      compact: compact ? "/compact" : nil, sendNow: sendNow, shell: sendNow, commands: commands)
+        }
+        return Capabilities(
+            agents: [
+                agent("claude", [("fable", "Fable"), ("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")], switchModel: "/model {}",
+                      idleOnly: false, effort: "/effort {}", modes: ["default", "acceptEdits", "plan", "auto"], compact: true, sendNow: true,
+                      commands: ["/compact", "/clear", "/context", "/model", "/effort", "/review", "/init", "/cost"]),
+                agent("codex", [("gpt-6-astra", "GPT-6-Astra"), ("gpt-6-sol", "GPT-6-Sol")], switchModel: "/model {}", idleOnly: true,
+                      effort: "/model --reasoning={}", compact: true, commands: ["/compact", "/new", "/model", "/approvals", "/review", "/status", "/init"]),
+                agent("omp", [], switchModel: "/switch {}", idleOnly: true, effort: "/effort {}", compact: false,
+                      commands: ["/compact", "/clear", "/new", "/model", "/switch", "/effort", "/plan"]),
+            ],
+            holders: named("holder", ["herdr", "codex-app", "tmux"]),
+            words: [
+                "en": ["agent.claude": "Claude", "agent.codex": "Codex", "agent.omp": "Oh My Pi",
+                       "holder.herdr": "Herdr", "holder.codex-app": "Codex", "holder.tmux": "tmux",
+                       "mode.default": "Ask", "mode.acceptEdits": "Edits", "mode.plan": "Plan", "mode.auto": "Auto",
+                       "effort.low": "Low", "effort.medium": "Medium", "effort.high": "High", "effort.max": "Max"],
+                "ru": ["mode.default": "Спрашивать", "mode.acceptEdits": "Правки", "mode.plan": "План", "mode.auto": "Авто",
+                       "effort.low": "Низкое", "effort.medium": "Среднее", "effort.high": "Высокое", "effort.max": "Макс."],
+            ])
+    }()
+
     struct Seed {
         var items: [ChatItem] = []
         var status: Status = .idle

@@ -42,10 +42,76 @@ final class SessionModelTests: XCTestCase {
         XCTAssertFalse(SessionSettings.plain(""))
     }
 
-    /// Codex sets the effort through `/model`, keeping the model; the others by `/effort`.
-    func testEffortCommand() {
-        XCTAssertEqual(SessionSettings.effortCommand("codex", "high"), "/model --reasoning=high")
-        XCTAssertEqual(SessionSettings.effortCommand("omp", "low"), "/effort low")
-        XCTAssertEqual(SessionSettings.effortCommand("claude", "max"), "/effort max")
+    /// Claude Code shows its model as "Opus 5.5", and takes it as "opus".
+    func testClaudeByItsFamily() {
+        let claude = [m("claude", "fable"), m("claude", "opus")]
+        XCTAssertEqual(SessionSettings.running("Opus 5.5", in: claude), "opus")
+        XCTAssertEqual(SessionSettings.running("Fable", in: claude), "fable")
+        XCTAssertNil(SessionSettings.running("Opusculum", in: claude))
+    }
+
+    /// A few short names are segments, Codex's long ones a list.
+    func testSegmentsOnlyWhenTheyFit() {
+        XCTAssertTrue(SessionSettings.segmented(["fable", "opus", "sonnet", "haiku"].map { AgentModel(agent: "claude", id: $0, name: $0.capitalized) }))
+        XCTAssertFalse(SessionSettings.segmented([AgentModel(agent: "codex", id: "gpt-6-sol", name: "GPT-6-Sol")]))
+        XCTAssertFalse(SessionSettings.segmented((1...5).map { m("claude", "m\($0)") }))
+        XCTAssertFalse(SessionSettings.segmented([]))
+    }
+
+    /// The computer's command, the effort's or the model's id in its "{}".
+    func testCommandsFilledIn() {
+        XCTAssertEqual(AgentSpec.fill("/model --reasoning={}", "high"), "/model --reasoning=high")
+        XCTAssertEqual(AgentSpec.fill("/switch {}", "kimi-code/k3"), "/switch kimi-code/k3")
+    }
+}
+
+/// What the computers say about their agents and holders, and in which words it is shown.
+@MainActor
+final class CatalogTests: XCTestCase {
+    private var defaults: UserDefaults {
+        let d = UserDefaults(suiteName: "CatalogTests")!
+        return d
+    }
+
+    override func setUp() async throws {
+        UserDefaults(suiteName: "CatalogTests")!.removePersistentDomain(forName: "CatalogTests")
+    }
+
+    private func caps(_ agents: [String], holders: [String], words: [String: [String: String]]) -> Capabilities {
+        Capabilities(agents: agents.map { AgentSpec(id: $0, name: "agent.\($0)", starts: true, chat: true, models: [], switchModel: nil,
+                                                    idleOnly: false, efforts: [], effortCommand: nil, modes: [], compact: nil,
+                                                    sendNow: $0 == "claude", shell: false, commands: []) },
+                     holders: holders.map { Named(id: $0, name: "holder.\($0)") }, words: words)
+    }
+
+    func testWordsInTheFirstLanguageTheComputerHas() {
+        let c = Catalog(defaults: defaults)
+        c.set(caps(["claude"], holders: [], words: ["en": ["agent.claude": "Claude", "x": "Ask"], "ru": ["x": "Спрашивать"]]), host: nil)
+        let ru = Catalog.languages.first == "ru"
+        XCTAssertEqual(c.word("x"), ru ? "Спрашивать" : "Ask")
+        XCTAssertEqual(c.word("agent.claude"), "Claude", "only in English: English")
+        XCTAssertEqual(c.word("nowhere"), "nowhere", "no words: the key")
+        XCTAssertEqual(c.agentName("claude"), "Claude")
+        XCTAssertEqual(c.agentName("gemini"), "gemini", "an agent no computer knows: its id")
+    }
+
+    func testEachComputerItsOwnAgentsAndAllTheirHolders() {
+        let c = Catalog(defaults: defaults)
+        c.set(caps(["claude"], holders: ["herdr", "tmux"], words: [:]), host: nil)
+        c.set(caps(["codex"], holders: ["zellij", "tmux"], words: [:]), host: "0123456789abcdef")
+        XCTAssertEqual(c.starting(on: nil).map(\.id), ["claude"])
+        XCTAssertEqual(c.starting(on: "0123456789abcdef").map(\.id), ["codex"])
+        XCTAssertEqual(c.agent("claude", on: nil)?.sendNow, true)
+        XCTAssertNotNil(c.agent("claude", on: "0123456789abcdef"), "known on another computer")
+        XCTAssertEqual(c.holderOrder, ["herdr", "tmux", "zellij"])
+        c.forget(host: "0123456789abcdef")
+        XCTAssertEqual(c.holderOrder, ["herdr", "tmux"])
+    }
+
+    func testKeptForTheNextLaunch() {
+        Catalog(defaults: defaults).set(caps(["omp"], holders: ["tmux"], words: ["en": ["agent.omp": "Oh My Pi"]]), host: nil)
+        let next = Catalog(defaults: defaults)
+        XCTAssertEqual(next.agentName("omp"), "Oh My Pi")
+        XCTAssertEqual(next.holderOrder, ["tmux"])
     }
 }

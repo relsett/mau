@@ -1,7 +1,10 @@
 package com.relsett.mau
 
 import com.relsett.mau.core.AgentModel
+import com.relsett.mau.core.AgentSpec
 import com.relsett.mau.core.AgentUsage
+import com.relsett.mau.core.Capabilities
+import com.relsett.mau.core.Named
 import com.relsett.mau.core.ChatItem
 import com.relsett.mau.core.Choice
 import com.relsett.mau.core.Completion
@@ -198,10 +201,7 @@ class DemoBackend(
     var hosts: () -> List<ExtraHost> = { emptyList() }
     override suspend fun folders() = Demo.folders
 
-    override suspend fun agentModels(host: String?) = listOf(
-        AgentModel("claude", "opus", "Opus"), AgentModel("claude", "sonnet", "Sonnet"),
-        AgentModel("codex", "gpt-6-astra", "GPT-6-Astra"), AgentModel("codex", "gpt-6-sol", "GPT-6-Sol"),
-    )
+    override suspend fun capabilities(host: String?) = Demo.capabilities
 
     override suspend fun spaces() = listOf(Space("w1", "Mau", 1u), Space("w2", Demo.t(ru, "Notes", "Заметки"), 2u))
     override suspend fun dir(path: String) = Dir(path.ifEmpty { "/Users/me" }, listOf("notes", "src"))
@@ -233,6 +233,7 @@ class DemoBackend(
         /** Sets the stage: the sessions and the limits. */
         fun stage(model: AppModel, ru: Boolean, empty: Boolean = false, lost: Boolean = false, flags: Set<String> = emptySet()) {
             model.connection.pretendOnline()
+            Catalog.shared.demo = Demo.capabilities
             val sessions = if (empty) emptyList() else Demo.make(ru, flags = flags).first
             // Oh My Pi is done with a reply not yet read: the list knew the session from before.
             model.list.set(sessions.map { if (it.id == Demo.UNREAD) it.copy(lastReplyMs = it.lastReplyMs - 60_000) else it })
@@ -257,6 +258,44 @@ class DemoBackend(
 
 /** Sample data for the demo. Nothing here is used with a computer. */
 object Demo {
+    /** What the demo's computer says about its agents and holders, as a host does (host/src/capabilities.rs). */
+    val capabilities: Capabilities by lazy {
+        fun named(kind: String, ids: List<String>) = ids.map { Named(it, "$kind.$it") }
+        val efforts = named("effort", listOf("low", "medium", "high", "max"))
+        fun agent(
+            id: String, models: List<Pair<String, String>>, switchModel: String, idleOnly: Boolean, effort: String,
+            modes: List<String> = emptyList(), compact: Boolean, sendNow: Boolean = false, commands: List<String>,
+        ) = AgentSpec(
+            id = id, name = "agent.$id", starts = true, chat = true, models = models.map { AgentModel(id, it.first, it.second) },
+            switchModel = switchModel, idleOnly = idleOnly, efforts = efforts, effortCommand = effort, modes = named("mode", modes),
+            compact = if (compact) "/compact" else null, sendNow = sendNow, shell = sendNow, commands = commands,
+        )
+        Capabilities(
+            agents = listOf(
+                agent("claude", listOf("fable" to "Fable", "opus" to "Opus", "sonnet" to "Sonnet", "haiku" to "Haiku"), "/model {}", false, "/effort {}",
+                    listOf("default", "acceptEdits", "plan", "auto"), compact = true, sendNow = true,
+                    commands = listOf("/compact", "/clear", "/context", "/model", "/effort", "/review", "/init", "/cost")),
+                agent("codex", listOf("gpt-6-astra" to "GPT-6-Astra", "gpt-6-sol" to "GPT-6-Sol"), "/model {}", true, "/model --reasoning={}",
+                    compact = true, commands = listOf("/compact", "/new", "/model", "/approvals", "/review", "/status", "/init")),
+                agent("omp", emptyList(), "/switch {}", true, "/effort {}", compact = false,
+                    commands = listOf("/compact", "/clear", "/new", "/model", "/switch", "/effort", "/plan")),
+            ),
+            holders = named("holder", listOf("herdr", "codex-app", "tmux")),
+            words = mapOf(
+                "en" to mapOf(
+                    "agent.claude" to "Claude", "agent.codex" to "Codex", "agent.omp" to "Oh My Pi",
+                    "holder.herdr" to "Herdr", "holder.codex-app" to "Codex", "holder.tmux" to "tmux",
+                    "mode.default" to "Ask", "mode.acceptEdits" to "Edits", "mode.plan" to "Plan", "mode.auto" to "Auto",
+                    "effort.low" to "Low", "effort.medium" to "Medium", "effort.high" to "High", "effort.max" to "Max",
+                ),
+                "ru" to mapOf(
+                    "mode.default" to "Спрашивать", "mode.acceptEdits" to "Правки", "mode.plan" to "План", "mode.auto" to "Авто",
+                    "effort.low" to "Низкое", "effort.medium" to "Среднее", "effort.high" to "Высокое", "effort.max" to "Макс.",
+                ),
+            ),
+        )
+    }
+
     data class Seed(
         val items: List<ChatItem> = emptyList(),
         val status: Status = Status.IDLE,

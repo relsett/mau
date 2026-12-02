@@ -264,11 +264,26 @@ class SessionModelsTest {
         assertFalse(SessionModels.plain("--yolo"))
         assertFalse(SessionModels.plain("a b"))
         assertFalse(SessionModels.plain(""))
-        assertEquals("/model --reasoning=high", SessionModels.effortCommand("codex", "high"))
-        assertEquals("/effort low", SessionModels.effortCommand("omp", "low"))
-        assertEquals("/switch a/b", SessionModels.switchCommand("omp", "a/b"))
-        assertEquals("/model gpt-6-sol", SessionModels.switchCommand("codex", "gpt-6-sol"))
-        assertEquals("opus", SessionModels.claudeModel("Opus 5.5"))
+        // The computer's command, the effort's or the model's id in its "{}".
+        assertEquals("/model --reasoning=high", SessionModels.fill("/model --reasoning={}", "high"))
+        assertEquals("/switch a/b", SessionModels.fill("/switch {}", "a/b"))
+    }
+
+    /** Claude Code shows its model as "Opus 5.5", and takes it as "opus". */
+    @Test fun claudeByItsFamily() {
+        val claude = listOf(m("claude", "fable"), m("claude", "opus"))
+        assertEquals("opus", SessionModels.running("Opus 5.5", claude))
+        assertEquals("fable", SessionModels.running("Fable", claude))
+        assertNull(SessionModels.running("Opusculum", claude))
+    }
+
+    /** A few short names are segments; long names or a long list are a list (how they fit, not which agent). */
+    @Test fun segmentsOnlyWhenTheyFit() {
+        fun named(vararg n: String) = n.map { AgentModel("x", it.lowercase(), it) }
+        assertTrue(SessionModels.segmented(named("Fable", "Opus", "Sonnet", "Haiku")))
+        assertFalse(SessionModels.segmented(named("GPT-6-Astra", "GPT-6-Sol")))
+        assertFalse(SessionModels.segmented(named("A", "B", "C", "D", "E")))
+        assertFalse(SessionModels.segmented(emptyList()))
     }
 }
 

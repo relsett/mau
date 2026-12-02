@@ -6,7 +6,7 @@ import com.relsett.mau.ui.ListPrefs
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-/** The holders' tabs and hiding them (HoldersTests on iOS). */
+/** The holders' tabs in the computer's order, and hiding them (HoldersTests on iOS). */
 class HoldersTest {
     private var n = 0
     private fun s(backend: String, cwd: String = "/a", holderGroup: String? = null, order: UInt = 0u, id: String = "s${n++}") = SessionInfo(
@@ -16,9 +16,12 @@ class HoldersTest {
     )
 
     @Test fun tabsInTheirOrderAndOnlyWhereSessionsAre() {
-        assertEquals(listOf("herdr", "tmux"), Holders.present(listOf(s("tmux"), s("herdr"), s("tmux"))))
-        assertEquals(listOf("codex-app", "tmux", "zellij"), Holders.present(listOf(s("zellij"), s("tmux"), s("codex-app"))))
-        assertEquals(emptyList<String>(), Holders.present(emptyList()))
+        val order = listOf("herdr", "codex-app", "tmux")
+        assertEquals(listOf("herdr", "tmux"), Holders.present(listOf(s("tmux"), s("herdr"), s("tmux")), order))
+        assertEquals(listOf("codex-app", "tmux", "zellij"), Holders.present(listOf(s("zellij"), s("tmux"), s("codex-app")), order))
+        assertEquals(emptyList<String>(), Holders.present(emptyList(), order))
+        // None known: by name.
+        assertEquals(listOf("herdr", "tmux"), Holders.present(listOf(s("tmux"), s("herdr")), emptyList()))
     }
 
     @Test fun theTabShownFallsBackToRecent() {
@@ -58,7 +61,8 @@ class HoldersTest {
     }
 
     @Test fun theDemoHasTmuxOnlyWhenAsked() {
-        assertEquals(listOf("herdr"), Holders.present(Demo.make(ru = false).first))
-        assertEquals(listOf("herdr", "tmux"), Holders.present(Demo.make(ru = false, flags = setOf("TMUX")).first))
+        val order = Demo.capabilities.holders.map { it.id }
+        assertEquals(listOf("herdr"), Holders.present(Demo.make(ru = false).first, order))
+        assertEquals(listOf("herdr", "tmux"), Holders.present(Demo.make(ru = false, flags = setOf("TMUX")).first, order))
     }
 }

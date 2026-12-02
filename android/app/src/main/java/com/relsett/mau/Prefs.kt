@@ -41,9 +41,9 @@ class Prefs(private val prefs: SharedPreferences?) {
         get() = bool("debugLog")
         set(value) = put("debugLog", value)
 
-    /** The agent New Session starts. */
+    /** The agent New Session started last ("": none yet, the computer's first). */
     var newSessionAgent: String
-        get() = string("newSessionAgent", "claude")
+        get() = string("newSessionAgent", "")
         set(value) = put("newSessionAgent", value)
 
     /** The model each agent starts with ("" or none: its own default). */

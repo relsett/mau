@@ -21,14 +21,8 @@ enum Format {
         return "~" + path[m.range.upperBound...]
     }
 
-    static func agent(_ raw: String) -> String {
-        switch raw.lowercased() {
-        case "claude": "Claude"
-        case "codex": "Codex"
-        case "omp": "Oh My Pi"
-        default: raw.prefix(1).uppercased() + raw.dropFirst()
-        }
-    }
+    /// The agent's name as its computer calls it (`Catalog`).
+    @MainActor static func agent(_ raw: String) -> String { Catalog.shared.agentName(raw) }
 
     static func age(_ ms: Int64, now: Date = .now) -> String {
         guard ms > 0 else { return "" }
@@ -47,12 +41,6 @@ enum Format {
         return Duration.seconds(secs).formatted(.units(allowed: [unit], width: .abbreviated, maximumUnitCount: 1, fractionalPart: .hide(rounded: .down)))
     }
 
-    static func slashCommands(agent: String) -> [String] {
-        switch agent.lowercased() {
-        case "codex": ["/new", "/compact", "/model", "/status", "/review", "/init", "/approvals"]
-        default: ["/clear", "/compact", "/model", "/resume", "/cost", "/context", "/review", "/init"]
-        }
-    }
 }
 
 extension SessionInfo {

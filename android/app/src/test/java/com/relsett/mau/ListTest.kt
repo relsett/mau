@@ -35,8 +35,15 @@ class ListTest {
         assertEquals("✳", Format.title("✳"))
         assertEquals("src", Format.folder("/Users/me/src/"))
         assertEquals("/", Format.folder("/"))
-        assertEquals("Oh My Pi", Format.agent("omp"))
-        assertEquals("Gemini", Format.agent("gemini"))
+        // The agent's name is its computer's; one no computer names stays its id.
+        val before = Catalog.shared
+        Catalog.shared = Catalog { listOf("en") }.apply { set(Demo.capabilities, null) }
+        try {
+            assertEquals("Oh My Pi", Format.agent("omp"))
+            assertEquals("gemini", Format.agent("gemini"))
+        } finally {
+            Catalog.shared = before
+        }
     }
 
     @Test fun theLinksLine() {

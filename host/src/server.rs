@@ -244,6 +244,7 @@ impl ProtocolHandler for Handler {
             return Ok(());
         }
         eprintln!("[{who}] connected");
+        crate::agent_models::warm();
         // Forgotten (`mau forget`) while a stream stays open: hang up. Still here: when it was
         // last seen is kept now and then (`Pairing::touch` writes at most hourly).
         {
@@ -529,7 +530,8 @@ async fn one_reply(server: &Server, phone: &str, req: Request, recv: &mut RecvSt
             to_reply(press(server, &id, &key).await)
         }
         Request::Recent => Reply::Recent { list: recent(server).await },
-        Request::AgentModels => Reply::AgentModels { list: crate::agent_models::list().await },
+        Request::AgentModels => Reply::AgentModels { list: crate::agent_models::list(Duration::from_secs(40)).await },
+        Request::Capabilities => Reply::Capabilities { capabilities: crate::capabilities::get().await },
         Request::NewSession { agent, cwd, prompt, resume, token, space, model } => {
             // One start per token: a retry waits for the first try and gets its session.
             let start = || new_session(server, &agent, &cwd, prompt.clone(), resume.clone(), space.clone(), model.clone());

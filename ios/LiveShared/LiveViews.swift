@@ -149,7 +149,7 @@ struct LiveUsage: View {
         HStack(spacing: 14) {
             ForEach(agents, id: \.self) { agent in
                 HStack(spacing: 6) {
-                    Text(verbatim: agent == "codex" ? "Codex" : "Claude")
+                    Text(verbatim: AgentNames.name(agent))
                         .font(.caption2.weight(.semibold))
                     ForEach(usage.filter { $0.agent == agent }, id: \.label) { u in
                         HStack(spacing: 3) {

@@ -251,8 +251,11 @@ struct ChatView: View {
         if let anchor { DispatchQueue.main.async { proxy.scrollTo(anchor, anchor: .top) } }
     }
 
-    /// Claude runs "! command" in its shell mode; the other agents would take it as words.
-    private var runs: Bool { model.info(store.id)?.agent == "claude" }
+    /// The agent runs "! command" in its shell (Claude Code); the others would take it as words.
+    private var runs: Bool {
+        guard let agent = model.info(store.id)?.agent else { return false }
+        return Catalog.shared.agent(agent, on: HostID.split(store.id).host)?.shell == true
+    }
 
     /// The run buttons of message `idx`: a command sent from it is remembered as sent.
     private func commands(_ idx: UInt64) -> RunCommands {
