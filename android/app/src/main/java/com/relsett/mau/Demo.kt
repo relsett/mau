@@ -233,7 +233,7 @@ class DemoBackend(
         /** Sets the stage: the sessions and the limits. */
         fun stage(model: AppModel, ru: Boolean, empty: Boolean = false, lost: Boolean = false, flags: Set<String> = emptySet()) {
             model.connection.pretendOnline()
-            Catalog.shared.set(Demo.capabilities, null)
+            Catalog.shared.demo = Demo.capabilities
             val sessions = if (empty) emptyList() else Demo.make(ru, flags = flags).first
             // Oh My Pi is done with a reply not yet read: the list knew the session from before.
             model.list.set(sessions.map { if (it.id == Demo.UNREAD) it.copy(lastReplyMs = it.lastReplyMs - 60_000) else it })

@@ -135,7 +135,7 @@ final class DemoBackend: Backend {
     static func stage(_ model: AppModel) {
         let list = model.list
         model.connection.pretendOnline()
-        Catalog.shared.set(Demo.capabilities, host: nil)
+        Catalog.shared.demo = Demo.capabilities
         let (sessions, seeds) = Demo.make()
         // Oh My Pi is done with a reply not yet read: the list knew the session from before.
         list.set(sessions.map { s in

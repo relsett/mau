@@ -138,6 +138,7 @@ class AppModel(
     fun endDemo() {
         _demo.value?.close()
         _demo.value = null
+        Catalog.shared.demo = null
     }
 
     /** The demo's texts in Russian when the app runs in Russian. */
@@ -605,7 +606,8 @@ class AppModel(
      */
     suspend fun refreshCapabilities(host: String?): Boolean = try {
         val c = offMain { backend.capabilities(host) }
-        Catalog.shared.set(c, host)
+        // The demo's stand in for a while and are never kept.
+        if (backend is DemoBackend) Catalog.shared.demo = c else Catalog.shared.set(c, host)
         true
     } catch (e: Exception) {
         if (e is kotlinx.coroutines.CancellationException) throw e

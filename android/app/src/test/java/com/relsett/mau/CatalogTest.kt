@@ -58,4 +58,18 @@ class CatalogTest {
         assertEquals("Oh My Pi", next.agentName("omp"))
         assertEquals(listOf("tmux"), next.holderOrder)
     }
+
+    /** The demo's computer stands in for every one while it runs, and never replaces what was kept. */
+    @Test fun theDemoStandsInAndIsNotKept() {
+        val store = Memory()
+        val c = Catalog(store) { listOf("en") }
+        c.set(caps(listOf("claude"), listOf("tmux")), null)
+        c.demo = caps(listOf("omp"), listOf("herdr"))
+        assertEquals(listOf("omp"), c.starting(null).map { it.id })
+        assertEquals(listOf("herdr"), c.holderOrder)
+        assertEquals(null, c.agent("claude", null))
+        assertEquals(listOf("claude"), store.kept[""]?.agents?.map { it.id })
+        c.demo = null
+        assertEquals(listOf("claude"), c.starting(null).map { it.id })
+    }
 }

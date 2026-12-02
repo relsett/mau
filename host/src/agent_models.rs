@@ -9,6 +9,9 @@ use serde_json::Value;
 
 /// Oh My Pi's catalog takes seconds to list: kept this long.
 const OMP_FRESH: Duration = Duration::from_secs(600);
+/// No catalog (no Oh My Pi here, or it failed): not asked again for this long, so a phone
+/// connecting does not start a login shell each time.
+const OMP_NONE_FRESH: Duration = Duration::from_secs(120);
 static OMP: Mutex<Option<(Instant, Vec<AgentModel>)>> = Mutex::new(None);
 /// A listing of Oh My Pi's catalog is running: one at a time.
 static LISTING: AtomicBool = AtomicBool::new(false);
@@ -30,7 +33,7 @@ pub fn warm() {
 }
 
 fn fresh() -> bool {
-    OMP.lock().unwrap().as_ref().is_some_and(|(at, _)| at.elapsed() < OMP_FRESH)
+    OMP.lock().unwrap().as_ref().is_some_and(|(at, list)| at.elapsed() < if list.is_empty() { OMP_NONE_FRESH } else { OMP_FRESH })
 }
 
 fn claude() -> Vec<AgentModel> {
@@ -83,9 +86,12 @@ fn start_listing() {
     }
     tokio::spawn(async {
         let list = list_omp().await;
-        if !list.is_empty() {
-            *OMP.lock().unwrap() = Some((Instant::now(), list));
+        // An empty listing does not replace a catalog kept before (a slow or failed run).
+        let mut kept = OMP.lock().unwrap();
+        if !list.is_empty() || kept.as_ref().is_none_or(|(_, old)| old.is_empty()) {
+            *kept = Some((Instant::now(), list));
         }
+        drop(kept);
         LISTING.store(false, Ordering::Release);
     });
 }

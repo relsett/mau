@@ -338,7 +338,7 @@ final class AppModel {
         // The demo's model took over as `current` (the watch): back to this one.
         Self.current = self
         // The demo's agents stood in for the Mac's.
-        Task { await refreshCapabilities(on: nil) }
+        Catalog.shared.demo = nil
         Telemetry.shared.paused = false
     }
 
@@ -1215,7 +1215,8 @@ final class AppModel {
     @discardableResult
     func refreshCapabilities(on host: String?) async -> Bool {
         guard let c = try? await backend.capabilities(on: host) else { return false }
-        Catalog.shared.set(c, host: host)
+        // The demo's are never kept: they would stand in for the real Mac's.
+        if backend is DemoBackend { Catalog.shared.demo = c } else { Catalog.shared.set(c, host: host) }
         return true
     }
     /// Herdr's spaces, for opening a new session in one; empty without Herdr.
