@@ -5,20 +5,17 @@ import com.relsett.mau.core.SessionInfo
 /**
  * What holds the sessions on a computer (`SessionInfo.backend`): Herdr, the Codex app, tmux
  * (ios/App/Holders.swift). Each has its own tab in the list, grouped the way it groups them itself.
+ * Their names and order are the computers' (`Catalog`).
  */
 object Holders {
-    /** The tabs' order; a holder not known here comes after them, by name. */
-    val order = listOf("herdr", "codex-app", "tmux")
-
-    /** Its name on a tab and in Settings: the product's own, not translated. */
-    fun name(holder: String): String = when (holder) {
-        "herdr" -> "Herdr"
-        "codex-app" -> "Codex"
-        else -> holder
-    }
+    /** Its name on a tab and in Settings. */
+    fun name(holder: String): String = Catalog.shared.holderName(holder)
 
     /** The holders these sessions are in, in the tabs' order. */
-    fun present(sessions: List<SessionInfo>): List<String> {
+    fun present(sessions: List<SessionInfo>): List<String> = present(sessions, Catalog.shared.holderOrder)
+
+    /** The same in `order`; a holder not in it comes after them, by name. */
+    fun present(sessions: List<SessionInfo>, order: List<String>): List<String> {
         val found = sessions.mapTo(HashSet()) { it.backend }
         return order.filter { it in found } + (found - order.toSet()).sorted()
     }
@@ -28,5 +25,5 @@ object Holders {
      * while another ran, and now the only one there), so the list is never empty for it.
      */
     fun hiding(hidden: Set<String>, of: List<SessionInfo>): Set<String> =
-        if (present(of).all { it in hidden }) emptySet() else hidden
+        if (of.all { it.backend in hidden }) emptySet() else hidden
 }

@@ -39,7 +39,8 @@ class GuideTest {
 
     @Test fun newSessionRemembersEachAgentsModel() {
         val prefs = Prefs(null)
-        assertEquals("claude", prefs.newSessionAgent)
+        // None yet: New Session takes the computer's first.
+        assertEquals("", prefs.newSessionAgent)
         prefs.newSessionAgent = "codex"
         prefs.setNewSessionModel("claude", "sonnet")
         prefs.setNewSessionModel("codex", "gpt-6-sol")

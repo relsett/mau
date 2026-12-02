@@ -11,7 +11,7 @@ struct MauAttributes: ActivityAttributes {
     }
 
     struct Usage: Codable, Hashable {
-        /// "claude" or "codex".
+        /// The agent's id ("claude"); its name is the app's (`AgentNames`).
         var agent: String
         /// "5h", "7d".
         var label: String

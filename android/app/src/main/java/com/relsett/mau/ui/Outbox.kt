@@ -48,6 +48,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.relsett.mau.AppModel
+import com.relsett.mau.Catalog
+import com.relsett.mau.HostID
 import com.relsett.mau.LongText
 import com.relsett.mau.Outgoing
 import com.relsett.mau.R
@@ -131,8 +133,8 @@ fun OutgoingBubble(model: AppModel, item: Outgoing, store: SessionStore, agent: 
                     // On the computer; a busy agent picks it up when its turn ends.
                     val working = store.status == Status.WORKING
                     Text(stringResource(if (working) R.string.queued else R.string.sent), style = ChatFont.note, color = p.secondary)
-                    // Claude can take it right away.
-                    if (working && agent == "claude") {
+                    // Some agents take it right away (Claude Code).
+                    if (working && Catalog.shared.agent(agent, HostID.host(store.id))?.sendNow == true) {
                         Box(Modifier.heightIn(min = 44.dp).clickable { model.sendNow(store) }.testTag("send-now"), contentAlignment = Alignment.Center) {
                             Text(
                                 stringResource(R.string.send_now),

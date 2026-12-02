@@ -14,7 +14,7 @@ struct SessionView: View {
         let info = model.info(id)
         // The chat runs under the controls: they float on glass at the bottom edge.
         ChatView(store: store, hasChat: info?.hasChat ?? false,
-                 canChat: ["claude", "codex", "omp"].contains(info?.agent ?? ""), showsWorking: false)
+                 canChat: info.flatMap { Catalog.shared.agent($0.agent, on: HostID.split(id).host)?.chat } ?? false, showsWorking: false)
             .frame(maxHeight: .infinity)
             .bottomControls {
                 BottomBar(store: store, agent: info?.agent ?? "", status: store.status ?? info?.status ?? .unknown,

@@ -35,6 +35,13 @@ class SessionListTest {
     }
 
     @Test fun searchLooksAtTitleFolderAndAgent() {
+        val before = Catalog.shared
+        Catalog.shared = Catalog { listOf("en") }.apply { set(Demo.capabilities, null) }
+        try { searchLooks() } finally { Catalog.shared = before }
+    }
+
+    /** The agent by the name its computer gives it ("Oh My Pi"). */
+    private fun searchLooks() {
         val x = s("x", title = "✳ Fix the Écran login", cwd = "/Users/me/src/website", agent = "omp")
         assertTrue(SessionList.matches(x, ""))
         assertTrue(SessionList.matches(x, "  "))

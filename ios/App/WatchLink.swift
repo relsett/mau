@@ -203,7 +203,7 @@ final class WatchLink: NSObject {
                                   unread: model.isUnread(s), lastMs: s.lastMessageMs)
         }
         .sorted { (rank($0.status), -$0.lastMs) < (rank($1.status), -$1.lastMs) }
-        let usage = model.usage.flatMap { u in u.limits.map { WatchSessions.Usage(agent: u.agent, label: $0.label, used: $0.usedPct) } }
+        let usage = model.usage.flatMap { u in u.limits.map { WatchSessions.Usage(agent: Format.agent(u.agent), label: $0.label, used: $0.usedPct) } }
         let c = model.connection
         let link = macLink(paired: model.ticket != nil, unpaired: c.unpaired, macLost: c.macLost, state: c.state, fresh: model.sessionsFresh)
         return WatchSessions(sessions: Array(list.prefix(40)), usage: usage, link: link.rawValue)
