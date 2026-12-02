@@ -250,6 +250,13 @@ cd android && ./gradlew installDebug
 ANDROID_SERIAL=<device> scripts/test-android                   # UI tests on a phone or emulator (ONLY=DemoTest)
 ```
 
+The published app is `mau.apk` on the host's GitHub release
+(`https://github.com/relsett/mau/releases/latest/download/mau.apk`), built by
+`scripts/release-host` and signed with the release key (`MAU_ANDROID_KEYSTORE`,
+`MAU_ANDROID_KEYSTORE_PASSWORD`; without them `./gradlew assembleRelease` builds it unsigned).
+A build signed with another key, a debug build too, cannot update it: Android asks to
+uninstall first, which takes the pairing with it.
+
 ### Tests
 
 ```sh
