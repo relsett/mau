@@ -441,7 +441,7 @@ extension Telemetry {
     /// The agents Mau knows by name; any other is "other", so a custom name never leaves.
     enum Agent: String, Sendable {
         case claude, codex, omp, gemini, opencode, other
-        init(_ name: String) { self = Agent(rawValue: name) ?? .other }
+        init(_ name: String) { self = name == "codex-app" ? .codex : Agent(rawValue: name) ?? .other }
     }
 
     /// Claude's permission modes; any other is "other".

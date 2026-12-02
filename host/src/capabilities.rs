@@ -23,6 +23,7 @@ const HOLDERS: &[&str] = &["herdr", "codex-app", "tmux"];
 const WORDS: &[(&str, &str, Option<&str>)] = &[
     ("agent.claude", "Claude", None),
     ("agent.codex", "Codex", None),
+    ("agent.codex-app", "Codex app", None),
     ("agent.omp", "Oh My Pi", None),
     ("agent.opencode", "OpenCode", None),
     ("agent.gemini", "Gemini", None),
@@ -45,16 +46,19 @@ const WORDS: &[(&str, &str, Option<&str>)] = &[
     ("effort.max", "Max", Some("Макс.")),
 ];
 
-pub async fn get() -> Capabilities {
-    let models = crate::agent_models::list(OMP_WAIT).await;
-    build(models)
+/// `with_codex_app`: this host has Codex Desktop, so New Session can start a thread there.
+pub async fn get(with_codex_app: bool) -> Capabilities {
+    let models = crate::agent_models::list(OMP_WAIT, with_codex_app).await;
+    build(models, with_codex_app)
 }
 
-fn build(models: Vec<mau_core::proto::AgentModel>) -> Capabilities {
-    // The agents New Session starts first, then those only recognised in a pane.
-    let mut agents: Vec<AgentSpec> = ["claude", "codex", "omp"]
-        .into_iter()
-        .filter_map(|id| Kind::of(id).map(|k| k.spec(id)))
+fn build(models: Vec<mau_core::proto::AgentModel>, with_codex_app: bool) -> Capabilities {
+    // The agents New Session starts first, then those only recognised in a pane. Codex
+    // Desktop is Codex itself: the same settings, its threads in its own holder.
+    let starts: &[&str] = if with_codex_app { &["claude", "codex", "codex-app", "omp"] } else { &["claude", "codex", "omp"] };
+    let mut agents: Vec<AgentSpec> = starts
+        .iter()
+        .filter_map(|id| Kind::of(if *id == "codex-app" { "codex" } else { id }).map(|k| k.spec(id)))
         .map(|mut a| {
             a.models = models.iter().filter(|m| m.agent == a.id).cloned().collect();
             a
@@ -84,7 +88,7 @@ mod tests {
 
     #[test]
     fn every_name_has_its_words() {
-        let c = build(vec![]);
+        let c = build(vec![], true);
         let en = &c.words["en"];
         let names = c.agents.iter().flat_map(|a| std::iter::once(&a.name).chain(a.modes.iter().map(|m| &m.name)).chain(a.efforts.iter().map(|e| &e.name)));
         for name in names.chain(c.holders.iter().map(|h| &h.name)) {
@@ -101,9 +105,14 @@ mod tests {
             AgentModel { agent: "codex".into(), id: "gpt".into(), name: "GPT".into() },
             AgentModel { agent: "claude".into(), id: "opus".into(), name: "Opus".into() },
         ];
-        let c = build(models);
+        let c = build(models.clone(), false);
         let ids: Vec<_> = c.agents.iter().filter(|a| a.starts).map(|a| a.id.as_str()).collect();
         assert_eq!(ids, ["claude", "codex", "omp"]);
+        assert!(c.agents.iter().any(|a| a.id == "codex-app" && !a.starts), "named, for its sessions");
+        let with_app = build(models.clone(), true);
+        let ids: Vec<_> = with_app.agents.iter().filter(|a| a.starts).map(|a| a.id.as_str()).collect();
+        assert_eq!(ids, ["claude", "codex", "codex-app", "omp"]);
+        assert_eq!(with_app.agents[2].effort_command.as_deref(), Some("/model --reasoning={}"));
         let codex = &c.agents[1];
         assert_eq!(codex.models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["gpt"]);
         assert!(codex.idle_only && !codex.send_now && codex.modes.is_empty());

@@ -75,7 +75,7 @@ struct NewSessionView: View {
                         .accessibilityIdentifier("model")
                     }
                 }
-                if !spaces.isEmpty {
+                if agent != "codex-app" && !spaces.isEmpty {
                     Section {
                         Picker("Workspace", selection: $space) {
                             Text("Automatic").tag(String?.none)
@@ -163,6 +163,9 @@ struct NewSessionView: View {
                     folder = picked
                     browsing = []
                 }
+            }
+            .onChange(of: agent) { _, selected in
+                if selected == "codex-app" { space = nil }
             }
             // Everything here is the chosen computer's: another computer starts over. Runs
             // again on coming back from a pushed list too: what was chosen there stays.
@@ -337,7 +340,7 @@ struct NewSessionView: View {
         guard spaces.isEmpty else { return }
         let s = await model.spaces()
         guard !Task.isCancelled else { return }
-        if host == preset.host { space = preset.space }
+        if host == preset.host, agent != "codex-app" { space = preset.space }
         spaces = s
     }
 
@@ -366,7 +369,8 @@ struct NewSessionView: View {
         Task {
             do {
                 let chosen = modelBinding.wrappedValue
-                let id = try await model.newSession(agent: agent, cwd: folder, prompt: text.isEmpty ? nil : text, space: space,
+                let id = try await model.newSession(agent: agent, cwd: folder, prompt: text.isEmpty ? nil : text,
+                                                    space: agent == "codex-app" ? nil : space,
                                                     model: chosen.isEmpty ? nil : chosen, host: chosenHost)
                 starting = false
                 onStart(id)

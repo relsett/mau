@@ -102,7 +102,16 @@ final class DemoBackend: Backend {
     }
 
     func newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, host: String?) async throws -> String {
-        "demo:\(UUID().uuidString.prefix(4))"
+        let id = "demo:\(UUID().uuidString.prefix(4))"
+        if agent == "codex-app" {
+            let now = AppModel.nowMs
+            let info = SessionInfo(id: id, backend: "codex-app", agent: "codex", title: Format.folder(cwd), cwd: cwd,
+                                   status: prompt?.isEmpty == false ? .working : .idle, activityMs: now, hasChat: false,
+                                   lastMessageMs: now, lastReplyMs: 0, seenMs: now, group: Format.folder(cwd),
+                                   space: nil, spaceOrder: 0)
+            list.didList(list.sessions + [info], visible: id)
+        }
+        return id
     }
 
     func registerLive(token: String, start: Bool) async throws {}
@@ -292,19 +301,26 @@ enum Demo {
                       idleOnly: idleOnly, efforts: efforts, effortCommand: effort, modes: named("mode", modes),
                       compact: compact ? "/compact" : nil, sendNow: sendNow, shell: sendNow, commands: commands)
         }
+        let codexCommands = ["/compact", "/new", "/model", "/approvals", "/review", "/status", "/init"]
+        // A Mac with Codex Desktop (`MAU_DEMO_CODEX_APP=1`, the UI tests): New Session can start there.
+        let codexApp = ProcessInfo.processInfo.environment["MAU_DEMO_CODEX_APP"] == "1"
+            ? [agent("codex-app", [("gpt-6-app", "GPT-6-App")], switchModel: "/model {}", idleOnly: true,
+                     effort: "/model --reasoning={}", compact: true, commands: codexCommands)]
+            : []
         return Capabilities(
             agents: [
                 agent("claude", [("fable", "Fable"), ("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")], switchModel: "/model {}",
                       idleOnly: false, effort: "/effort {}", modes: ["default", "acceptEdits", "plan", "auto"], compact: true, sendNow: true,
                       commands: ["/compact", "/clear", "/context", "/model", "/effort", "/review", "/init", "/cost"]),
                 agent("codex", [("gpt-6-astra", "GPT-6-Astra"), ("gpt-6-sol", "GPT-6-Sol")], switchModel: "/model {}", idleOnly: true,
-                      effort: "/model --reasoning={}", compact: true, commands: ["/compact", "/new", "/model", "/approvals", "/review", "/status", "/init"]),
+                      effort: "/model --reasoning={}", compact: true, commands: codexCommands),
+            ] + codexApp + [
                 agent("omp", [], switchModel: "/switch {}", idleOnly: true, effort: "/effort {}", compact: false,
                       commands: ["/compact", "/clear", "/new", "/model", "/switch", "/effort", "/plan"]),
             ],
             holders: named("holder", ["herdr", "codex-app", "tmux"]),
             words: [
-                "en": ["agent.claude": "Claude", "agent.codex": "Codex", "agent.omp": "Oh My Pi",
+                "en": ["agent.claude": "Claude", "agent.codex": "Codex", "agent.codex-app": "Codex app", "agent.omp": "Oh My Pi",
                        "holder.herdr": "Herdr", "holder.codex-app": "Codex", "holder.tmux": "tmux",
                        "mode.default": "Ask", "mode.acceptEdits": "Edits", "mode.plan": "Plan", "mode.auto": "Auto",
                        "effort.low": "Low", "effort.medium": "Medium", "effort.high": "High", "effort.max": "Max"],
