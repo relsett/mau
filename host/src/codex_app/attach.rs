@@ -514,6 +514,9 @@ impl CodexApp {
             .map(|(thread, _)| thread.clone())
             .collect();
         pending.extend(state.replay.iter().cloned());
+        // A thread Mau holds stays until its turn completes and releases it, even when the
+        // index has not listed it yet (just created) or never will (older than the page).
+        pending.extend(state.held.iter().cloned());
         state
             .threads
             .retain(|id, _| fresh.contains(id) || pending.contains(id));
@@ -573,8 +576,8 @@ impl CodexApp {
             "thread/started" => {
                 let thread = params.get("thread").unwrap_or(params);
                 // Sub-agents, CLI and exec threads start here too; only the app's own count.
-                let source = thread.get("source").and_then(Value::as_str);
-                if source.is_none_or(|source| source == "vscode") {
+                let source = thread.get("source");
+                if source.is_none_or(|source| source.as_str() == Some("vscode")) {
                     lock(&self.shared.state).upsert_catalog(thread);
                 }
             }
@@ -621,18 +624,22 @@ impl CodexApp {
                     .or_else(|| turn.get("turnId"))
                     .and_then(Value::as_str);
                 let mut state = lock(&self.shared.state);
-                let Some(thread) = state.threads.get_mut(id) else {
-                    return;
+                // A thread outside the catalog shows nothing, but a hold on it still ends.
+                let matches_live = match state.threads.get_mut(id) {
+                    Some(thread) => {
+                        let live = completed.is_none() || thread.turn_id.as_deref() == completed;
+                        if live {
+                            thread.turn_id = None;
+                            thread.socket_status = Some(Status::Idle);
+                            thread.approval_waiting = false;
+                            thread.activity = None;
+                            thread.working_since = 0;
+                        }
+                        thread.info.activity_ms = now_ms();
+                        live
+                    }
+                    None => true,
                 };
-                let matches_live = completed.is_none() || thread.turn_id.as_deref() == completed;
-                if matches_live {
-                    thread.turn_id = None;
-                    thread.socket_status = Some(Status::Idle);
-                    thread.approval_waiting = false;
-                    thread.activity = None;
-                    thread.working_since = 0;
-                }
-                thread.info.activity_ms = now_ms();
                 if matches_live && state.held.remove(id) {
                     drop(state);
                     self.release_later(id.to_string());
@@ -774,12 +781,15 @@ impl CodexApp {
         let thread_id = raw_id(thread_id);
         let needs_replay = {
             let state = lock(&self.shared.state);
-            state.replay.contains(thread_id)
-                || state.pending_for(thread_id).is_some()
-                || state
-                    .threads
-                    .get(thread_id)
-                    .is_some_and(|thread| thread.approval_waiting)
+            // A held thread is subscribed on this connection: its requests are live already,
+            // and a replay's release would drop the subscription in the middle of the turn.
+            !state.held.contains(thread_id)
+                && (state.replay.contains(thread_id)
+                    || state.pending_for(thread_id).is_some()
+                    || state
+                        .threads
+                        .get(thread_id)
+                        .is_some_and(|thread| thread.approval_waiting))
         };
         if !needs_replay {
             return Ok(());
@@ -977,11 +987,17 @@ impl CodexApp {
             self.prune_lease(thread_id, &lease);
             return Err(error);
         }
-        if keep {
-            lock(&self.shared.state).held.insert(thread_id.to_string());
-        }
+        // Held before: a turn of ours still runs on this subscription and releases it itself.
+        let was_held = {
+            let mut state = lock(&self.shared.state);
+            let was_held = state.held.contains(thread_id);
+            if keep {
+                state.held.insert(thread_id.to_string());
+            }
+            was_held
+        };
         let result = operation.await;
-        let held = keep && result.is_ok();
+        let held = was_held || (keep && result.is_ok());
         // Release on any failure too, including replayed pending requests.
         let released = if held {
             Ok(Value::Null)
@@ -1009,7 +1025,19 @@ impl CodexApp {
             let Some(app) = app.upgrade() else { return };
             let lease = app.lease(&thread_id);
             let guard = lease.lock().await;
-            if !lock(&app.shared.state).held.contains(&thread_id) {
+            let release = {
+                let mut state = lock(&app.shared.state);
+                // A send since the completion started a new turn on this subscription: it
+                // holds the thread now, and its own completion releases it.
+                let new_turn = state.threads.get(&thread_id).is_some_and(|thread| {
+                    thread.turn_id.is_some() && thread.socket_status == Some(Status::Working)
+                });
+                if new_turn {
+                    state.held.insert(thread_id.clone());
+                }
+                !new_turn && !state.held.contains(&thread_id)
+            };
+            if release {
                 let _ = app
                     .ws
                     .request("thread/unsubscribe", json!({"threadId":thread_id}))
@@ -1891,7 +1919,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn operations_retry_with_one_short_lease_and_live_turn_ids() {
+    async fn a_resumed_turn_holds_the_thread_until_it_completes() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let complete = Arc::new(Notify::new());
@@ -2337,6 +2365,68 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(completed, id);
+        app.shutdown().await;
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_held_thread_survives_the_catalog_and_replay_until_its_turn_ends() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let asked = Arc::new(Notify::new());
+        let server_asked = asked.clone();
+        let replayed = Arc::new(Notify::new());
+        let server_replayed = replayed.clone();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = accept_async(stream).await.unwrap();
+            handshake(&mut socket).await;
+            let list = request(&mut socket, "thread/list").await;
+            result(&mut socket, &list, json!({"data":[], "nextCursor":null})).await;
+            let start = request(&mut socket, "thread/start").await;
+            result(&mut socket, &start, json!({"thread":thread("new")})).await;
+            let turn = request(&mut socket, "turn/start").await;
+            result(&mut socket, &turn, json!({"turn":{"id":"turn-1"}})).await;
+            send_json(&mut socket, json!({
+                "jsonrpc":"2.0", "id":"ask", "method":"item/fileChange/requestApproval",
+                "params":{"threadId":"new", "reason":"Apply?", "availableDecisions":["accept", "decline"]}
+            }))
+            .await;
+            server_asked.notify_one();
+            server_replayed.notified().await;
+            // The index has not listed the new thread yet: the next refresh misses it.
+            let list = request(&mut socket, "thread/list").await;
+            result(&mut socket, &list, json!({"data":[], "nextCursor":null})).await;
+            send_json(
+                &mut socket,
+                json!({
+                    "jsonrpc":"2.0", "method":"turn/completed",
+                    "params":{"threadId":"new", "turn":{"id":"turn-1", "status":"completed"}}
+                }),
+            )
+            .await;
+            // The first request after the turn is the release: replay sent nothing.
+            let released = request(&mut socket, "thread/unsubscribe").await;
+            assert_eq!(released["params"]["threadId"], "new");
+            result(&mut socket, &released, json!({})).await;
+        });
+        let app = CodexApp::start_test(format!("ws://{address}"));
+        app.ws.wait_ready(Duration::from_secs(2)).await.unwrap();
+        app.new_session("/Users/me/project", Some("go".into()), None, None, None)
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(3), asked.notified())
+            .await
+            .unwrap();
+        wait_for(|| lock(&app.shared.state).pending_for("new").is_some()).await;
+        app.replay("new").await.unwrap();
+        assert!(lock(&app.shared.state).held.contains("new"));
+        replayed.notify_one();
+        wait_for(|| lock(&app.shared.state).held.is_empty()).await;
+        assert!(
+            app.threads().iter().any(|t| t.id == "new"),
+            "kept until its own turn ended"
+        );
         app.shutdown().await;
         server.await.unwrap();
     }
