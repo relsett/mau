@@ -51,6 +51,15 @@ The app hears of a network change behind a VPN only from the transports of the V
 keeps them the same, so the core finds the old path dead by its ping (up to about 23 s).
 - Code: `android/app/src/main/java/com/relsett/mau/DefaultNetwork.kt`, `AppModel.watchNetwork`.
 
+### Android notifications can come late on Xiaomi (HyperOS, MIUI) and other phones that save battery hard
+FCM sends Mau's pushes as high-priority data messages, which Android delivers at once even in
+Doze; but HyperOS's battery saver, with the app left on its default ("Battery saver" not set to
+"No restrictions", Autostart off), can hold them until the phone wakes or the app is opened,
+and after a swipe from the recents it may drop them. Other makers' savers (Samsung's sleeping
+apps, Huawei, OnePlus) do the same. The app says nothing about it; for now the fix is by hand:
+Settings → Apps → Mau → Battery saver → No restrictions, and Autostart on.
+- Code: `android/app/src/main/java/com/relsett/mau/MauMessagingService.kt`, `push/fcm.go` (`"priority": "high"`).
+
 ### On iOS behind a VPN, a relay-only link still leaves for the physical network once
 A connection that stays on the relay for 30 s behind a VPN moves to the physical interface once
 per network for a direct path. Where that network cannot reach the relay, the link is down for

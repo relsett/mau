@@ -1,5 +1,6 @@
 // Command mau-push turns "agent finished / needs an answer" calls from the Mau Mac daemon into
-// APNs alerts. It listens on loopback behind Caddy (relay.driftstatic.com/mau-push/*).
+// APNs alerts, and into FCM messages for Android (fcm.go). It listens on loopback behind Caddy
+// (relay.driftstatic.com/mau-push/*).
 //
 // Each Mac signs its requests with its own key (the iroh endpoint key, ed25519):
 //
@@ -14,6 +15,7 @@
 //
 // POST /mau-push/v1/send
 // {"token":"<hex>","env":"sandbox"|"production","thread":"…","session":"…","data":{"e":"…"}}
+// (an Android phone's: its FCM token and "env":"fcm"; channels and Live Activities are Apple's)
 // → 200 {"ok":true}, 410 {"ok":false,"status":410,"reason":"Unregistered"} (drop the token),
 // or 502 {"ok":false,"status":N,"reason":"…"} for any other APNs answer.
 //
@@ -180,7 +182,11 @@ func main() {
 	go s.gcLoop()
 	// Only the relay uses it: pushes go on without it.
 	go func() { log.Printf("relay access listener: %v", as.ListenAndServe()) }()
-	log.Printf("listening on %s (relay access on %s, enforced %v), topic %s, key %s, state %s", listenAddr, accessAddr, s.enforce, s.topic, s.signer.keyID, s.state.path)
+	fcm := "off"
+	if s.fcm != nil {
+		fcm = s.fcm.project
+	}
+	log.Printf("listening on %s (relay access on %s, enforced %v), topic %s, key %s, fcm %s, state %s", listenAddr, accessAddr, s.enforce, s.topic, s.signer.keyID, fcm, s.state.path)
 	log.Fatal(hs.ListenAndServe())
 }
 
@@ -220,6 +226,13 @@ func fromEnv() (*server, error) {
 	s.manage = manageHosts
 	s.product = get("MAU_LICENSE_PRODUCT", defaultProduct)
 	s.enforce = os.Getenv("MAU_RELAY_ENFORCE") == "1"
+	// Android: a Firebase service account's JSON key. Without one, Android phones get nothing.
+	if path := os.Getenv("MAU_FCM_KEY_FILE"); path != "" {
+		// A key it cannot use leaves Android without alerts, not the iPhones too.
+		if s.fcm, err = loadFCM(path, &http.Client{Timeout: 15 * time.Second}); err != nil {
+			log.Printf("fcm off: %v", err)
+		}
+	}
 	if s.state, err = loadState(filepath.Join(dir, "state.json")); err != nil {
 		return nil, err
 	}
@@ -382,6 +395,7 @@ type server struct {
 	signer *jwtSigner
 	client *http.Client
 	hosts  map[string]string // env → APNs base URL; tests point both at a fake
+	fcm    *fcmSender        // Android's "fcm" env; nil without MAU_FCM_KEY_FILE
 	manage map[string]string // env → channel management base URL
 	limit  limiter
 	state  *store
@@ -579,7 +593,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusBadRequest, result{Reason: "BadJSON"})
 		return
 	}
-	if _, ok := s.hosts[req.Env]; !ok {
+	if _, ok := s.hosts[req.Env]; !ok && !(req.Env == fcmEnv && s.fcm != nil && path == sendPath) {
 		reply(w, http.StatusBadRequest, result{Reason: "BadEnv"})
 		return
 	}
@@ -594,7 +608,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleSend(w http.ResponseWriter, r *http.Request, req sendRequest, who caller) {
-	if req.Kind != "" && req.Kind != "liveactivity" {
+	if req.Kind != "" && req.Kind != "liveactivity" || req.Env == fcmEnv && (req.Kind != "" || req.Channel != "") {
 		reply(w, http.StatusBadRequest, result{Reason: "BadKind"})
 		return
 	}
@@ -632,6 +646,12 @@ func (s *server) handleSend(w http.ResponseWriter, r *http.Request, req sendRequ
 			return
 		}
 		target = "c:" + req.Channel
+	} else if req.Env == fcmEnv {
+		// Not "BadDeviceToken": the Mac tries a token Apple calls that in the other environment.
+		if !validFCMToken(req.Token) {
+			reply(w, http.StatusBadRequest, result{Reason: "BadToken"})
+			return
+		}
 	} else if !validDeviceToken(req.Token) {
 		reply(w, http.StatusBadRequest, result{Reason: "BadDeviceToken"})
 		return
@@ -661,7 +681,15 @@ func (s *server) handleSend(w http.ResponseWriter, r *http.Request, req sendRequ
 
 	start := now()
 	// The push should go out even if the Mac hangs up; the client timeout bounds it.
-	status, reason, err := s.send(context.WithoutCancel(r.Context()), s.hosts[req.Env], req)
+	ctx := context.WithoutCancel(r.Context())
+	var status int
+	var reason string
+	var err error
+	if req.Env == fcmEnv {
+		status, reason, err = s.fcm.send(ctx, req)
+	} else {
+		status, reason, err = s.send(ctx, s.hosts[req.Env], req)
+	}
 	if err != nil {
 		reason = err.Error()
 	}

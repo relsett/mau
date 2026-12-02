@@ -1,3 +1,5 @@
+import groovy.json.JsonSlurper
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -16,6 +18,9 @@ android {
         versionCode = 1
         versionName = "0.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // Firebase for push, from google-services.json outside the repository (`firebaseConfig`);
+        // without it the app builds and runs, with no push.
+        for ((name, value) in firebaseConfig(applicationId!!)) buildConfigField("String", name, "\"$value\"")
     }
 
     buildTypes {
@@ -64,6 +69,8 @@ dependencies {
     implementation(libs.zxing.core)
     implementation(libs.coroutines.android)
     implementation("${libs.jna.get()}@aar")
+    // Push: FCM. Without google-services.json it is never started (Push.start).
+    implementation(libs.firebase.messaging)
 
     testImplementation(libs.junit)
     testImplementation(libs.coroutines.test)
@@ -76,6 +83,34 @@ dependencies {
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.rules)
     debugImplementation(libs.compose.ui.test.manifest)
+}
+
+/**
+ * What Firebase needs of the project's google-services.json, read the way the relay's token is
+ * (core/build.rs): from `MAU_GOOGLE_SERVICES`, or ~/.config/mau/google-services.json. Missing or
+ * not for this app, every value is empty and the app has no push.
+ */
+fun firebaseConfig(app: String): Map<String, String> {
+    val path = System.getenv("MAU_GOOGLE_SERVICES")?.takeIf { it.isNotEmpty() }
+        ?: "${System.getProperty("user.home")}/.config/mau/google-services.json"
+    val values = mutableMapOf("FCM_APP_ID" to "", "FCM_API_KEY" to "", "FCM_PROJECT_ID" to "", "FCM_SENDER_ID" to "")
+    val file = file(path)
+    if (!file.isFile) return values
+    @Suppress("UNCHECKED_CAST")
+    runCatching {
+        val json = JsonSlurper().parse(file) as Map<String, Any?>
+        val project = json["project_info"] as Map<String, Any?>
+        val client = (json["client"] as List<Map<String, Any?>>).first {
+            ((it["client_info"] as Map<String, Any?>)["android_client_info"] as Map<String, Any?>)["package_name"] == app
+        }
+        values["FCM_APP_ID"] = (client["client_info"] as Map<String, Any?>)["mobilesdk_app_id"].toString()
+        values["FCM_API_KEY"] = ((client["api_key"] as List<Map<String, Any?>>).first())["current_key"].toString()
+        values["FCM_PROJECT_ID"] = project["project_id"].toString()
+        values["FCM_SENDER_ID"] = project["project_number"].toString()
+    }.onFailure { logger.warn("$path: not a google-services.json for $app, no push (${it.message})") }
+    // Only what a JSON value of these can hold, so nothing breaks out of the Java string.
+    if (values.values.any { v -> !v.all { it.isLetterOrDigit() || it in ":-_." } }) values.replaceAll { _, _ -> "" }
+    return values
 }
 
 val copyNotices = tasks.register<Copy>("copyNotices") {
