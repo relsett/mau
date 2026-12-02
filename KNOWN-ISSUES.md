@@ -107,6 +107,14 @@ the synthetic tap (iOS 26 glass has eaten them before), not the app.
 - Seen: phone tour 2026-12-01 (run41), screenshot `rename` then `renamed` with the alert up.
 - Code: `ios/UITests/MauPhoneTour.swift` (`tidy`).
 
+### Codex Desktop's app-server listens without a token
+The server Mau starts for Codex Desktop is a WebSocket on 127.0.0.1 without authentication, so another local process (another account on the Mac too) can connect and run Codex as this user. The server supports `--ws-auth capability-token`, but Codex Desktop sends no token on its local connection, and it cannot use a Unix socket: it connects through its own SOCKS proxy, which fails on `ws+unix://` ("Received invalid Socks5 initial handshake"). Tried against Codex Desktop 158.0.8127.89 on 2026-12-02.
+- Code: `host/src/codex_app/proc.rs` (`server_args`).
+
+### Codex Desktop's own MCP tools reject Mau's app-server
+Codex Desktop authorizes its `codex_app` tools pipe by process ancestry as well as signature. The server supervised by Mau descends from `mau-host`, not ChatGPT.app, so its MCP children are rejected and tools such as `create_thread`, `send_message_to_thread` and `automation_update` are unavailable. Ordinary Mau chat, messages, approvals and Stop do not depend on those tools. Secret `requestUserInput` questions are rejected as unsupported rather than shown in Mau's ordinary text field. `AnswerForm` has no request identity, so a very late answer to an identical replacement form cannot be distinguished from an answer to the current one. Reproduced against Codex Desktop 26.1120.50957 / CLI 0.171.0-alpha.13.2 on 2026-12-01.
+- Code: `host/src/codex_app/`, `ios/App/FormCard.swift`.
+
 ### A Herdr tab named "7", "Shell" or "New thread" shows the agent's title
 Herdr labels a tab itself with its number, "Shell" or "New thread" until the agent names it,
 and its API does not say whether a label is its own or yours. So the host takes those labels

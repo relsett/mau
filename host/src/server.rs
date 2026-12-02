@@ -530,11 +530,12 @@ async fn one_reply(server: &Server, phone: &str, req: Request, recv: &mut RecvSt
             to_reply(press(server, &id, &key).await)
         }
         Request::Recent => Reply::Recent { list: recent(server).await },
-        Request::AgentModels => Reply::AgentModels { list: crate::agent_models::list(Duration::from_secs(40)).await },
-        Request::Capabilities => Reply::Capabilities { capabilities: crate::capabilities::get().await },
+        Request::AgentModels => Reply::AgentModels { list: crate::agent_models::list(Duration::from_secs(40), server.reg.backends.codex_app.is_some()).await },
+        Request::Capabilities => Reply::Capabilities { capabilities: crate::capabilities::get(server.reg.backends.codex_app.is_some()).await },
         Request::NewSession { agent, cwd, prompt, resume, token, space, model } => {
             // One start per token: a retry waits for the first try and gets its session.
-            let start = || new_session(server, &agent, &cwd, prompt.clone(), resume.clone(), space.clone(), model.clone());
+            let creation = token.clone();
+            let start = || new_session(server, &agent, &cwd, prompt.clone(), resume.clone(), space.clone(), model.clone(), creation.clone());
             let r = match token {
                 Some(t) => {
                     let kept = || async { Ok(start().await.map_err(|e| format!("{e:#}"))) };
@@ -592,14 +593,19 @@ async fn one_reply(server: &Server, phone: &str, req: Request, recv: &mut RecvSt
 /// "/" suggests the agent's commands, "@" the project's files.
 async fn complete(server: &Server, id: &str, word: String) -> Result<Vec<proto::Completion>> {
     let s = server.reg.get(id).ok_or_else(|| anyhow!("no such session"))?;
-    let (agent, cwd) = (s.info.agent, s.info.cwd);
-    Ok(blocking(move || match word.chars().next() {
+    let (agent, cwd, remote) = (s.info.agent, s.info.cwd, s.backend == sessions::Backend::CodexApp);
+    let items = blocking(move || match word.chars().next() {
         Some('/') => crate::complete::slash(&agent, &cwd, &word[1..]),
         Some('@') => crate::complete::files(&cwd, &word[1..]),
         _ => vec![],
     })
     .await
-    .unwrap_or_default())
+    .unwrap_or_default();
+    Ok(if remote {
+        items.into_iter().filter(|c| c.insert.starts_with("/model")).collect()
+    } else {
+        items
+    })
 }
 
 /// The end of a background task's output (Claude's own files only).
@@ -682,6 +688,9 @@ fn session(server: &Server, id: &str) -> Result<Session> {
 /// Your message to the agent.
 async fn send_message(server: &Server, id: &str, text: &str, submit: bool) -> Result<()> {
     let s = session(server, id)?;
+    if s.backend == sessions::Backend::CodexApp {
+        return server.reg.backends.send_text(&s, text, submit).await;
+    }
     // An agent that asked without stopping (Codex): your message is the answer it waits for.
     if kind_of(&s).is_some_and(Kind::message_answers_question) && submit && ask(server, &s).await.is_some() {
         return server.reg.backends.type_in(&s, text).await;
@@ -726,6 +735,9 @@ async fn clear_input(server: &Server, s: &Session) -> Result<()> {
 
 /// The question form the session's transcript waits on (Claude's), as of now.
 async fn ask(server: &Server, s: &Session) -> Option<proto::QuestionForm> {
+    if s.backend == sessions::Backend::CodexApp {
+        return s.form.clone();
+    }
     let (path, kind) = s.transcript.as_ref()?;
     server.reg.transcripts.read(path, *kind, false, |t| t.ask().cloned()).await
 }
@@ -764,6 +776,10 @@ async fn press(server: &Server, id: &str, key: &str) -> Result<()> {
 async fn answer(server: &Server, id: &str, key: &str, question: Option<&str>) -> Result<()> {
     let s = session(server, id)?;
     anyhow::ensure!(s.info.status == Status::Blocked, "The agent no longer waits for an answer");
+    if s.backend == sessions::Backend::CodexApp {
+        let app = server.reg.backends.codex_app.as_ref().ok_or_else(|| anyhow!("Codex app is not connected"))?;
+        return app.answer(&s.pane, key, question).await;
+    }
     let mut lines = screen_now(server, &s).await;
     screen::drop_side_panel(&mut lines);
     let fresh = screen::read(&lines, "");
@@ -823,6 +839,10 @@ fn cursor_walk(n: usize, choices: &[Choice]) -> Result<(&'static str, usize)> {
 async fn answer_form(server: &Server, id: &str, answers: &[proto::FormAnswer]) -> Result<()> {
     let s = session(server, id)?;
     anyhow::ensure!(s.info.status == Status::Blocked, "The agent no longer waits for an answer");
+    if s.backend == sessions::Backend::CodexApp {
+        let app = server.reg.backends.codex_app.as_ref().ok_or_else(|| anyhow!("Codex app is not connected"))?;
+        return app.answer_form(&s.pane, answers).await;
+    }
     let form = ask(server, &s).await.ok_or_else(|| anyhow!("The question has changed"))?;
     anyhow::ensure!(answers.len() == form.questions.len(), "The question has changed");
     for (q, a) in form.questions.iter().zip(answers) {
@@ -1181,9 +1201,14 @@ fn agent_args(agent: &str, prompt: Option<String>, resume: Option<String>, model
     Ok(args)
 }
 
-async fn new_session(server: &Server, agent: &str, cwd: &str, prompt: Option<String>, resume: Option<String>, space: Option<String>, model: Option<String>) -> Result<String> {
+async fn new_session(server: &Server, agent: &str, cwd: &str, prompt: Option<String>, resume: Option<String>, space: Option<String>, model: Option<String>, token: Option<String>) -> Result<String> {
     anyhow::ensure!(sessions::KNOWN_AGENTS.contains(&agent), "unknown agent {agent}");
     anyhow::ensure!(std::path::Path::new(cwd).is_dir(), "no such folder: {cwd}");
+    if agent == "codex-app" {
+        let app = server.reg.backends.codex_app.as_ref().ok_or_else(|| anyhow!("Codex app is not connected"))?;
+        let id = app.new_session(cwd, prompt, model, resume, token).await?;
+        return wait_for_session(server, id).await;
+    }
     let args = agent_args(agent, prompt, resume, model.as_deref())?;
     let base = sessions::folder(cwd).chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect::<String>();
     let base = if base.is_empty() { "mau".to_string() } else { base };
@@ -1217,6 +1242,10 @@ async fn new_session(server: &Server, agent: &str, cwd: &str, prompt: Option<Str
         format!("tmux:{pane}")
     };
     // Wait until the registry sees it, so the phone can open it right away.
+    wait_for_session(server, id).await
+}
+
+async fn wait_for_session(server: &Server, id: String) -> Result<String> {
     let started = Instant::now();
     let mut rx = server.reg.list.subscribe();
     while started.elapsed() < Duration::from_secs(15) {
@@ -1251,6 +1280,12 @@ fn list_dir(path: &str) -> Result<mau_core::proto::Dir> {
 /// to the agent's title.
 async fn rename(server: &Server, id: &str, title: &str) -> Result<()> {
     let s = session(server, id)?;
+    if s.backend == sessions::Backend::CodexApp {
+        let app = server.reg.backends.codex_app.as_ref().ok_or_else(|| anyhow!("Codex app is not connected"))?;
+        app.rename(&s.pane, title.trim()).await?;
+        server.reg.rename(&s, "");
+        return Ok(());
+    }
     match &server.reg.backends.herdr {
         Some(h) if !s.tab.is_empty() => {
             // A bare number lands on the tab too but reads as Herdr's own label there
@@ -1308,7 +1343,14 @@ async fn watch_sessions(server: Arc<Server>, mut send: SendStream, mut recv: Rec
                 shown = Some(list);
             }
             // The limits move slowly: a look every few seconds is plenty.
-            let now = tokio::task::spawn_blocking(crate::meta::usage).await.unwrap_or_default();
+            let mut now = tokio::task::spawn_blocking(crate::meta::usage).await.unwrap_or_default();
+            if let Some(app) = &server.reg.backends.codex_app {
+                let limits = app.limits();
+                if !limits.is_empty() {
+                    now.retain(|u| u.agent != "codex");
+                    now.push(proto::AgentUsage { agent: "codex".into(), limits });
+                }
+            }
             if usage.as_ref() != Some(&now) {
                 proto::write(&mut send, &Event::Usage { usage: now.clone() }).await?;
                 usage = Some(now);
@@ -1489,6 +1531,12 @@ async fn watch_loop(server: &Server, id: &str, chat_from: u64, chat_key: Option<
         }
         tokio::time::sleep(Duration::from_millis(300)).await;
     };
+    if s.backend == sessions::Backend::CodexApp
+        && let Some(app) = &server.reg.backends.codex_app
+        && let Err(e) = app.replay(&s.pane).await
+    {
+        eprintln!("codex app replay: {e:#}");
+    }
     let mut lines: Vec<Line> = Vec::new();
     let mut last_text = String::new();
     let mut state: Option<SentState> = None;
@@ -1522,10 +1570,15 @@ async fn watch_loop(server: &Server, id: &str, chat_from: u64, chat_key: Option<
                     ((fresh || due).then(|| crate::meta::meta(kind, &stem, &t.meta)), t.ask().cloned())
                 })
                 .await?;
-            form = ask;
+            form = if s.backend == sessions::Backend::CodexApp { s.form.clone() } else { ask };
             if let Some(mut now) = fresh_meta {
                 meta_at = Instant::now();
                 now.mode = screen::mode(&lines);
+                if s.backend == sessions::Backend::CodexApp
+                    && let Some(app) = &server.reg.backends.codex_app
+                {
+                    now = app.meta(&s.pane, now);
+                }
                 if meta.as_ref() != Some(&now) {
                     proto::write(send, &Event::Meta { meta: now.clone() }).await?;
                     meta = Some(now);
@@ -1540,6 +1593,9 @@ async fn watch_loop(server: &Server, id: &str, chat_from: u64, chat_key: Option<
             }
         }
         // The screen, read only for the state: the question's options, the spinner line.
+        if s.backend == sessions::Backend::CodexApp {
+            form = s.form.clone();
+        }
         // (Herdr's pane `revision` tracks pane metadata, not output, so it is read every tick;
         // a read is ~1 ms and unchanged text is skipped.)
         if let Ok(text) = server.reg.backends.screen(&s, SCREEN).await
@@ -1552,9 +1608,22 @@ async fn watch_loop(server: &Server, id: &str, chat_from: u64, chat_key: Option<
         // State: the registry's status, the choices read off our own copy of the screen.
         let reading = screen::read(&lines, "");
         let blocked = s.info.status == Status::Blocked;
-        let choices = if blocked { reading.choices } else { vec![] };
-        let activity = if s.info.status == Status::Working { reading.activity } else { None };
-        let question = if blocked { reading.question.or_else(|| s.question.clone()) } else { None };
+        let remote = s.backend == sessions::Backend::CodexApp;
+        let choices = if blocked {
+            if remote { s.choices.clone() } else { reading.choices }
+        } else {
+            vec![]
+        };
+        let activity = if s.info.status == Status::Working {
+            if remote { s.activity.clone() } else { reading.activity }
+        } else {
+            None
+        };
+        let question = if blocked {
+            if remote { s.question.clone() } else { reading.question.or_else(|| s.question.clone()) }
+        } else {
+            None
+        };
         let now = (s.info.status, choices, activity, question, form.filter(|_| blocked));
         if state.as_ref() != Some(&now) {
             let (status, choices, activity, question, form) = now.clone();

@@ -49,6 +49,9 @@ leaves its pane, so nothing is lost on the way between your desk and your pocket
 
 Plain tmux works too: Mau finds agents in any pane and groups them by folder.
 
+Codex Desktop works on the Mac as well. Mau starts its bundled app-server and relaunches the
+app once; after that the same threads, messages and approvals stay in step on the desk and phone.
+
 <img src="docs/img/02-vibe-code-in-herdr.jpg" width="100%" alt="Claude Code, Codex and Oh My Pi side by side in Herdr workspaces">
 <img src="docs/img/06-back-at-the-laptop.jpg" width="100%" alt="Back in Herdr, the agent started from the phone is running in its workspace">
 
