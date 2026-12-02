@@ -31,6 +31,11 @@ class Prefs(private val prefs: SharedPreferences?) {
         get() = bool("guideSeen")
         set(value) = put("guideSeen", value)
 
+    /** The phone asked once whether Mau may notify: it does not ask again (Settings can still allow it). */
+    var notificationsAsked: Boolean
+        get() = bool("notificationsAsked")
+        set(value) = put("notificationsAsked", value)
+
     /** Verbose connection logging into the core's log. */
     var verboseLog: Boolean
         get() = bool("debugLog")
