@@ -4,6 +4,8 @@
 //! length followed by JSON. One-shot requests get one `Reply`; `WatchSessions` and `Watch`
 //! get a stream of `Event`s until either side closes the stream.
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -205,11 +207,94 @@ pub struct Dir {
 /// A model an agent can start with.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, uniffi::Record)]
 pub struct AgentModel {
-    /// "claude", "codex" or "omp".
+    /// `AgentSpec::id`.
     pub agent: String,
     /// What goes after the agent's --model.
     pub id: String,
     pub name: String,
+}
+
+/// What a computer's agents and the places its sessions run in can do, and what they are
+/// called (`Request::Capabilities`). The apps only draw it: a new agent, model, mode or holder
+/// needs a new host, never a new app.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, uniffi::Record)]
+pub struct Capabilities {
+    /// The agents the host knows, those New Session can start first, in its order.
+    #[serde(default)]
+    pub agents: Vec<AgentSpec>,
+    /// The holders (`SessionInfo::backend`), in the order of the list's tabs.
+    #[serde(default)]
+    pub holders: Vec<Named>,
+    /// The words for every `name` here: language ("en", "ru") → key → text. The app shows
+    /// them in its own language, else in English, else the key as it is.
+    #[serde(default)]
+    pub words: HashMap<String, HashMap<String, String>>,
+}
+
+/// An id and its name, a key into `Capabilities::words`.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, uniffi::Record)]
+pub struct Named {
+    pub id: String,
+    pub name: String,
+}
+
+/// One agent: what it is called and what the phone may offer for it.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, uniffi::Record)]
+pub struct AgentSpec {
+    /// `SessionInfo::agent`: "claude".
+    pub id: String,
+    /// A key into `Capabilities::words`.
+    pub name: String,
+    /// New Session can start it.
+    #[serde(default)]
+    pub starts: bool,
+    /// The host reads its chat (a new session's comes a moment after it starts).
+    #[serde(default)]
+    pub chat: bool,
+    /// The models it starts with and switches to.
+    #[serde(default)]
+    pub models: Vec<AgentModel>,
+    /// What is typed to switch the model mid-session, "{}" standing for `AgentModel::id`;
+    /// None: it cannot be switched from the phone.
+    #[serde(default)]
+    pub switch_model: Option<String>,
+    /// The model and the effort change only between turns.
+    #[serde(default)]
+    pub idle_only: bool,
+    /// How hard it can think, least first (`name`: a key into `Capabilities::words`).
+    #[serde(default)]
+    pub efforts: Vec<Named>,
+    /// What is typed to set the effort, "{}" standing for its id.
+    #[serde(default)]
+    pub effort_command: Option<String>,
+    /// Its permission modes (`Request::SetMode`) in the order it cycles them; the first is
+    /// the usual one. Empty: it has none the phone can set.
+    #[serde(default)]
+    pub modes: Vec<Named>,
+    /// What is typed to compact its context; None: it cannot.
+    #[serde(default)]
+    pub compact: Option<String>,
+    /// A message queued while it works can go at once (`Request::Key` "SendNow").
+    #[serde(default)]
+    pub send_now: bool,
+    /// It runs "! command" in its shell (the chat's run buttons).
+    #[serde(default)]
+    pub shell: bool,
+    /// Its usual "/" commands, for when its computer cannot be asked (`Request::Complete`).
+    #[serde(default)]
+    pub commands: Vec<String>,
+}
+
+/// The same as JSON, for the apps to keep the last one they were sent.
+#[uniffi::export]
+pub fn capabilities_to_json(capabilities: Capabilities) -> String {
+    serde_json::to_string(&capabilities).unwrap_or_default()
+}
+
+/// What `capabilities_to_json` wrote; None when it cannot be read.
+#[uniffi::export]
+pub fn capabilities_from_json(json: String) -> Option<Capabilities> {
+    serde_json::from_str(&json).ok()
 }
 
 /// A conversation on the Mac that no pane runs now: it can be resumed.
@@ -392,8 +477,12 @@ pub enum Request {
     Folders,
     /// Herdr's spaces in sidebar order: `Reply::Spaces` (empty without Herdr).
     Spaces,
-    /// The models each agent can start with: `Reply::AgentModels`.
+    /// The models each agent can start with: `Reply::AgentModels`. Kept for older apps:
+    /// `Capabilities` has them too.
     AgentModels,
+    /// The host's agents, holders and their words: `Reply::Capabilities`. Hosts from before
+    /// answer `Reply::Err`.
+    Capabilities,
     /// The folders in `path` ("" = home): `Reply::Dir`.
     Dir { path: String },
     /// `key`: 32 bytes, hex; the Mac encrypts what it pushes with it (AES-GCM), so the push
@@ -489,6 +578,7 @@ pub enum Reply {
     Recent { list: Vec<PastSession> },
     Spaces { list: Vec<Space> },
     AgentModels { list: Vec<AgentModel> },
+    Capabilities { capabilities: Capabilities },
     Dir { dir: Dir },
     File { file: RemoteFile },
     /// A `Transcribe` waits for the computer's speech model, which it is downloading (or
@@ -628,5 +718,16 @@ mod tests {
         let mut v: serde_json::Value = serde_json::from_str(&json).unwrap();
         v.as_object_mut().unwrap().insert("unknown_later".into(), 1.into());
         assert!(serde_json::from_value::<SessionInfo>(v).is_ok());
+    }
+
+    #[test]
+    fn capabilities_read_with_fields_left_out() {
+        // A later host may add fields; one that leaves some out still reads.
+        let c: Capabilities = serde_json::from_str(r#"{"agents":[{"id":"x","name":"agent.x","later":1}],"more":true}"#).unwrap();
+        assert_eq!(c.agents[0].id, "x");
+        assert!(c.agents[0].models.is_empty() && c.agents[0].switch_model.is_none() && c.holders.is_empty());
+        let json = capabilities_to_json(c.clone());
+        assert_eq!(capabilities_from_json(json), Some(c));
+        assert_eq!(capabilities_from_json("not json".into()), None);
     }
 }

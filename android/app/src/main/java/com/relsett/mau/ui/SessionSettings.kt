@@ -55,29 +55,23 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.relsett.mau.AppModel
+import com.relsett.mau.Catalog
+import com.relsett.mau.HostID
 import com.relsett.mau.Format
 import com.relsett.mau.R
 import com.relsett.mau.SessionModels
 import com.relsett.mau.SessionStore
 import com.relsett.mau.core.AgentModel
+import com.relsett.mau.core.Named
 import com.relsett.mau.core.Status
 import com.relsett.mau.sayFor
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/** Claude's mode in the words the phone uses for it. */
-@Composable
-fun modeTitle(mode: String): String? = when (mode) {
-    "default" -> stringResource(R.string.mode_ask)
-    "acceptEdits" -> stringResource(R.string.mode_edits)
-    "plan" -> stringResource(R.string.mode_plan)
-    "auto" -> stringResource(R.string.mode_auto)
-    else -> null
-}
-
 /**
- * The session's settings (ios/App/SessionSettings.swift): its whole title, the context, Claude's
- * mode, the model and the effort. One way to choose each, and the sheet stays open while you change things.
+ * The session's settings (ios/App/SessionSettings.swift): its whole title, the context, the agent's
+ * mode, the model and the effort, as far as its computer says the agent has them (`AgentSpec`).
+ * One way to choose each, and the sheet stays open while you change things.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -91,17 +85,33 @@ fun SessionSettings(model: AppModel, title: String, store: SessionStore, agent: 
     var failure by remember { mutableStateOf<String?>(null) }
     /** A model asked for and not yet reported back by the agent. */
     var askedModel by remember { mutableStateOf<String?>(null) }
-    /** What Codex and Oh My Pi offer on the session's computer. */
-    var offered by remember { mutableStateOf<List<AgentModel>>(emptyList()) }
     var picking by remember { mutableStateOf(false) }
     val meta = store.meta
-    val current = SessionModels.claudeModel(meta?.model)
-    val offeredModel = SessionModels.running(meta?.model, offered)
-    LaunchedEffect(agent) {
-        if (agent == "codex" || agent == "omp") offered = model.agentModels(store.id).filter { it.agent == agent && SessionModels.plain(it.id) }
+    val host = HostID.host(store.id)
+    val spec = Catalog.shared.agent(agent, host)
+    /** The models it can switch to mid-session. */
+    val offered = if (spec?.switchModel != null) spec.models.filter { SessionModels.plain(it.id) } else emptyList()
+    val segmented = SessionModels.segmented(offered)
+    val efforts = if (spec?.effortCommand != null) spec.efforts else emptyList()
+    /** The model and effort wait for the end of the turn. */
+    val waits = spec?.idleOnly == true && store.status == Status.WORKING
+    val running = SessionModels.running(meta?.model, offered)
+    // The models of the session's computer as they are now (Oh My Pi's change).
+    LaunchedEffect(store.id) { model.refreshCapabilities(host) }
+    // The agent reports the model asked for (Claude Code at once, the others with their next reply): until then the sheet shows that one.
+    LaunchedEffect(running) { if (askedModel != null && askedModel == running) askedModel = null }
+    fun switchModel(id: String) {
+        val command = spec?.switchModel ?: return
+        if (id.isEmpty() || id == (askedModel ?: running)) return
+        askedModel = id
+        model.send(SessionModels.fill(command, id), store)
+        // One that changes it at once and has not after a while did not take it.
+        if (spec.idleOnly) return
+        scope.launch {
+            delay(8_000)
+            if (askedModel == id) askedModel = null
+        }
     }
-    // The agent reports the model asked for with its next reply: until then the sheet shows that one.
-    LaunchedEffect(current, offeredModel) { if (askedModel != null && (askedModel == current || askedModel == offeredModel)) askedModel = null }
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(dismiss, sheetState = sheet, containerColor = p.page, modifier = Modifier.testTag("session-settings-sheet")) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -126,25 +136,25 @@ fun SessionSettings(model: AppModel, title: String, store: SessionStore, agent: 
                         }
                         LinearProgressIndicator({ (c / 100).toFloat().coerceIn(0f, 1f) }, Modifier.fillMaxWidth(), color = contextColor(c, p), trackColor = p.sunken, drawStopIndicator = {})
                     }
-                    if (agent == "claude" || agent == "codex") {
-                        TextButton({ model.send("/compact", store) }, Modifier.padding(start = 4.dp).testTag("compact")) { Text(stringResource(R.string.compact)) }
+                    spec?.compact?.let { compact ->
+                        TextButton({ model.send(compact, store) }, Modifier.padding(start = 4.dp).testTag("compact")) { Text(stringResource(R.string.compact)) }
                     }
                 }
             }
-            if (agent == "claude") {
+            val modes = spec?.modes.orEmpty()
+            if (modes.isNotEmpty()) {
                 Header(stringResource(R.string.mode), busy = switching != null)
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().testTag("mode")) {
-                    val modes = SessionModels.modes
                     modes.forEachIndexed { i, m ->
                         SegmentedButton(
-                            selected = (meta?.mode ?: "default") == m,
+                            selected = (meta?.mode ?: modes[0].id) == m.id,
                             onClick = {
                                 if (switching != null) return@SegmentedButton
-                                switching = m
+                                switching = m.id
                                 failed = null
                                 scope.launch {
                                     try {
-                                        model.setMode(m, store)
+                                        model.setMode(m.id, store)
                                     } catch (e: Exception) {
                                         failed = e.sayFor(context)
                                     }
@@ -152,65 +162,56 @@ fun SessionSettings(model: AppModel, title: String, store: SessionStore, agent: 
                                 }
                             },
                             shape = SegmentedButtonDefaults.itemShape(i, modes.size),
-                            modifier = Modifier.testTag("mode-$m"),
+                            modifier = Modifier.testTag("mode-${m.id}"),
                             icon = {},
                             colors = segmentColors(),
-                        ) { Fitting(modeTitle(m) ?: m) }
+                        ) { Fitting(Catalog.shared.word(m.name)) }
                     }
                 }
                 failed?.let { Text(it, style = ChatFont.note, color = p.danger) }
+            }
+            if (segmented) {
                 Header(stringResource(R.string.model), busy = askedModel != null)
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().testTag("model")) {
-                    val models = SessionModels.claude
-                    models.forEachIndexed { i, m ->
+                    offered.forEachIndexed { i, m ->
                         SegmentedButton(
-                            selected = (askedModel ?: current) == m,
-                            onClick = {
-                                if (m == current) return@SegmentedButton
-                                askedModel = m
-                                model.send("/model $m", store)
-                                scope.launch {
-                                    delay(8_000)
-                                    if (askedModel == m) askedModel = null
-                                }
-                            },
-                            shape = SegmentedButtonDefaults.itemShape(i, models.size),
-                            modifier = Modifier.testTag("model-$m"),
+                            selected = (askedModel ?: running) == m.id,
+                            onClick = { switchModel(m.id) },
+                            enabled = !waits,
+                            shape = SegmentedButtonDefaults.itemShape(i, offered.size),
+                            modifier = Modifier.testTag("model-${m.id}"),
                             icon = {},
                             colors = segmentColors(),
-                        ) { Fitting(m.replaceFirstChar { it.uppercase() }) }
+                        ) { Fitting(m.name) }
                     }
                 }
-                Group { Effort(enabled = true) { model.send(SessionModels.effortCommand(agent, it), store) } }
             }
-            if (agent == "codex" || agent == "omp") {
-                // Codex takes `/model` only between turns.
-                val busy = store.status == Status.WORKING
+            val list = offered.isNotEmpty() && !segmented
+            if (list || efforts.isNotEmpty()) {
                 Group {
-                    if (offered.isNotEmpty()) {
+                    if (list) {
                         Row(
-                            Modifier.fillMaxWidth().clickable(enabled = !busy) { picking = true }.heightIn(min = 48.dp).padding(horizontal = 16.dp).testTag("model"),
+                            Modifier.fillMaxWidth().clickable(enabled = !waits) { picking = true }.heightIn(min = 48.dp).padding(horizontal = 16.dp).testTag("model"),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(stringResource(R.string.model), Modifier.weight(1f), style = ChatFont.text, color = if (busy) p.secondary else p.text)
-                            Text(offered.firstOrNull { it.id == (askedModel ?: offeredModel) }?.name ?: meta?.model ?: "", style = ChatFont.text, color = p.secondary)
+                            Text(stringResource(R.string.model), Modifier.weight(1f), style = ChatFont.text, color = if (waits) p.secondary else p.text)
+                            Text(offered.firstOrNull { it.id == (askedModel ?: running) }?.name ?: meta?.model ?: "", style = ChatFont.text, color = p.secondary)
                             Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(18.dp), tint = p.secondary)
                         }
                     }
-                    Effort(enabled = !busy) { model.send(SessionModels.effortCommand(agent, it), store) }
+                    if (efforts.isNotEmpty()) {
+                        Effort(efforts, enabled = !waits) { e -> spec?.effortCommand?.let { model.send(SessionModels.fill(it, e), store) } }
+                    }
                 }
-                if (busy) Text(stringResource(R.string.model_when_done), Modifier.padding(horizontal = 16.dp), style = ChatFont.note, color = p.secondary)
+                if (waits) Text(stringResource(R.string.model_when_done), Modifier.padding(horizontal = 16.dp), style = ChatFont.note, color = p.secondary)
             }
             Spacer(Modifier.height(16.dp))
         }
     }
     if (picking) {
-        SessionModelList(offered, selection = askedModel ?: offeredModel ?: "", dismiss = { picking = false }) { id ->
+        SessionModelList(offered, selection = askedModel ?: running ?: "", dismiss = { picking = false }) { id ->
             picking = false
-            if (id.isNotEmpty() && id != (askedModel ?: offeredModel)) {
-                askedModel = id
-                model.send(SessionModels.switchCommand(agent, id), store)
-            }
+            switchModel(id)
         }
     }
     renaming?.let { start ->
@@ -291,7 +292,7 @@ private fun Header(text: String, busy: Boolean) {
 
 /** How hard the agent thinks, from the next turn on. */
 @Composable
-private fun Effort(enabled: Boolean, pick: (String) -> Unit) {
+private fun Effort(efforts: List<Named>, enabled: Boolean, pick: (String) -> Unit) {
     val p = LocalPalette.current
     var open by remember { mutableStateOf(false) }
     Box {
@@ -303,12 +304,11 @@ private fun Effort(enabled: Boolean, pick: (String) -> Unit) {
             Icon(Icons.Filled.KeyboardArrowDown, null, Modifier.size(18.dp), tint = p.secondary)
         }
         DropdownMenu(open, { open = false }) {
-            val names = listOf(R.string.effort_low, R.string.effort_medium, R.string.effort_high, R.string.effort_max)
-            SessionModels.efforts.forEachIndexed { i, e ->
-                DropdownMenuItem(text = { Text(stringResource(names[i])) }, onClick = {
+            efforts.forEach { e ->
+                DropdownMenuItem(text = { Text(Catalog.shared.word(e.name)) }, onClick = {
                     open = false
-                    pick(e)
-                }, modifier = Modifier.testTag("effort-$e"))
+                    pick(e.id)
+                }, modifier = Modifier.testTag("effort-${e.id}"))
             }
         }
     }

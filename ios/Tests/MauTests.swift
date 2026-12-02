@@ -31,7 +31,7 @@ final class FakeBackend: Backend {
     func rename(_ session: String, to title: String) async throws {}
     func close(_ session: String) async throws {}
     func folders() async throws -> [String] { [] }
-    func agentModels(on host: String?) async throws -> [AgentModel] { [] }
+    func capabilities(on host: String?) async throws -> Capabilities { Capabilities(agents: [], holders: [], words: [:]) }
     func spaces() async throws -> [Space] { [] }
     func dir(_ path: String) async throws -> Dir { Dir(path: path, children: []) }
     func recent() async throws -> [PastSession] { [] }
@@ -1054,7 +1054,7 @@ final class RecentOrderTests: XCTestCase {
     }
 }
 
-/// The holders' tabs: in their fixed order, one only where sessions are, Recent when the tab
+/// The holders' tabs: in the computer's order, one only where sessions are, Recent when the tab
 /// picked has gone.
 final class HoldersTests: XCTestCase {
     private func s(_ backend: String) -> SessionInfo {
@@ -1063,9 +1063,11 @@ final class HoldersTests: XCTestCase {
     }
 
     func testTabsInTheirOrderAndOnlyWhereSessionsAre() {
-        XCTAssertEqual(Holders.present([s("tmux"), s("herdr"), s("tmux")]), ["herdr", "tmux"])
-        XCTAssertEqual(Holders.present([s("zellij"), s("tmux"), s("codex-app")]), ["codex-app", "tmux", "zellij"])
-        XCTAssertEqual(Holders.present([]), [])
+        let order = ["herdr", "codex-app", "tmux"]
+        XCTAssertEqual(Holders.present([s("tmux"), s("herdr"), s("tmux")], order: order), ["herdr", "tmux"])
+        XCTAssertEqual(Holders.present([s("zellij"), s("tmux"), s("codex-app")], order: order), ["codex-app", "tmux", "zellij"])
+        XCTAssertEqual(Holders.present([], order: order), [])
+        XCTAssertEqual(Holders.present([s("tmux"), s("herdr")], order: []), ["herdr", "tmux"], "none known: by name")
     }
 
     @MainActor func testTheTabShownFallsBackToRecent() {

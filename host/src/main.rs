@@ -12,6 +12,7 @@
 
 mod agent;
 mod agent_models;
+mod capabilities;
 mod complete;
 mod files;
 mod herdr;

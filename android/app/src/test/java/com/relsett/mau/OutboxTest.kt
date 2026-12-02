@@ -58,7 +58,7 @@ class FakeBackend : Backend {
     override suspend fun rename(session: String, title: String) {}
     override suspend fun close(session: String) {}
     override suspend fun folders() = emptyList<String>()
-    override suspend fun agentModels(host: String?) = emptyList<AgentModel>()
+    override suspend fun capabilities(host: String?) = com.relsett.mau.core.Capabilities(emptyList(), emptyList(), emptyMap())
     override suspend fun spaces() = emptyList<Space>()
     override suspend fun dir(path: String) = Dir(path, emptyList())
     override suspend fun recent() = emptyList<PastSession>()
@@ -377,7 +377,6 @@ class ComposingTest {
         assertEquals("hi\nthere", Composing.message("hi\nthere\n\n", 0))
         assertNull(Composing.message("  \n", 0))
         assertEquals("", Composing.message("", 1))
-        assertEquals(listOf("/compact", "/cost", "/context"), Composing.slashCommands("claude").filter { it.startsWith("/co") })
     }
 
     @Test fun choicesInThePhonesWords() {

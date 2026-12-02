@@ -5,6 +5,8 @@
 
 use std::path::{Path, PathBuf};
 
+use mau_core::proto::{AgentSpec, Named};
+
 use crate::transcript::Kind;
 
 /// How an agent takes the answers to its question form.
@@ -94,6 +96,51 @@ impl Kind {
             },
             Kind::Codex => CommandSources { markdown: vec![(home.join(".codex/prompts"), "prompts:")], skills: vec![] },
             Kind::Omp => CommandSources { markdown: vec![], skills: vec![project.join(".omp/skills"), home.join(".omp/agent/skills")] },
+        }
+    }
+}
+
+/// The usual effort levels, least first: `/effort` takes them, Codex's `--reasoning` too.
+const EFFORTS: &[&str] = &["low", "medium", "high", "max"];
+
+impl Kind {
+    /// What the phone may offer for the agent (`Request::Capabilities`), its models aside;
+    /// names are keys of `capabilities::WORDS`.
+    pub fn spec(self, id: &str) -> AgentSpec {
+        let named = |kind: &str, ids: &[&str]| ids.iter().map(|i| Named { id: i.to_string(), name: format!("{kind}.{i}") }).collect();
+        let base = AgentSpec {
+            id: id.into(),
+            name: format!("agent.{id}"),
+            starts: true,
+            chat: true,
+            efforts: named("effort", EFFORTS),
+            commands: self.commands().iter().map(|(c, _)| format!("/{c}")).collect(),
+            ..AgentSpec::default()
+        };
+        match self {
+            // Claude Code takes `/model` and `/effort` at any time, cycles its permission
+            // modes with Shift+Tab (`Request::SetMode`), sends a queued message at once on
+            // Ctrl+X Ctrl+S and runs "! command" in its shell.
+            Kind::Claude => AgentSpec {
+                switch_model: Some("/model {}".into()),
+                effort_command: Some("/effort {}".into()),
+                modes: named("mode", &["default", "acceptEdits", "plan", "auto"]),
+                compact: Some("/compact".into()),
+                send_now: true,
+                shell: true,
+                ..base
+            },
+            // Codex's `/model` takes a model by name only between turns (without one it opens
+            // a menu), and sets the effort through it, the model staying as it is.
+            Kind::Codex => AgentSpec {
+                switch_model: Some("/model {}".into()),
+                idle_only: true,
+                effort_command: Some("/model --reasoning={}".into()),
+                compact: Some("/compact".into()),
+                ..base
+            },
+            // Oh My Pi's `/model` always opens its menu; `/switch` takes a model by name.
+            Kind::Omp => AgentSpec { switch_model: Some("/switch {}".into()), idle_only: true, effort_command: Some("/effort {}".into()), ..base },
         }
     }
 }

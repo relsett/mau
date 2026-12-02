@@ -107,14 +107,6 @@
     <string name="mode">Режим</string>
     <string name="model">Модель</string>
     <string name="effort">Усилие</string>
-    <string name="effort_low">Низкое</string>
-    <string name="effort_medium">Среднее</string>
-    <string name="effort_high">Высокое</string>
-    <string name="effort_max">Макс.</string>
-    <string name="mode_ask">Спрашивать</string>
-    <string name="mode_edits">Правки</string>
-    <string name="mode_plan">План</string>
-    <string name="mode_auto">Авто</string>
     <string name="model_when_done">Модель и усилие можно сменить, когда агент закончит.</string>
     <string name="agents_name">Название от агента</string>
     <string name="rename_failed">Не удалось переименовать сессию</string>
