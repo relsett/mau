@@ -22,7 +22,7 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Only the ABIs mau-core was built for (JNA brings its own for many more), so a phone
         // the app cannot run on refuses to install it.
-        file("src/main/jniLibs").list()?.let { ndk.abiFilters += it }
+        file("src/main/jniLibs").listFiles { f -> f.isDirectory }?.let { abis -> ndk.abiFilters += abis.map { it.name } }
         // Firebase for push, from google-services.json outside the repository (`firebaseConfig`);
         // without it the app builds and runs, with no push.
         for ((name, value) in firebaseConfig(applicationId!!)) buildConfigField("String", name, "\"$value\"")

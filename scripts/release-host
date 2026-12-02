@@ -45,7 +45,11 @@ no_apk() {
   if [[ -z $MAU_ANDROID_KEYSTORE || ! -f $MAU_ANDROID_KEYSTORE ]]; then echo "no keystore (MAU_ANDROID_KEYSTORE)"
   elif [[ -z $MAU_ANDROID_KEYSTORE_PASSWORD ]]; then echo "no MAU_ANDROID_KEYSTORE_PASSWORD"
   elif [[ ! -x $APKSIGNER ]]; then echo "no Android SDK build-tools in $ANDROID_HOME"
+  elif ! ls -d "$ANDROID_HOME"/ndk/* >/dev/null 2>&1 && [[ -z $ANDROID_NDK_HOME ]]; then echo "no Android NDK in $ANDROID_HOME/ndk"
   elif ! cargo ndk --version >/dev/null 2>&1; then echo "no cargo-ndk (cargo install cargo-ndk)"
+  elif ! rustup target list --installed | grep -qx aarch64-linux-android; then echo "no Rust target (rustup target add aarch64-linux-android)"
+  elif [[ ! -x $JAVA_HOME/bin/java ]]; then echo "no JDK at $JAVA_HOME (JAVA_HOME)"
+  elif ! command -v jq >/dev/null; then echo "no jq (brew install jq)"
   elif [[ ! -f $GOOGLE_SERVICES ]]; then echo "no $GOOGLE_SERVICES (the app would have no push)"
   fi
 }
@@ -99,7 +103,7 @@ rm -rf dist && mkdir dist
 # The Android app, for arm64 phones (first: a key or SDK problem shows before notarizing), with our relay's token and
 # Firebase's config (for push) as in a debug build, signed with the release key.
 if [[ -z $NO_APK ]]; then
-  MAU_REQUIRE_RELAY_TOKEN=1 scripts/build-android-core
+  EMULATOR= PROFILE=release MAU_REQUIRE_RELAY_TOKEN=1 scripts/build-android-core
   (cd android && ./gradlew -q clean assembleRelease)
   cp android/app/build/outputs/apk/release/app-release.apk dist/mau.apk
   certs=$("$APKSIGNER" verify --min-sdk-version 29 --print-certs dist/mau.apk)
@@ -108,8 +112,9 @@ if [[ -z $NO_APK ]]; then
     || { echo "dist/mau.apk is not signed with the release key alone ($APK_CERT)" >&2; exit 1; }
   unzip -l dist/mau.apk | grep -q ' lib/arm64-v8a/libmau_core\.so$' || { echo "dist/mau.apk has no mau-core" >&2; exit 1; }
   # build.gradle.kts leaves Firebase out, quietly, when it cannot read google-services.json.
-  project=$(jq -er .project_info.project_id "$GOOGLE_SERVICES") || { echo "$GOOGLE_SERVICES has no project_id" >&2; exit 1; }
-  unzip -p dist/mau.apk 'classes*.dex' | grep -qaF "$project" \
+  app_id=$(jq -er '.client[].client_info | select(.android_client_info.package_name == "com.relsett.mau") | .mobilesdk_app_id' "$GOOGLE_SERVICES") \
+    || { echo "$GOOGLE_SERVICES has no app com.relsett.mau" >&2; exit 1; }
+  unzip -p dist/mau.apk 'classes*.dex' | grep -qaF "$app_id" \
     || { echo "dist/mau.apk has no Firebase config: it would get no push" >&2; exit 1; }
   (cd dist && shasum -a 256 mau.apk > mau.apk.sha256)
   ASSETS+=(mau.apk mau.apk.sha256)
