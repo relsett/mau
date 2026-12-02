@@ -10,6 +10,7 @@ use iroh::{
 
 uniffi::setup_scaffolding!();
 
+pub mod license;
 pub mod proto;
 pub mod relays;
 mod client;
