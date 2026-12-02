@@ -65,8 +65,10 @@ final class MauPhoneTour: XCTestCase {
 
     private func button(_ labels: String...) -> XCUIElement? {
         for l in labels {
-            let b = app.buttons[l]
-            if b.exists { return b }
+            // A sheet's button can share its name with one under the sheet (New Session's
+            // Codex and the list's Codex tab): the last one that can be tapped is the sheet's.
+            let all = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@", l, l)).allElementsBoundByIndex
+            if let b = all.last(where: { $0.isHittable }) ?? all.first(where: { $0.exists }) { return b }
         }
         return nil
     }
