@@ -2,7 +2,9 @@
 # Licenses for our relays by hand (push/admin.go), run on the push server over ssh:
 #   push/license grant ID [YYYY-MM-DD]   license device ID for good, or through that day (UTC); a
 #                                        grant to a device covers its group as it grows (the
-#                                        phone's computers, the computer's phones, up to 20)
+#                                        phone's computers, the computer's phones, up to 20);
+#                                        for a device already under a grant, that grant's end
+#                                        changes, for its whole group
 #   push/license revoke ID               end the grant ID is under (or the grant ID names): its
 #                                        whole group leaves it, their trials where they were
 #   push/license list [ID]               every license and its devices; with ID, the one it is
@@ -15,7 +17,7 @@
 # admin socket (/run/mau-push/admin.sock, root only).
 HOST=$MAU_DEPLOY_HOST
 SSH=(ssh -i "${SSH_KEY:-$HOME/.ssh/id_rsa}" "$HOST")
-usage() { sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+usage() { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
 [[ -n $HOST ]] || { echo "Set MAU_DEPLOY_HOST=user@server (source ~/.config/mau/release.env)"; exit 1; }
 id_ok() { [[ $1 =~ ^[0-9a-fA-F]{64}$ || $1 =~ ^grant-[0-9a-f]{16}$ ]]; }
 # Asks the admin socket; its answer (text) goes to the terminal, its failure to the exit code.

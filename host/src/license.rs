@@ -60,7 +60,7 @@ pub async fn keep(key: SecretKey, config: PathBuf, pairing: Arc<Pairing>) {
     let mut last: Option<String> = None;
     loop {
         tokio::time::sleep(CHECK).await;
-        if relay::load(&config).is_some() || Instant::now() < not_before {
+        if !on_ours(&config) || Instant::now() < not_before {
             continue;
         }
         let now = phones(&pairing);
@@ -83,6 +83,13 @@ pub async fn keep(key: SecretKey, config: PathBuf, pairing: Arc<Pairing>) {
             }
         }
     }
+}
+
+/// Whether the host is on our relays, and so known to our server: not on one of the person's own,
+/// nor on a local relay standing in for ours (`MAU_RELAY_URL`, tests and development) unless a
+/// push server is named for it too (`MAU_PUSH_URL`).
+fn on_ours(config: &Path) -> bool {
+    relay::load(config).is_none() && (std::env::var_os("MAU_RELAY_URL").is_none() || std::env::var_os("MAU_PUSH_URL").is_some())
 }
 
 fn unix_now() -> i64 {

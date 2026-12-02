@@ -122,19 +122,38 @@ fn key_from_hex(key: &str) -> Result<SecretKey, MauError> {
 }
 
 /// The phone's standing with our relays (Android; iOS asks in Swift, with its purchase). `keys`
-/// are the phone's keys on our relays (64 hex each), one per computer: the first signs, the
-/// others go along with `hosts` (the computers on our relays) and join its license if it has one.
+/// are the phone's keys on our relays (64 hex each), one per computer; `hosts` those computers.
+/// Each key in turn signs, naming the computers and the other keys: they join its license if it
+/// has one. A license may have come to any of them (the computer it is paired with named it), so
+/// the first key that is licensed answers; with none, the first key's standing does.
 #[uniffi::export(async_runtime = "tokio")]
 pub async fn relay_license(keys: Vec<String>, hosts: Vec<String>) -> Result<Standing, MauError> {
-    let Some(first) = keys.first() else { return Err(MauError::Failed { message: "no key".into() }) };
-    let key = key_from_hex(first)?;
-    let mut named: Vec<String> = Vec::new();
-    for k in &keys[1..] {
-        named.push(hex(key_from_hex(k)?.public().as_bytes()));
+    let keys = keys.iter().map(|k| key_from_hex(k)).collect::<Result<Vec<_>, _>>()?;
+    if keys.is_empty() {
+        return Err(MauError::Failed { message: "no key".into() });
     }
-    named.extend(hosts.into_iter().map(|h| h.to_lowercase()));
-    named.dedup();
-    ask(&url(), &key, &named, &[]).await.map_err(|_| MauError::Unreachable)
+    let mut first = None;
+    for (i, key) in keys.iter().enumerate() {
+        let others = keys.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, k)| hex(k.public().as_bytes()));
+        let named = named(hosts.iter().map(|h| h.to_lowercase()).chain(others));
+        let Ok(s) = ask(&url(), key, &named, &[]).await else { continue };
+        if s.licensed {
+            return Ok(s);
+        }
+        first.get_or_insert(s);
+    }
+    first.ok_or(MauError::Unreachable)
+}
+
+/// The devices to name, each once, in order (the computers first: a request takes `MOST_NAMED`).
+fn named(ids: impl Iterator<Item = String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for id in ids {
+        if !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    out
 }
 
 /// Takes the phone's `key` (64 hex), which it is throwing away, off its license (see `release`).
@@ -174,6 +193,12 @@ mod tests {
         assert_eq!(a.standing, Standing { licensed: true, trial_ends: 1795000000, enforced: false, until: 1800000000 });
         let b: Answer = serde_json::from_str(r#"{"ok":false,"reason":"BadTransaction","licensed":false,"trial_ends":0,"enforced":true}"#).unwrap();
         assert_eq!((b.standing.until, b.reason.as_deref()), (0, Some("BadTransaction")));
+    }
+
+    #[test]
+    fn each_device_is_named_once_computers_first() {
+        let ids = ["c1", "c2", "k1", "c1", "k1"].map(String::from);
+        assert_eq!(named(ids.into_iter()), ["c1", "c2", "k1"]);
     }
 
     #[test]

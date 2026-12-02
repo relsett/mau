@@ -559,10 +559,11 @@ class AppModel(
         get() = pretendLicense != null || (!relays.state.value.hidesOurs && hostRefs.any { it.relay == null })
 
     /**
-     * Asks our server where this phone stands, at most hourly unless `now`. Signed with the phone's
-     * key towards the first computer on our relay; its keys towards the others and those computers
-     * go along, and join the phone's license if it has one (a grant, or a computer's). They never
-     * license it: only a computer naming the phone does, with its own key. Only public keys leave.
+     * Asks our server where this phone stands, at most hourly unless `now`. Each of the phone's keys
+     * towards a computer on our relay signs in turn (`relayLicense`), naming those computers and its
+     * other keys, which join the license of the key that has one (a grant, or the license of the
+     * computer that named it). Naming never licenses the phone: only a computer naming it does,
+     * with its own key. Only public keys leave.
      */
     fun refreshLicense(now: Boolean = false) {
         if (pretendLicense != null || testMode || isDemo || !usesOurRelay) return

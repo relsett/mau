@@ -756,7 +756,7 @@ func TestGrantRevokeAndExpiry(t *testing.T) {
 		t.Fatalf("an ended grant: %s", out)
 	}
 	// Granted again (to any of its devices), for good: the same grant, the group back in.
-	if c, out := adminDo(s, http.MethodPost, "/grant", map[string]any{"id": host.hex()}); c != 200 || !strings.Contains(out, grant) || !strings.Contains(out, "for good") {
+	if c, out := adminDo(s, http.MethodPost, "/grant", map[string]any{"id": host.hex()}); c != 200 || !strings.Contains(out, grant) || !strings.Contains(out, "for good") || !strings.Contains(out, "its group: 2 device(s)") {
 		t.Fatalf("again: %d %s", c, out)
 	}
 	if askRelay(s, phone.hex()) != 200 || askRelay(s, host.hex()) != 200 {

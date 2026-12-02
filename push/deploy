@@ -82,10 +82,17 @@ if [[ -z $ACCESS ]]; then
 fi
 ENFORCE=0
 [[ $ACCESS == enforce ]] && ENFORCE=1
-# The secret our other relays ask with: made once, here, kept off the repo.
+# The secret our other relays ask with: made once, here, kept off the repo. One the server has
+# already (this Mac's copy lost) is kept: a new one would shut out every relay that has the old.
 if [[ ! -s $SECRET_FILE ]]; then
   mkdir -p "$(dirname "$SECRET_FILE")"
-  (umask 077; openssl rand -hex 32 > "$SECRET_FILE")
+  (umask 077; "${SSH[@]}" "sudo sed -n 's/^MAU_ACCESS_SECRET=//p' /opt/mau-push/env 2>/dev/null || true" > "$SECRET_FILE")
+  if [[ -s $SECRET_FILE ]]; then
+    echo "No $SECRET_FILE here: took the server's"
+  else
+    (umask 077; openssl rand -hex 32 > "$SECRET_FILE")
+    echo "Made $SECRET_FILE: relay/deploy-ru (and any relay but the first) must run again to take it"
+  fi
 fi
 
 # 2. Binary, key (root-only, handed to the service through LoadCredential), env. The binary is
