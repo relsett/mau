@@ -1,6 +1,6 @@
 ---
 name: deploy
-description: Deploy Mau's server side and Mac host: the iroh relay, the APNs push server, the mau-host release on GitHub, and the local host this Mac's phone uses. Use when the user asks to deploy, release the host, or update the relay or push server; and to know what has to go out, and in which order, for a change.
+description: Deploy Mau's server side and Mac host: the iroh relay, the push server (APNs, FCM), the mau-host release on GitHub, and the local host this Mac's phone uses. Use when the user asks to deploy, release the host, or update the relay or push server; and to know what has to go out, and in which order, for a change.
 ---
 
 # Deploying
@@ -31,7 +31,8 @@ different times. If a change can't, stop and tell the user before deploying anyt
 ```sh
 source ~/.config/mau/release.env
 relay/deploy                          # when relay/ changed
-DRY_RUN=1 push/deploy && push/deploy  # when push/ changed; keeps the APNs key on the server
+DRY_RUN=1 push/deploy && push/deploy  # when push/ changed; keeps the APNs and FCM keys on the server
+# Android's FCM key, first time or new: MAU_FCM_KEY=~/.config/mau/fcm-service-account.json push/deploy
 UPLOAD=1 scripts/release-host         # build, sign, notarize, publish the GitHub release host-v<version>
 (cd ../mau-develop && scripts/local-host)   # put develop's host back on this Mac (release-host rewrites dist/)
 ```

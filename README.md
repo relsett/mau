@@ -97,8 +97,9 @@ is AGPL.
   you send into the pane.
 - **Notifications.** When an agent finishes or asks something, the computer seals the alert with a
   key only your phone holds (AES-256-GCM) and hands it to the push server, which passes it to
-  Apple's push service (APNs). The phone's notification extension opens it. The push server and
-  Apple see only ciphertext.
+  Apple's push service (APNs), or for an Android phone to Firebase Cloud Messaging. The phone's
+  notification extension (on Android, the app) opens it. The push server, Apple and Google see
+  only ciphertext.
 - **Dictation.** On the iPhone with Whisper (WhisperKit; the computer downloads the model
   from Hugging Face and copies it to the phone over the Mau link); on the computer, where the
   phone sends the recording over the Mau link and `mau-host` runs Whisper itself (whisper.cpp,
@@ -115,7 +116,7 @@ is AGPL.
 | `core/` | `mau-core`: the Rust protocol and iroh client, linked into the app through UniFFI |
 | `host/` | `mau-host`: the companion on the computer (Rust) |
 | `relay/` | Config and deploy script for the iroh relay |
-| `push/` | `mau-push`: the APNs push server (Go) and its deploy script |
+| `push/` | `mau-push`: the push server for APNs and FCM (Go) and its deploy script |
 | `vendor/` | Patched copies of `iroh` and `netdev` (see `MODIFIED.md` in each) |
 | `scripts/` | Build, release, test and notice-generation scripts |
 | `docs/` | The website (GitHub Pages): landing page, privacy policy, screenshots |
@@ -300,10 +301,13 @@ from your Apple Developer account) for your app's bundle ID (`MAU_APNS_TOPIC`,
 `MAU_APNS_TEAM_ID`), takes requests signed with each host's own key (hosts from before signing
 send the relay token instead, and get small budgets), and rate-limits per host, device token
 and client address. `push/deploy` builds it for linux/amd64, runs the tests, and installs
-it next to the relay.
+it next to the relay. For Android it sends through Firebase Cloud Messaging (HTTP v1) as a
+Firebase service account (`MAU_FCM_KEY_FILE`, its JSON key); without one, Android phones get no
+alerts.
 
 ```sh
 MAU_DEPLOY_HOST=user@your.server push/deploy AuthKey_XXXXXXXXXX.p8   # first time
+MAU_DEPLOY_HOST=user@your.server MAU_FCM_KEY=fcm-key.json push/deploy  # Android's key, once
 MAU_DEPLOY_HOST=user@your.server push/deploy                         # later updates
 ```
 
