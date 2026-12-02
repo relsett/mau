@@ -12,8 +12,17 @@
 #                                               key (first time or new key; kept on the server
 #                                               after that, like the APNs key)
 #   DRY_RUN=1 push/deploy …                     test, build and check locally, touch nothing
+#   MAU_RELAY_ACCESS=notes|enforce|token push/deploy …
+#                                               our relays' license (license.go; default: what
+#                                               the server has now, notes on a new one):
+#                                               notes: the relays' questions only note devices,
+#                                               everyone gets in; enforce: a device past its trial
+#                                               without a license is kept out; token: as notes
+#                                               (the relays take the shared token, relay/deploy)
+# Our other relays ask over HTTPS with a secret (MAU_ACCESS_SECRET): ~/.config/mau/relay-access-secret
+# (MAU_ACCESS_SECRET_FILE), made here the first time; relay/deploy gives the relays their copy.
 # Touches only: /opt/mau-push, mau-push.service and its drop-in fcm.conf (and its state in
-# /var/lib/mau-push),
+# /var/lib/mau-push, its admin socket in /run/mau-push),
 # /etc/caddy/sites/mau-relay.caddy, and /etc/systemd/journald@mau.conf (the "mau" journal
 # namespace, kept 14 days; its journald restarts when that changes).
 HOST=$MAU_DEPLOY_HOST
@@ -39,6 +48,9 @@ if [[ -n $FCM_KEY ]]; then
   python3 -c 'import json,sys; k=json.load(open(sys.argv[1])); sys.exit(not (k.get("type")=="service_account" and k.get("project_id") and k.get("private_key") and k.get("client_email")))' "$FCM_KEY" \
     || { echo "$FCM_KEY is not a Firebase service account's JSON key"; exit 1; }
 fi
+ACCESS=$MAU_RELAY_ACCESS
+[[ -z $ACCESS || $ACCESS == notes || $ACCESS == enforce || $ACCESS == token ]] || { echo "MAU_RELAY_ACCESS is notes, enforce or token, not $ACCESS"; exit 1; }
+SECRET_FILE=${MAU_ACCESS_SECRET_FILE:-$HOME/.config/mau/relay-access-secret}
 cd "$(dirname "$0")"
 
 # 1. Build for the server (linux/amd64).
@@ -49,7 +61,7 @@ trap 'rm -rf "$BUILD"' EXIT
 GOOS=linux GOARCH=amd64 CGO_ENABLED=0 "$GO" build -trimpath -ldflags='-s -w' -o "$BUILD/mau-push" .
 SUM=$(shasum -a 256 "$BUILD/mau-push" | cut -d' ' -f1)
 if [[ -n $DRY_RUN ]]; then
-  echo "Dry run OK: built linux/amd64 ($(du -h "$BUILD/mau-push" | cut -f1)), key ${KEY_ID:-kept on server}, FCM key ${FCM_KEY:-kept on server if there}, would deploy to ${HOST:-(MAU_DEPLOY_HOST unset)}"
+  echo "Dry run OK: built linux/amd64 ($(du -h "$BUILD/mau-push" | cut -f1)), key ${KEY_ID:-kept on server}, FCM key ${FCM_KEY:-kept on server if there}, relay access ${ACCESS:-kept on server}, would deploy to ${HOST:-(MAU_DEPLOY_HOST unset)}"
   exit 0
 fi
 
@@ -61,6 +73,19 @@ SITE=$(../relay/caddy-site "$DOMAIN")
 if [[ -z $KEY ]]; then
   KEY_ID=$("${SSH[@]}" "sudo test -s /opt/mau-push/AuthKey.p8 && sudo sed -En 's/^MAU_APNS_KEY_ID=//p' /opt/mau-push/env" || true)
   [[ $KEY_ID =~ ^[A-Z0-9]{10}$ ]] || { echo "No APNs key on $HOST yet: push/deploy AuthKey_XXXXXXXXXX.p8"; exit 1; }
+fi
+
+# Enforcing or not: as asked, else as the server has it.
+if [[ -z $ACCESS ]]; then
+  ACCESS=$("${SSH[@]}" "sudo grep -qx 'MAU_RELAY_ENFORCE=1' /opt/mau-push/env 2>/dev/null && echo enforce || echo notes")
+  echo "MAU_RELAY_ACCESS not set: keeping $ACCESS"
+fi
+ENFORCE=0
+[[ $ACCESS == enforce ]] && ENFORCE=1
+# The secret our other relays ask with: made once, here, kept off the repo.
+if [[ ! -s $SECRET_FILE ]]; then
+  mkdir -p "$(dirname "$SECRET_FILE")"
+  (umask 077; openssl rand -hex 32 > "$SECRET_FILE")
 fi
 
 # 2. Binary, key (root-only, handed to the service through LoadCredential), env. The binary is
@@ -76,8 +101,9 @@ fi
 if [[ -n $FCM_KEY ]]; then
   "${SSH[@]}" "sudo sh -c 'umask 077; cat > /opt/mau-push/fcm-key.json.new && mv -f /opt/mau-push/fcm-key.json.new /opt/mau-push/fcm-key.json'" < "$FCM_KEY"
 fi
-"${SSH[@]}" "sudo sh -c 'umask 077; { sed -n \"s/^IROH_RELAY_ACCESS_TOKEN=/MAU_PUSH_TOKEN=/p\" /opt/mau-relay/env
-  echo MAU_APNS_KEY_ID=$KEY_ID; } > /opt/mau-push/env.new && mv -f /opt/mau-push/env.new /opt/mau-push/env'"
+# The secret goes over stdin, never onto a command line.
+printf 'MAU_ACCESS_SECRET=%s\n' "$(cat "$SECRET_FILE")" | "${SSH[@]}" "sudo sh -c 'umask 077; { sed -n \"s/^IROH_RELAY_ACCESS_TOKEN=/MAU_PUSH_TOKEN=/p\" /opt/mau-relay/env
+  echo MAU_APNS_KEY_ID=$KEY_ID; echo MAU_RELAY_ENFORCE=$ENFORCE; cat; } > /opt/mau-push/env.new && mv -f /opt/mau-push/env.new /opt/mau-push/env'"
 
 # 3. systemd unit, then the Caddy route to it.
 "${SSH[@]}" "sudo tee /etc/systemd/journald@mau.conf >/dev/null && sudo systemctl try-restart systemd-journald@mau.service" < ../relay/journald-mau.conf
@@ -98,11 +124,13 @@ fi
   fi
   sudo systemctl reload caddy" <<< "$SITE"
 
-# 4. Health: an unauthenticated send must reach the service and get 401.
+# 4. Health: an unauthenticated send must reach the service and get 401, and so must a question
+#    about relay access without the secret (the path is there, and closed).
 for i in $(seq 1 15); do
-  if [[ $(curl -s -o /dev/null -w '%{http_code}' -X POST "https://$DOMAIN/mau-push/v1/send") == 401 ]]; then
+  if [[ $(curl -s -o /dev/null -w '%{http_code}' -X POST "https://$DOMAIN/mau-push/v1/send") == 401 \
+     && $(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'X-Iroh-Endpoint-Id: not-an-id' "https://$DOMAIN/mau-push/v1/access") == 401 ]]; then
     FCM=$("${SSH[@]}" "sudo journalctl --namespace=mau -u mau-push -n 20 --no-pager -o cat | sed -n 's/.*, fcm \\([^,]*\\),.*/\\1/p' | tail -1")
-    echo "OK https://$DOMAIN/mau-push/v1/send (key $KEY_ID, fcm ${FCM:-?})"; exit 0
+    echo "OK https://$DOMAIN/mau-push/v1/send (key $KEY_ID, fcm ${FCM:-?}, relay access $ACCESS)"; exit 0
   fi
   sleep 2
 done

@@ -1,0 +1,44 @@
+#!/bin/bash -e
+# Licenses for our relays by hand (push/admin.go), run on the push server over ssh:
+#   push/license grant ID [YYYY-MM-DD]   license device ID for good, or through that day (UTC); a
+#                                        grant to a device covers its group as it grows (the
+#                                        phone's computers, the computer's phones, up to 20)
+#   push/license revoke ID               end the grant ID is under (or the grant ID names): its
+#                                        whole group leaves it, their trials where they were
+#   push/license list [ID]               every license and its devices; with ID, the one it is
+#                                        under, or where that device stands
+# ID: a device's id, 64 hex characters. A computer's: `mau license` on it. A grant to a computer
+# reaches its phones too: the host names them to the server (within the hour, or at once with
+# `mau license` on it). Purchases are the App Store's: neither granted over nor revoked here.
+# Server: MAU_DEPLOY_HOST=user@server (the push server's, from ~/.config/mau/release.env);
+# SSH_KEY=~/.ssh/key (default ~/.ssh/id_rsa). Touches only the push server's state, through its
+# admin socket (/run/mau-push/admin.sock, root only).
+HOST=$MAU_DEPLOY_HOST
+SSH=(ssh -i "${SSH_KEY:-$HOME/.ssh/id_rsa}" "$HOST")
+usage() { sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+[[ -n $HOST ]] || { echo "Set MAU_DEPLOY_HOST=user@server (source ~/.config/mau/release.env)"; exit 1; }
+id_ok() { [[ $1 =~ ^[0-9a-fA-F]{64}$ || $1 =~ ^grant-[0-9a-f]{16}$ ]]; }
+# Asks the admin socket; its answer (text) goes to the terminal, its failure to the exit code.
+admin() {
+  local method=$1 path=$2 body=$3
+  printf '%s' "$body" | "${SSH[@]}" "sudo curl -sS --fail-with-body --unix-socket /run/mau-push/admin.sock -X $method --data-binary @- 'http://mau-push$path'"
+}
+
+case $1 in
+  grant)
+    [[ $2 =~ ^[0-9a-fA-F]{64}$ ]] || usage
+    [[ -z $3 || $3 =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || usage
+    admin POST /grant "{\"id\":\"$2\",\"until\":\"$3\"}"
+    ;;
+  revoke)
+    id_ok "$2" || usage
+    admin POST /revoke "{\"id\":\"$2\"}"
+    ;;
+  list)
+    [[ -z $2 ]] || id_ok "$2" || [[ $2 =~ ^[0-9]+$ ]] || usage
+    printf '' | "${SSH[@]}" "sudo curl -sS --fail-with-body --unix-socket /run/mau-push/admin.sock 'http://mau-push/list?id=$2'"
+    ;;
+  *)
+    usage
+    ;;
+esac
