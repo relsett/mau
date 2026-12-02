@@ -34,16 +34,6 @@ default route, an endpoint silent for `down_for` while a fresh look gets in rebi
 interfaces.
 - Code: `host/src/main.rs` (`to_bind`, `watch_address`, `keep_on_ours`).
 
-### Our second relay does not check the relay license
-The first relay will ask the push server about each device (iroh-relay `access.http` to
-127.0.0.1:3351 on its own server, not enforced yet); the second, on another server, cannot reach
-that, and admits anyone with the shared token. A device the first turns away does not leave for
-the second (a host moves only when the first does not answer at all), but a client built to dial
-the second directly rides free once enforcement starts on the first. Closing it needs the push
-server's license check reachable from the second over HTTPS (a change on the first server), or
-the second relay asking it through a tunnel.
-- Code: `relay/config.toml` (`[access]`), `relay/deploy-ru`, `push/license.go`.
-
 ### Caddy's logs on our second relay's server are kept as that server keeps them
 On the first relay's server Caddy logs into the "mau" journal namespace, kept 14 days as the
 privacy policy says (`relay/caddy-logs.conf`). On the second its Caddy is not ours to restart, so
