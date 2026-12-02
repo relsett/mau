@@ -409,11 +409,116 @@ impl Host {
     }
 }
 
+/// Where the host's endpoint binds UDP.
+#[derive(Clone)]
+pub enum BindIp {
+    /// All interfaces (Linux, `MAU_BIND_IP=any`, tests).
+    Any,
+    /// The address of the interface that carries the default route, as this finds it at the time
+    /// (`None`: no such route, or a tunnel's): on the Mac, the physical interface's
+    /// (`physical_ipv4`). Looked up again for every endpoint and watched (`watch_address`).
+    Lookup(std::sync::Arc<dyn Fn() -> Option<std::net::Ipv4Addr> + Send + Sync>),
+}
+
+/// How long a look at the network may take (it runs `route` and `ipconfig`).
+const LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
+
+impl BindIp {
+    /// The Mac's physical interface (or `MAU_BIND_IP`), as `physical_ipv4` finds it each time.
+    fn physical() -> Self {
+        match std::env::var("MAU_BIND_IP").ok().as_deref() {
+            Some("any") => BindIp::Any,
+            None if !cfg!(target_os = "macos") => BindIp::Any,
+            _ => BindIp::Lookup(std::sync::Arc::new(physical_ipv4)),
+        }
+    }
+
+    /// The address to bind now, the endpoint bound to `current` (`None`: all interfaces).
+    async fn now(&self, current: Option<std::net::Ipv4Addr>) -> Option<std::net::Ipv4Addr> {
+        match self {
+            BindIp::Any => None,
+            BindIp::Lookup(f) => {
+                let f = f.clone();
+                match tokio::time::timeout(LOOKUP_TIMEOUT, tokio::task::spawn_blocking(move || f())).await {
+                    Ok(Ok(found)) => to_bind(current, found, is_ours),
+                    // A look that hung or failed is no news.
+                    _ => current,
+                }
+            }
+        }
+    }
+
+    /// `ip` written out for the log.
+    fn describe(&self, ip: Option<std::net::Ipv4Addr>) -> String {
+        match (ip, self) {
+            (Some(ip), _) => ip.to_string(),
+            (None, BindIp::Lookup(_)) => "0.0.0.0 (no physical interface found)".into(),
+            (None, BindIp::Any) => "0.0.0.0 (all interfaces)".into(),
+        }
+    }
+}
+
+/// What to bind, the endpoint bound to `current`, when the default route's interface has the
+/// address `found`. With no such address (offline, or a VPN's tunnel carries the default route)
+/// the endpoint keeps its address while the Mac still has it (`ours`): binding all interfaces
+/// would put it in the tunnel the bind is there to avoid. Gone, all interfaces.
+fn to_bind(current: Option<std::net::Ipv4Addr>, found: Option<std::net::Ipv4Addr>, ours: impl Fn(std::net::Ipv4Addr) -> bool) -> Option<std::net::Ipv4Addr> {
+    found.or(current.filter(|&ip| ours(ip)))
+}
+
+/// Whether the Mac has `ip`: a socket binds to it.
+fn is_ours(ip: std::net::Ipv4Addr) -> bool {
+    std::net::UdpSocket::bind((ip, 0)).is_ok()
+}
+
+/// Looks in a row that must find all interfaces before the host leaves its address for them
+/// (`AddressWatch`): Wi-Fi joining again, or the Mac waking, takes a few seconds.
+const LOOKS_GONE: u32 = 8;
+
+/// The address to bind as the host watches it. A new one counts once two looks in a row find
+/// it; all interfaces only after `LOOKS_GONE`, so a moment without the network does not rebuild
+/// the endpoint twice.
+#[derive(Debug, Default)]
+struct AddressWatch {
+    /// What the last looks found, when that was not the address bound, and how many in a row.
+    seen: Option<(Option<std::net::Ipv4Addr>, u32)>,
+}
+
+impl AddressWatch {
+    /// A look found `now` while the endpoint is bound to `bound`. Some: bind to it instead.
+    fn look(&mut self, bound: Option<std::net::Ipv4Addr>, now: Option<std::net::Ipv4Addr>) -> Option<Option<std::net::Ipv4Addr>> {
+        if now == bound {
+            self.seen = None;
+            return None;
+        }
+        let looks = match self.seen {
+            Some((ip, n)) if ip == now => n + 1,
+            _ => 1,
+        };
+        if looks >= if now.is_some() { 2 } else { LOOKS_GONE } {
+            self.seen = None;
+            return Some(now);
+        }
+        self.seen = Some((now, looks));
+        None
+    }
+
+    /// Whether a look found an address it has not settled on yet.
+    fn pending(&self) -> bool {
+        self.seen.is_some()
+    }
+}
+
 /// What every incarnation of the phone protocol shares, whichever relay it listens on.
 #[derive(Clone)]
 struct Shared {
     secret: SecretKey,
-    bind_ip: Option<std::net::Ipv4Addr>,
+    bind: BindIp,
+    /// The address the endpoint binds (`None`: all interfaces); a new one rebuilds it.
+    address: std::sync::Arc<tokio::sync::watch::Sender<Option<std::net::Ipv4Addr>>>,
+    /// Endpoints built so far, and the address the one listening now binds. A new one is a new
+    /// start for `keep_on_ours`.
+    built: std::sync::Arc<tokio::sync::watch::Sender<(u64, Option<std::net::Ipv4Addr>)>>,
     reg: std::sync::Arc<sessions::Registry>,
     push: std::sync::Arc<push::Push>,
     pairing: std::sync::Arc<pairing::Pairing>,
@@ -424,10 +529,21 @@ struct Shared {
     kept: server::Kept,
 }
 
-/// The phone protocol on `relay`.
-async fn listen(shared: &Shared, relay: Relay) -> Result<Router> {
+impl Shared {
+    /// Takes `ip` as the address to bind; says so when it is a new one. True if it is.
+    fn set_address(&self, ip: Option<std::net::Ipv4Addr>) -> bool {
+        let new = self.address.send_if_modified(|a| if *a != ip { *a = ip; true } else { false });
+        if new {
+            eprintln!("the network changed: UDP bound to {}", self.bind.describe(ip));
+        }
+        new
+    }
+}
+
+/// The phone protocol on `relay`, its UDP bound to `ip` (`None`: all interfaces).
+async fn listen(shared: &Shared, relay: Relay, ip: Option<std::net::Ipv4Addr>) -> Result<Router> {
     let alpns = vec![mau_core::proto::ALPN.to_vec()];
-    let endpoint = mau_core::bind(Some(shared.secret.clone()), alpns, shared.bind_ip, &relay).await?;
+    let endpoint = mau_core::bind(Some(shared.secret.clone()), alpns, ip, &relay).await?;
     let server = server::Server::new(endpoint.clone(), shared.reg.clone(), shared.push.clone(), shared.pairing.clone(), relay, shared.relay.clone(), shared.ours.clone(), shared.config.clone(), shared.kept.clone());
     let handler = server::Handler(server);
     Ok(Router::builder(endpoint).accept(mau_core::proto::ALPN, handler).spawn())
@@ -439,13 +555,25 @@ const RELAY_FILE_CHECK: Duration = Duration::from_secs(3);
 /// How often the host looks at how its relay takes it (see `keep_on_ours`).
 const FALLBACK_TICK: Duration = Duration::from_secs(2);
 
+/// How often the host looks whether it still has the address it binds (see `watch_address`).
+const ADDRESS_CHECK: Duration = Duration::from_secs(2);
+
+/// How often it also looks at the default route while it does (a process or two each time).
+const ROUTE_CHECK: Duration = Duration::from_secs(30);
+
+/// How often it looks at the route while bound to all interfaces: that works meanwhile.
+const ROUTE_CHECK_ANY: Duration = Duration::from_secs(10);
+
+/// How long the host waits before it tries again to listen.
+const LISTEN_RETRY: Duration = Duration::from_secs(5);
+
 /// Starts serving: the phone protocol, the session registry and push notifications.
-pub async fn start(secret: SecretKey, bind_ip: Option<std::net::Ipv4Addr>, backends: sessions::Backends, config: PathBuf) -> Result<Host> {
-    start_on(secret, bind_ip, backends, config, relay::Ours::built_in()).await
+pub async fn start(secret: SecretKey, bind: BindIp, backends: sessions::Backends, config: PathBuf) -> Result<Host> {
+    start_on(secret, bind, backends, config, relay::Ours::built_in()).await
 }
 
 /// `start` with `ours` for our relays.
-pub async fn start_on(secret: SecretKey, bind_ip: Option<std::net::Ipv4Addr>, backends: sessions::Backends, config: PathBuf, ours: relay::Ours) -> Result<Host> {
+pub async fn start_on(secret: SecretKey, bind: BindIp, backends: sessions::Backends, config: PathBuf, ours: relay::Ours) -> Result<Host> {
     let push_file = config.join("devices.json");
     let pairing = std::sync::Arc::new(pairing::Pairing::new(config.clone()));
     // The host's key also signs what it asks of the push server.
@@ -454,9 +582,13 @@ pub async fn start_on(secret: SecretKey, bind_ip: Option<std::net::Ipv4Addr>, ba
     let push = push::Push::load(push_file, pairing.clone(), reg.transcripts.clone(), Some(push_key));
     let first = relay::load(&config).unwrap_or_else(|| ours.first.clone());
     relay::warn_if_tokenless(&first);
+    let ip = bind.now(None).await;
+    eprintln!("UDP bound to {}", bind.describe(ip));
     let shared = Shared {
         secret,
-        bind_ip,
+        bind,
+        address: std::sync::Arc::new(tokio::sync::watch::channel(ip).0),
+        built: std::sync::Arc::new(tokio::sync::watch::channel((0, ip)).0),
         reg: reg.clone(),
         push: push.clone(),
         pairing,
@@ -465,7 +597,7 @@ pub async fn start_on(secret: SecretKey, bind_ip: Option<std::net::Ipv4Addr>, ba
         ours,
         kept: Default::default(),
     };
-    let router = std::sync::Arc::new(tokio::sync::Mutex::new(listen(&shared, first).await?));
+    let router = std::sync::Arc::new(tokio::sync::Mutex::new(listen(&shared, first, ip).await?));
     let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     {
         let (push, reg) = (push.clone(), reg.clone());
@@ -513,58 +645,120 @@ pub async fn start_on(secret: SecretKey, bind_ip: Option<std::net::Ipv4Addr>, ba
         let (shared, router, stopped) = (shared.clone(), router.clone(), stopped.clone());
         tokio::spawn(keep_on_ours(shared, router, stopped));
     }
-    // Moved to another relay: hang up, and listen there.
+    if let BindIp::Lookup(_) = shared.bind {
+        let (shared, stopped) = (shared.clone(), stopped.clone());
+        tokio::spawn(watch_address(shared, stopped));
+    }
+    // Moved to another relay, or onto another network: hang up, and listen there.
     {
         let (router, stopped) = (router.clone(), stopped.clone());
         let mut moved = shared.relay.subscribe();
+        let mut address = shared.address.subscribe();
         tokio::spawn(async move {
-            while moved.changed().await.is_ok() {
-                // The phone that asked gets its answer first.
-                tokio::time::sleep(Duration::from_millis(500)).await;
+            loop {
+                let moving = tokio::select! {
+                    r = moved.changed() => r.map(|_| true),
+                    r = address.changed() => r.map(|_| false),
+                };
+                let Ok(moving) = moving else { break };
+                // Both at once: still a move.
+                let moving = moving || moved.has_changed().unwrap_or(false);
+                if moving {
+                    // The phone that asked gets its answer first.
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
                 let relay = moved.borrow_and_update().clone();
                 let stop = || stopped.load(std::sync::atomic::Ordering::Relaxed);
                 if stop() {
                     break;
                 }
-                eprintln!("moving to the relay {}", relay::describe(&relay));
-                relay::warn_if_tokenless(&relay);
+                if moving {
+                    eprintln!("moving to the relay {}", relay::describe(&relay));
+                    relay::warn_if_tokenless(&relay);
+                }
                 let _ = router.lock().await.shutdown().await;
                 // Not holding the lock while it retries: shutting down must not wait for it.
                 let new = loop {
                     if stop() {
                         break None;
                     }
-                    match listen(&shared, relay.clone()).await {
-                        Ok(r) => break Some(r),
+                    // The address of the moment, not the last one seen: that may be gone (the Mac
+                    // on another network), and binding it would fail for good.
+                    let current = *shared.address.borrow();
+                    shared.set_address(shared.bind.now(current).await);
+                    let ip = *address.borrow_and_update();
+                    match listen(&shared, relay.clone(), ip).await {
+                        Ok(r) => break Some((r, ip)),
                         Err(e) => {
                             eprintln!("cannot listen on {}: {e:#}; trying again", relay.url);
-                            tokio::time::sleep(Duration::from_secs(5)).await;
+                            tokio::time::sleep(LISTEN_RETRY).await;
                         }
                     }
                 };
-                let Some(new) = new else { break };
+                let Some((new, ip)) = new else { break };
                 let mut current = router.lock().await;
                 if stop() {
                     let _ = new.shutdown().await;
                     break;
                 }
                 *current = new;
+                shared.built.send_modify(|(n, bound)| (*n, *bound) = (*n + 1, ip));
             }
         });
     }
     Ok(Host { router, stopped })
 }
 
+/// Watches the address the host binds: on another network (the Mac moved from one Wi-Fi to
+/// another, or lost it), the endpoint is rebuilt on the same relay, bound to the new one. A
+/// socket bound to an address the Mac no longer has is dead. While the Mac has it, the route is
+/// looked at only every `ROUTE_CHECK` (bound to all interfaces, `ROUTE_CHECK_ANY`), not to start
+/// processes every two seconds.
+async fn watch_address(shared: Shared, stopped: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    let mut watch = AddressWatch::default();
+    let mut route_checked = tokio::time::Instant::now();
+    while !stopped.load(std::sync::atomic::Ordering::Relaxed) {
+        tokio::time::sleep(ADDRESS_CHECK).await;
+        let bound = *shared.address.borrow();
+        // A new address seen once is looked at again at the next tick.
+        let every = match bound {
+            None => ROUTE_CHECK_ANY,
+            Some(ip) if is_ours(ip) => ROUTE_CHECK,
+            Some(_) => Duration::ZERO,
+        };
+        if !watch.pending() && route_checked.elapsed() < every {
+            continue;
+        }
+        route_checked = tokio::time::Instant::now();
+        let now = shared.bind.now(bound).await;
+        if let Some(ip) = watch.look(bound, now) {
+            shared.set_address(ip);
+        }
+    }
+}
+
 /// While the host is on ours: off to the second when the first has kept it out for a while,
 /// and back once the first lets it in again (`relay::Fallback`). It looks with its own identity,
-/// from an endpoint of its own. A relay of the person's own is left alone.
+/// from an endpoint of its own. A relay of the person's own is left alone. A new endpoint (a
+/// move, or another network) gets its full time on the first.
 async fn keep_on_ours(shared: Shared, router: std::sync::Arc<tokio::sync::Mutex<Router>>, stopped: std::sync::Arc<std::sync::atomic::AtomicBool>) {
     let Some(second) = shared.ours.second.clone() else { return };
     let first = shared.ours.first.clone();
     let mut fallback = relay::Fallback::new(shared.ours.timing);
+    let mut builds = 0;
     let go = |from: &Relay, to: &Relay| shared.relay.send_if_modified(|r| if r == from { *r = to.clone(); true } else { false });
     while !stopped.load(std::sync::atomic::Ordering::Relaxed) {
         tokio::time::sleep(FALLBACK_TICK).await;
+        let (n, bound) = *shared.built.borrow();
+        if n != builds {
+            builds = n;
+            fallback.new_endpoint();
+        }
+        // On another network, until the endpoint is rebuilt there: the old one says nothing
+        // of the relay, and its silence is no reason to leave it.
+        if bound != *shared.address.borrow() {
+            continue;
+        }
         let current = shared.relay.borrow().clone();
         if current == first {
             let state = mau_core::relay_state(router.lock().await.endpoint());
@@ -596,13 +790,10 @@ async fn serve() -> Result<()> {
     if !files::full_disk_access() {
         eprintln!("no Full Disk Access: files in Documents, Desktop and Downloads won't open on the phone ({FULL_DISK_ACCESS}, add {})", files::exe());
     }
-    let bind_ip = physical_ipv4();
-    let any = if cfg!(target_os = "macos") { "0.0.0.0 (no physical interface found)" } else { "0.0.0.0 (all interfaces)" };
-    eprintln!("UDP bound to {}", bind_ip.map_or(any.into(), |ip| ip.to_string()));
     // MAU_TMUX_SOCKET / MAU_NO_HERDR: a host that sees only a private tmux server (tests).
     let backends = local_backends();
     let dir = paths::config_dir();
-    let host = start(load_or_create_key()?, bind_ip, backends, dir.clone()).await?;
+    let host = start(load_or_create_key()?, BindIp::physical(), backends, dir.clone()).await?;
     eprintln!("waiting for the relay {}…", relay::describe(&relay::current(&dir)));
     // On ours, the host may go to the second relay first (`keep_on_ours`): that takes longer.
     let wait = if relay::load(&dir).is_none() && mau_core::fallback_relay().is_some() { Duration::from_secs(90) } else { Duration::from_secs(20) };
@@ -818,6 +1009,50 @@ mod tests {
         assert!(relay_target(&args(&["reset"]), Some("E".into()), never).unwrap().is_none());
         assert!(relay_target(&args(&["set"]), None, never).is_err());
         assert!(relay_target(&args(&["set", "r", "--tok", "T"]), None, never).is_err());
+    }
+
+    #[test]
+    fn a_new_address_counts_once_two_looks_find_it() {
+        let ip = |s: &str| Some(s.parse::<std::net::Ipv4Addr>().unwrap());
+        let (old, new) = (ip("192.168.31.211"), ip("192.168.88.20"));
+        let mut w = super::AddressWatch::default();
+        assert_eq!(w.look(old, old), None, "nothing changed");
+        assert_eq!(w.look(old, new), None, "one look is not enough");
+        assert!(w.pending());
+        assert_eq!(w.look(old, new), Some(new), "the Mac on another network");
+        assert!(!w.pending());
+        // A few seconds without the network, Wi-Fi joining again: no rebuild for that.
+        for _ in 1..super::LOOKS_GONE {
+            assert_eq!(w.look(new, None), None);
+        }
+        assert_eq!(w.look(new, new), None);
+        for _ in 1..super::LOOKS_GONE {
+            assert_eq!(w.look(new, None), None, "the moments before do not count");
+        }
+        // Gone for good: all interfaces, and back once a network is there again.
+        assert_eq!(w.look(new, None), Some(None));
+        assert_eq!(w.look(None, old), None);
+        assert_eq!(w.look(None, old), Some(old));
+        // Looks that disagree are no address yet.
+        assert_eq!(w.look(old, new), None);
+        assert_eq!(w.look(old, ip("10.0.0.2")), None);
+        assert_eq!(w.look(old, new), None);
+        assert_eq!(w.look(old, new), Some(new));
+    }
+
+    #[test]
+    fn without_a_physical_default_route_the_host_keeps_its_address_while_it_has_it() {
+        let ip = |s: &str| Some(s.parse::<std::net::Ipv4Addr>().unwrap());
+        let (old, new) = (ip("192.168.31.211"), ip("192.168.88.20"));
+        let (has, lost) = (|_| true, |_| false);
+        assert_eq!(super::to_bind(old, new, has), new, "another network");
+        assert_eq!(super::to_bind(None, new, has), new);
+        // A VPN's tunnel carries the default route, or none does: the tunnel is no place to bind.
+        assert_eq!(super::to_bind(old, None, has), old);
+        assert_eq!(super::to_bind(old, None, lost), None, "an address the Mac no longer has");
+        assert_eq!(super::to_bind(None, None, has), None);
+        assert!(super::is_ours(std::net::Ipv4Addr::LOCALHOST));
+        assert!(!super::is_ours("192.0.2.1".parse().unwrap()), "kept for docs, no one's");
     }
 
     #[test]
