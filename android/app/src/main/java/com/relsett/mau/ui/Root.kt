@@ -241,6 +241,13 @@ private fun SessionsOnScreen(model: AppModel, nav: NavHostController) {
         model.toOpen.value = null
         for (id in ids) nav.navigate(Routes.session(id))
     }
+    // A notification's session takes the place of whatever was open over the list (iOS's path = [id]).
+    val alone by model.toOpenAlone.collectAsState()
+    LaunchedEffect(alone) {
+        val id = alone ?: return@LaunchedEffect
+        model.toOpenAlone.value = null
+        nav.navigate(Routes.session(id)) { popUpTo(Routes.SESSIONS) }
+    }
 }
 
 /** Back from the screen of back stack entry `id`, if it is still the one on top (see `popUntil(route)`). */

@@ -102,6 +102,9 @@ server uses IP addresses and push tokens to limit abuse (rate limiting), and kee
 logs for up to <strong>14</strong> days. It also keeps each Mac’s public key (the identifier it
 signs with) with the times it was first and last seen, and the Live Activity channels it made;
 a Mac not seen for 180 days is forgotten.</p>
+<p>On Android the push server passes notifications to Google’s Firebase Cloud Messaging instead.
+It sends Google only the sealed part and the phone’s push token (one Google issues for this app):
+no title, text or session. Your phone opens it.</p>
 <p>If you don’t allow notifications, nothing is sent through the push server.</p>
 
 <h2>Anonymous usage statistics</h2>

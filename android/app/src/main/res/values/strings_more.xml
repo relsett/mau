@@ -78,4 +78,6 @@
     <string name="guide_copy">Copy</string>
     <string name="send_to_computer">Send to computer</string>
     <string name="relay_not_kept">Couldn\'t save the relay. Try again.</string>
+    <!-- Notifications: the channel's name in the system's settings -->
+    <string name="notifications_channel">Agents</string>
 </resources>
