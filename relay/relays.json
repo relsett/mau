@@ -1,0 +1,6 @@
+{
+  "relays": [
+    { "url": "https://relay.driftstatic.com/", "ip": "94.131.87.187" },
+    { "url": "https://relay-ru.driftstatic.com/", "ip": "81.26.186.96" }
+  ]
+}

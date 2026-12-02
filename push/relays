@@ -1,0 +1,84 @@
+#!/bin/bash -e
+# Our relays' list. Phones and hosts fetch it from each of our relays
+# (https://<relay>/mau-push/v1/relays, core/src/relays.rs) at start and every few hours, and use
+# the relays in it, the first first: a relay is added, moved or taken out with no new app or host.
+# Edit relay/relays.json (address, pinned IPv4, optionally a token: the list is public), then:
+#   push/relays check      sign it and check it; touches nothing
+#   push/relays publish    sign it, put it on the servers, check that each of our relays serves it
+#   push/relays show       what each of our relays serves now
+#   push/relays keygen     the signing key, once (refuses to replace one)
+# The key is ~/.config/mau/relay-list-key (MAU_RELAY_LIST_KEY_FILE for another path): Ed25519, not
+# in the repo, never printed; its public half is LIST_KEY in core/src/relays.rs, and this stops
+# if they differ. Keep a backup of it off this Mac: a new key needs new apps and hosts.
+# Servers: MAU_RELAYS_HOSTS="user@server …" (default: $MAU_DEPLOY_HOST and $MAU_DEPLOY_HOST_RU);
+# SSH_KEY=~/.ssh/key (default ~/.ssh/id_rsa).
+# Touches only /opt/mau-relays/relays.json on them: the push server serves it on the first
+# (push/deploy), Caddy on the second (relay/mau-relay-only.caddy, relay/deploy-ru). Deploy those
+# first for a server to serve it; a relay that serves no list still works, phones ask the others.
+cd "$(dirname "$0")"
+KEY=${MAU_RELAY_LIST_KEY_FILE:-$HOME/.config/mau/relay-list-key}
+LIST=../relay/relays.json
+GO=${GO:-$(command -v go || echo /opt/homebrew/bin/go)}
+SSH_OPTS=(-i "${SSH_KEY:-$HOME/.ssh/id_rsa}")
+tool() { "$GO" run ./relaylist "$@"; }
+# The relays in the list, one address a line.
+relays() { python3 -c 'import json,sys; [print(r["url"]) for r in json.load(open(sys.argv[1]))["relays"]]' "$LIST"; }
+LIST_KEY=$(sed -n 's/^pub const LIST_KEY: &str = "\([0-9a-f]*\)";$/\1/p' ../core/src/relays.rs)
+
+sign() {
+  [[ -f $KEY ]] || { echo "No key at $KEY: push/relays keygen (or MAU_RELAY_LIST_KEY_FILE)" >&2; exit 1; }
+  [[ $(tool pubkey "$KEY") == "$LIST_KEY" ]] || { echo "$KEY is not the key core/src/relays.rs trusts (LIST_KEY)" >&2; exit 1; }
+  DOC=$(mktemp)
+  trap 'rm -f "$DOC"' EXIT
+  tool sign "$KEY" "$LIST" > "$DOC"
+  tool verify "$LIST_KEY" "$DOC" > /dev/null
+}
+
+# What each of our relays serves; 0 if all serve $DOC (when set).
+show() {
+  local all=0
+  for url in $(relays); do
+    local got
+    got=$(curl --proto '=https' -fsS --max-time 10 "${url}mau-push/v1/relays" 2>&1) || { echo "$url: none ($got)"; all=1; continue; }
+    if [[ -n $DOC ]]; then
+      if [[ $got == "$(cat "$DOC")" ]]; then echo "$url: serves it"; else echo "$url: serves another list"; all=1; fi
+    else
+      local f; f=$(mktemp); printf '%s' "$got" > "$f"
+      echo "$url: $(tool verify "$LIST_KEY" "$f" 2>&1 | tr -d '\n ' )"
+      rm -f "$f"
+    fi
+  done
+  return $all
+}
+
+case $1 in
+  keygen)
+    tool keygen "$KEY"
+    echo "Public half above: put it into LIST_KEY in core/src/relays.rs (apps and hosts built after trust it)."
+    ;;
+  check)
+    sign
+    echo "Signed and checked: $(relays | tr '\n' ' ')"
+    ;;
+  publish)
+    sign
+    HOSTS=${MAU_RELAYS_HOSTS:-$MAU_DEPLOY_HOST $MAU_DEPLOY_HOST_RU}
+    [[ -n ${HOSTS// /} ]] || { echo "Set MAU_RELAYS_HOSTS (or MAU_DEPLOY_HOST and MAU_DEPLOY_HOST_RU)"; exit 1; }
+    for host in $HOSTS; do
+      # Staged in a directory of its own, then swapped in with a rename: a reader never sees half.
+      ssh "${SSH_OPTS[@]}" "$host" "set -e; d=\$(mktemp -d); trap 'rm -rf \"\$d\"' EXIT; cat > \"\$d/relays.json\"
+        sudo install -d -m 755 /opt/mau-relays
+        sudo install -m 644 \"\$d/relays.json\" /opt/mau-relays/relays.json.new
+        sudo mv -f /opt/mau-relays/relays.json.new /opt/mau-relays/relays.json" < "$DOC"
+      echo "$host: /opt/mau-relays/relays.json"
+    done
+    show || { echo "Not every relay serves the new list (deploy push/ and relay/deploy-ru first?)"; exit 1; }
+    ;;
+  show)
+    show || true
+    ;;
+  *)
+    sed -n '2,19p' "$(basename "$0")" | sed 's/^# \{0,1\}//'
+    exit 1
+    ;;
+esac
