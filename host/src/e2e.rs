@@ -842,7 +842,7 @@ async fn the_host_goes_down_our_list_and_back() {
     let timing = crate::relay::Timing { down_for: Duration::from_secs(2), check_back: Duration::from_secs(2), back_after: 1 };
     let ours = crate::relay::Ours::fixed(vec![a.relay(), b.relay(), c.relay()], timing);
     let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(dir.clone()).secret().unwrap(), Some(&a.relay()));
-    let backends = Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None };
+    let backends = Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None, codex_app: None };
     let host = crate::start_on(secret.clone(), crate::BindIp::Any, backends, dir.clone(), ours.clone()).await.unwrap();
     let on = |url: String| move |host: &crate::Host| host_relay(host).is_some_and(|u| u == url);
 
