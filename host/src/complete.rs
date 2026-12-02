@@ -118,8 +118,9 @@ static FILES: LazyLock<Mutex<HashMap<String, Arc<Mutex<Listing>>>>> = LazyLock::
 fn project_files(cwd: &str) -> Arc<Vec<String>> {
     let entry = {
         let mut all = FILES.lock().unwrap();
-        // Lists past their time are dead weight (one being made is kept).
-        all.retain(|_, l| l.try_lock().map_or(true, |l| l.at.is_some_and(|t| t.elapsed() < FRESH)));
+        // Lists past their time are dead weight (one being made is kept, and so is one not
+        // started yet: its maker has yet to lock it).
+        all.retain(|_, l| l.try_lock().map_or(true, |l| l.at.is_none_or(|t| t.elapsed() < FRESH)));
         all.entry(cwd.to_string()).or_default().clone()
     };
     let mut listing = entry.lock().unwrap_or_else(|e| e.into_inner());

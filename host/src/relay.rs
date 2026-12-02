@@ -120,6 +120,12 @@ impl Fallback {
         false
     }
 
+    /// A new endpoint (another network, or a move): on the first, it gets its full time.
+    /// The looks back from the second go on.
+    pub fn new_endpoint(&mut self) {
+        self.down_since = None;
+    }
+
     /// On a relay of the person's own: none of this applies.
     pub fn reset(&mut self) {
         *self = Fallback::new(self.timing);
@@ -291,6 +297,29 @@ mod tests {
         assert!(!f.checked(Reach::In));
         assert!(f.check_due(at(240)));
         assert!(f.checked(Reach::Denied), "turned away there is reached: the first decides");
+    }
+
+    #[test]
+    fn a_new_endpoint_gets_its_full_time_on_the_first() {
+        let t = Timing { down_for: Duration::from_secs(30), check_back: Duration::from_secs(60), back_after: 2 };
+        let mut f = Fallback::new(t);
+        let start = Instant::now();
+        let at = |s: u64| start + Duration::from_secs(s);
+        // The old endpoint's silence (a dead socket after a network change) does not count.
+        assert!(!f.on_first(at(0), Reach::NoAnswer));
+        f.new_endpoint();
+        assert!(!f.on_first(at(20), Reach::NoAnswer));
+        assert!(!f.on_first(at(49), Reach::NoAnswer));
+        assert!(f.on_first(at(50), Reach::NoAnswer));
+        // On the second, the looks back go on across new endpoints.
+        let mut f = Fallback::new(t);
+        assert!(!f.check_due(at(0)));
+        f.new_endpoint();
+        assert!(f.check_due(at(60)));
+        assert!(!f.checked(Reach::In));
+        f.new_endpoint();
+        assert!(f.check_due(at(120)));
+        assert!(f.checked(Reach::In), "twice in a row");
     }
 
     #[test]
