@@ -49,6 +49,10 @@ async fn main() -> Result<()> {
         .init();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let typed = std::env::args().next().is_some_and(|a| a.rsplit('/').next() == Some("mau"));
+    // Our relays as last fetched (`serve` keeps them fresh): what is ours, before anything asks.
+    if !matches!(args.first().map(String::as_str), Some("hook" | "claude" | "codex")) {
+        mau_core::relays::load_cache(&paths::config_dir());
+    }
     match args.as_slice() {
         [] if typed => anyhow::bail!(USAGE),
         [] => serve().await,
@@ -327,7 +331,7 @@ async fn relay_command(args: &[String]) -> Result<()> {
             mau_core::check_relay(&target, mau_core::RELAY_CHECK).await?;
             target
         }
-        // Ours: either of them will do (the host goes to the second while the first is out of reach).
+        // Ours: any of them will do (the host goes down the list while the first is out of reach).
         None => {
             eprintln!("checking Mau's relay…");
             relay::first_reachable(mau_core::our_relays()).await?
@@ -524,7 +528,7 @@ struct Shared {
     pairing: std::sync::Arc<pairing::Pairing>,
     config: PathBuf,
     relay: std::sync::Arc<tokio::sync::watch::Sender<Relay>>,
-    /// Our relays: the host on ours listens on the second while the first is out of reach.
+    /// Our relays: the host on ours listens on the next while the first is out of reach.
     ours: relay::Ours,
     kept: server::Kept,
 }
@@ -569,7 +573,7 @@ const LISTEN_RETRY: Duration = Duration::from_secs(5);
 
 /// Starts serving: the phone protocol, the session registry and push notifications.
 pub async fn start(secret: SecretKey, bind: BindIp, backends: sessions::Backends, config: PathBuf) -> Result<Host> {
-    start_on(secret, bind, backends, config, relay::Ours::built_in()).await
+    start_on(secret, bind, backends, config, relay::Ours::listed()).await
 }
 
 /// `start` with `ours` for our relays.
@@ -580,7 +584,7 @@ pub async fn start_on(secret: SecretKey, bind: BindIp, backends: sessions::Backe
     let push_key = secret.clone();
     let reg = sessions::Registry::new(backends);
     let push = push::Push::load(push_file, pairing.clone(), reg.transcripts.clone(), Some(push_key));
-    let first = relay::load(&config).unwrap_or_else(|| ours.first.clone());
+    let first = relay::load(&config).unwrap_or_else(|| ours.first());
     relay::warn_if_tokenless(&first);
     let ip = bind.now(None).await;
     eprintln!("UDP bound to {}", bind.describe(ip));
@@ -635,7 +639,7 @@ pub async fn start_on(secret: SecretKey, bind: BindIp, backends: sessions::Backe
         tokio::spawn(async move {
             while !stopped.load(std::sync::atomic::Ordering::Relaxed) {
                 tokio::time::sleep(RELAY_FILE_CHECK).await;
-                let now = relay::load(&shared.config).unwrap_or_else(|| shared.ours.first.clone());
+                let now = relay::load(&shared.config).unwrap_or_else(|| shared.ours.first());
                 // On ours, the host stays on whichever of them it is on.
                 shared.relay.send_if_modified(|r| if !shared.ours.same_place(r, &now) { *r = now; true } else { false });
             }
@@ -737,15 +741,15 @@ async fn watch_address(shared: Shared, stopped: std::sync::Arc<std::sync::atomic
     }
 }
 
-/// While the host is on ours: off to the second when the first has kept it out for a while,
-/// and back once the first lets it in again (`relay::Fallback`). It looks with its own identity,
-/// from an endpoint of its own. A relay of the person's own is left alone. A new endpoint (a
-/// move, or another network) gets its full time on the first.
+/// While the host is on ours: off to the next of ours that lets it in when its relay has kept
+/// it out for a while, and back to the first once that lets it in again (`relay::Fallback`); off
+/// a relay that left our list to the first of the list that lets it in. It looks with its own
+/// identity, from an endpoint of its own. A relay of the person's own is left alone. A new
+/// endpoint (a move, or another network) gets its full time.
 async fn keep_on_ours(shared: Shared, router: std::sync::Arc<tokio::sync::Mutex<Router>>, stopped: std::sync::Arc<std::sync::atomic::AtomicBool>) {
-    let Some(second) = shared.ours.second.clone() else { return };
-    let first = shared.ours.first.clone();
     let mut fallback = relay::Fallback::new(shared.ours.timing);
     let mut builds = 0;
+    let mut was: Option<Relay> = None;
     let go = |from: &Relay, to: &Relay| shared.relay.send_if_modified(|r| if r == from { *r = to.clone(); true } else { false });
     while !stopped.load(std::sync::atomic::Ordering::Relaxed) {
         tokio::time::sleep(FALLBACK_TICK).await;
@@ -760,27 +764,59 @@ async fn keep_on_ours(shared: Shared, router: std::sync::Arc<tokio::sync::Mutex<
             continue;
         }
         let current = shared.relay.borrow().clone();
-        if current == first {
+        if was.as_ref() != Some(&current) {
+            fallback.moved();
+            was = Some(current.clone());
+        }
+        if !shared.ours.contains(&current) {
+            fallback.reset();
+            continue;
+        }
+        let list = shared.ours.list();
+        let secret = &shared.secret;
+        if !shared.ours.is_listed(&current) {
+            // No longer ours to use: the first of the list that lets the host in.
+            if let Some(to) = relay::first_letting_in(&list, secret).await
+                && go(&current, &to)
+            {
+                eprintln!("{} left our relays: listening on {}", current.url, to.url);
+            }
+            continue;
+        }
+        let first = list[0].clone();
+        let others: Vec<Relay> = list.iter().filter(|r| !relay::same_relay(r, &current)).cloned().collect();
+        if relay::same_relay(&current, &first) {
+            if others.is_empty() {
+                continue;
+            }
             let state = mau_core::relay_state(router.lock().await.endpoint());
             // The endpoint may only be waiting out its reconnect backoff (the Mac was offline
             // a moment): a fresh look at the first, as a stranger (the host's own identity is the
             // endpoint's there), must find no answer too.
-            if fallback.on_first(std::time::Instant::now(), state)
+            if fallback.out_of_reach(std::time::Instant::now(), state)
                 && mau_core::reach_relay(&first, None, mau_core::RELAY_CHECK).await == mau_core::Reach::NoAnswer
-                && mau_core::reach_relay(&second, Some(shared.secret.clone()), mau_core::RELAY_CHECK).await == mau_core::Reach::In
-                && go(&first, &second)
+                && let Some(to) = relay::first_letting_in(&others, secret).await
+                && go(&current, &to)
             {
-                eprintln!("{} is out of reach: listening on {} until it is back", first.url, second.url);
+                eprintln!("{} is out of reach: listening on {} until it is back", first.url, to.url);
             }
-        } else if current == second {
-            if fallback.check_due(std::time::Instant::now())
-                && fallback.checked(mau_core::reach_relay(&first, Some(shared.secret.clone()), mau_core::RELAY_CHECK).await)
-                && go(&second, &first)
-            {
-                eprintln!("{} is back: listening there again", first.url);
-            }
-        } else {
-            fallback.reset();
+            continue;
+        }
+        if fallback.check_due(std::time::Instant::now())
+            && fallback.checked(mau_core::reach_relay(&first, Some(secret.clone()), mau_core::RELAY_CHECK).await)
+            && go(&current, &first)
+        {
+            eprintln!("{} is back: listening there again", first.url);
+            continue;
+        }
+        // Away from the first, its relay out of reach too: the next of ours that lets it in.
+        let state = mau_core::relay_state(router.lock().await.endpoint());
+        if fallback.out_of_reach(std::time::Instant::now(), state)
+            && mau_core::reach_relay(&current, None, mau_core::RELAY_CHECK).await == mau_core::Reach::NoAnswer
+            && let Some(to) = relay::first_letting_in(&others, secret).await
+            && go(&current, &to)
+        {
+            eprintln!("{} is out of reach too: listening on {}", current.url, to.url);
         }
     }
 }
@@ -793,10 +829,15 @@ async fn serve() -> Result<()> {
     // MAU_TMUX_SOCKET / MAU_NO_HERDR: a host that sees only a private tmux server (tests).
     let backends = local_backends();
     let dir = paths::config_dir();
+    // Our relays' list, fetched now and every few hours (kept in the config folder).
+    supervise("relay list", {
+        let dir = dir.clone();
+        move || mau_core::relays::keep(dir.clone())
+    });
     let host = start(load_or_create_key()?, BindIp::physical(), backends, dir.clone()).await?;
     eprintln!("waiting for the relay {}…", relay::describe(&relay::current(&dir)));
-    // On ours, the host may go to the second relay first (`keep_on_ours`): that takes longer.
-    let wait = if relay::load(&dir).is_none() && mau_core::fallback_relay().is_some() { Duration::from_secs(90) } else { Duration::from_secs(20) };
+    // On ours, the host may go to the next relay first (`keep_on_ours`): that takes longer.
+    let wait = if relay::load(&dir).is_none() && mau_core::our_relays().len() > 1 { Duration::from_secs(90) } else { Duration::from_secs(20) };
     let endpoint = tokio::time::timeout(wait, async {
         loop {
             let endpoint = host.endpoint().await;

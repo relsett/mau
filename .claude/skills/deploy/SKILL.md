@@ -14,7 +14,8 @@ user for the server (the relay and push server need it; the host release does no
 
 | Changed | Deploy | Who runs it |
 |---|---|---|
-| `relay/` | `relay/deploy` | every phone and Mac |
+| `relay/` | `relay/deploy` (the second: `relay/deploy-ru`) | every phone and Mac |
+| `relay/relays.json` (our relays) | `push/relays publish` | every phone and Mac, at their next fetch (6 h at most) |
 | `push/` | `push/deploy` (`DRY_RUN=1` first) | every Mac's alerts |
 | `host/` | `UPLOAD=1 scripts/release-host` (version bumped first) | everyone who runs the install line |
 | `android/`, `core/` | the same release: it carries `mau.apk` (host version and `versionCode` bumped first) | Android users who download it again |
@@ -37,6 +38,38 @@ DRY_RUN=1 push/deploy && push/deploy  # when push/ changed; keeps the APNs and F
 UPLOAD=1 scripts/release-host         # build, sign, notarize, publish the GitHub release host-v<version>
 (cd ../mau-develop && scripts/local-host)   # put develop's host back on this Mac (release-host rewrites dist/)
 ```
+
+## Our relays' list
+
+Ours are a list phones and hosts fetch from each of our relays
+(`https://<relay>/mau-push/v1/relays`, `core/src/relays.rs`): adding, moving or taking out a
+relay needs no app or host release. The list to publish is `relay/relays.json` (address with a
+trailing `/`, pinned IPv4, optionally a token: the list is public). It is signed with
+`~/.config/mau/relay-list-key` (Ed25519 seed, hex; never print, commit or copy it; keep a backup
+off this Mac, as for the host signing key); its public half is `LIST_KEY` in
+`core/src/relays.rs`, and `push/relays` stops if they differ. A lost key means a new `LIST_KEY`,
+merged and shipped in new apps and hosts before a list signed with the new key is taken.
+
+```sh
+set -a; source ~/.config/mau/release.env; set +a
+push/relays check                                 # sign relay/relays.json, check it; touches nothing
+MAU_DEPLOY_HOST_RU=user@relay-ru push/relays publish   # put it on both servers, check each relay serves it
+push/relays show                                  # what each of our relays serves now
+```
+
+`publish` writes `/opt/mau-relays/relays.json` on `MAU_DEPLOY_HOST` (the push server serves it)
+and `MAU_DEPLOY_HOST_RU` (Caddy serves it), or on each of `MAU_RELAYS_HOSTS`. The first time,
+deploy those first: `push/deploy` (the push server's route) and `relay/deploy-ru` (the Caddy
+route). Each publish is newer than the last (it is signed with the time), so phones take it.
+
+To add a relay: run it (`relay/deploy`, or `relay/deploy-ru` on a server shared with other
+sites, with its own `MAU_RELAY_DOMAIN`), give it a DNS name (in `~/home-vpn`, `dns/records` then
+`dns/apply`), check it lets a client in (`mau relay set https://<it>/ --token -` on a test host,
+then `mau relay reset`), add it to `relay/relays.json` in a pull request, then
+`push/relays publish` once it is merged. Order is preference: the host listens on the first and falls
+back down the list. To take one out, publish the list without it: hosts on it move to the
+first of the list, phones stop looking there once the host is elsewhere; keep it running until
+then (a day is plenty).
 
 The host's download is the GitHub release `host-v<version>` of this repository (`version` in
 `host/Cargo.toml`), marked latest, with the archives, their `.sha256` and `.sig`, and

@@ -73,6 +73,9 @@ final class AppModel {
             return
         }
         #endif
+        // Our relays: the list fetched last, then a fresh one every few hours (the core keeps it).
+        let relayList = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("relays")
+        startRelayList(dir: relayList.path)
         #if DEBUG
         // Tests pair with hosts of their own under an identity of their own: UI tests on the real
         // phone run in the owner's app, and forgetting a test host must leave the identity the
