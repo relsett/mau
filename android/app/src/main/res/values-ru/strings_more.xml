@@ -78,4 +78,5 @@
     <string name="guide_copy">Скопировать</string>
     <string name="send_to_computer">Отправить на компьютер</string>
     <string name="relay_not_kept">Не удалось сохранить реле. Попробуйте ещё раз.</string>
+    <string name="notifications_channel">Агенты</string>
 </resources>
