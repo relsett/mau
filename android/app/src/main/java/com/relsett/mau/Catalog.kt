@@ -1,7 +1,10 @@
 package com.relsett.mau
 
 import android.content.SharedPreferences
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.relsett.mau.core.AgentSpec
 import com.relsett.mau.core.Capabilities
 import com.relsett.mau.core.capabilitiesFromJson
@@ -27,6 +30,13 @@ class Catalog(
     /** By computer: "" the primary, else its 16 hex digits (`HostID`). Snapshot state: the screens follow it. */
     private val byHost = mutableStateMapOf<String, Capabilities>().apply { store?.load()?.let(::putAll) }
 
+    /** The demo's computer, while the demo runs: it stands in for every computer and is never kept, so it never replaces a real one's words. */
+    var demo by mutableStateOf<Capabilities?>(null)
+
+    /** What the reads see: the demo's alone while it runs, else every computer's. */
+    private val hosts: Map<String, Capabilities>
+        get() = demo?.let { mapOf("" to it) } ?: byHost
+
     fun set(c: Capabilities, host: String?) {
         val h = host ?: ""
         if (byHost[h] == c) return
@@ -41,14 +51,14 @@ class Catalog(
 
     /** Every computer's, the primary's first. */
     private val all: List<Capabilities>
-        get() = byHost.entries.sortedBy { if (it.key.isEmpty()) "" else "1" + it.key }.map { it.value }
+        get() = hosts.entries.sortedBy { if (it.key.isEmpty()) "" else "1" + it.key }.map { it.value }
 
     /** The agent as `host` knows it (null: the primary), else as any computer does. */
     fun agent(id: String, host: String?): AgentSpec? =
-        byHost[host ?: ""]?.agents?.firstOrNull { it.id == id } ?: all.firstNotNullOfOrNull { c -> c.agents.firstOrNull { it.id == id } }
+        hosts[host ?: ""]?.agents?.firstOrNull { it.id == id } ?: all.firstNotNullOfOrNull { c -> c.agents.firstOrNull { it.id == id } }
 
     /** The agents New Session can start on `host`, in its order. */
-    fun starting(host: String?): List<AgentSpec> = byHost[host ?: ""]?.agents.orEmpty().filter { it.starts }
+    fun starting(host: String?): List<AgentSpec> = hosts[host ?: ""]?.agents.orEmpty().filter { it.starts }
 
     /** What `key` says in the first of the phone's languages the computers have words in, else in English, else the key itself. */
     fun word(key: String): String {
