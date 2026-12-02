@@ -47,7 +47,7 @@
 </header>
 
 <h1>Privacy Policy</h1>
-<p class="muted">Effective December 1, 2026</p>
+<p class="muted">Effective December 2, 2026</p>
 
 <p>Mau is an iPhone and Apple Watch app that shows and controls the coding agents running on your
 Mac, together with <code>mau-host</code>, its companion program for the Mac. Mau has no accounts
@@ -80,8 +80,11 @@ public key with the times of its first and last connection and, once you buy the
 App Store’s transaction number and which of your devices (by public key) it covers. It never
 learns your name or Apple ID. A device without a license that hasn’t connected for 90 days is
 forgotten; a licensed one leaves its license after 365 days without a connection. If a purchase
-is refunded, its transaction number is kept, so that the refund holds. A relay of your own is
-free and never asks our server.</p>
+is refunded, its transaction number is kept, so that the refund holds. One license covers one
+person's devices: your Mac tells our server which phones (by public key) are paired with it, so
+that they share its license, and a license we give by hand is kept the same way, with when it
+ends. Each of our relays asks our server about a device by its public key alone, and remembers
+the answer for a day. A relay of your own is free and never asks our server.</p>
 <p>You can use a relay of your own instead (in the app, Settings → Relays). Then this traffic does not
 reach our relay at all, and what that relay sees is up to whoever runs it. Its address and
 token stay on your phone and your host.</p>

@@ -1,7 +1,11 @@
 [Unit]
 Description=Mau iroh relay
-After=network-online.target
+After=network-online.target mau-relay-access.service
 Wants=network-online.target
+# Who may connect is asked at the gate (relay/config.toml); relay/deploy installs it unless the
+# relay takes the shared token (MAU_RELAY_ACCESS=token). Wants=, not Requires=: the relay runs on
+# without it (and lets nobody in until it is back: Restart=always).
+Wants=mau-relay-access.service
 
 [Service]
 ExecStart=/opt/mau-relay/iroh-relay --config-path /opt/mau-relay/config.toml
