@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- The pairing code's QR. Without a camera, the code is pasted. -->
@@ -8,6 +9,8 @@
     <!-- Dictation. Without a microphone, there is the keyboard. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <!-- "Done" and "needs your answer", asked for when the first computer connects (Android 13+). -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- No backups: the phone's identities and what is kept of the sessions stay on this phone. -->
     <application
@@ -28,6 +31,28 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- What a notification opens: MainActivity, under a name other apps cannot start (Notifications.OPEN). -->
+        <activity-alias
+            android:name=".FromNotification"
+            android:exported="false"
+            android:targetActivity=".MainActivity" />
+        <!-- Pushes from the computers, sealed (MauMessagingService). -->
+        <service
+            android:name=".MauMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+        <!-- Firebase starts by hand (Push.start), and only in a build that has it; the FCM token
+             is asked for only when a computer is to get it. -->
+        <provider
+            android:name="com.google.firebase.provider.FirebaseInitProvider"
+            android:authorities="${applicationId}.firebaseinitprovider"
+            tools:node="remove" />
+        <meta-data
+            android:name="firebase_messaging_auto_init_enabled"
+            android:value="false" />
         <!-- A file you share or open in another app: the agents' files and the log, nothing else. -->
         <provider
             android:name="androidx.core.content.FileProvider"

@@ -18,12 +18,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
 /**
- * What every link takes from the phone besides its key: the relays. Never an address to bind
- * to behind a VPN, as on iOS: Android sends every socket of the app into the VPN, whatever
- * address it is bound to (unless the VPN lets apps bypass it), so the core's way around the
- * tunnel only lost the relay for a while.
+ * What every link takes from the phone besides its key: the relays, and the keys the computers
+ * seal pushes with (null: no push, as in the demo and tests). Never an address to bind to behind
+ * a VPN, as on iOS: Android sends every socket of the app into the VPN, whatever address it is
+ * bound to (unless the VPN lets apps bypass it), so the core's way around the tunnel only lost
+ * the relay for a while.
  */
-class LinkSetup(val relays: RelayList?) {
+class LinkSetup(val relays: RelayList?, val pushKeys: PushKeys? = null) {
     companion object {
         val NONE = LinkSetup(null)
     }
@@ -125,10 +126,10 @@ class Connection(
             return true to old
         }
         val bridge = Bridge(this)
+        val pushKey = setup.pushKeys?.let { keys -> Tickets.host(ticket)?.let(keys::key) }
         val mau = try {
-            // No push key yet (push comes with FCM). A code that names a relay of the list
-            // without its token takes the list's.
-            Mau(setup.relays?.complete(ticket) ?: ticket, key, null, null, setup.relays?.all ?: emptyList(), bridge)
+            // A code that names a relay of the list without its token takes the list's.
+            Mau(setup.relays?.complete(ticket) ?: ticket, key, pushKey, null, setup.relays?.all ?: emptyList(), bridge)
         } catch (e: Exception) {
             pairingError.value = PairingError.NotACode
             return false to null
@@ -145,6 +146,7 @@ class Connection(
         // Whether the computer before was lost says nothing about this one.
         resetLost()
         setState(ConnState.Connecting)
+        pushToken?.let { mau.registerPush(it, Push.ENV) }
         onConnect()
         return true to old
     }
@@ -220,6 +222,24 @@ class Connection(
         val key = SecretStore.newKey()
         if (!secrets.write(key, account)) throw SecretStore.Unavailable(IllegalStateException("not written"))
         return key
+    }
+
+    // Push (ios/App/Connection.swift)
+
+    /** This phone's FCM token, given to the computer with every connection (the core gives it again after each reconnect). */
+    var pushToken: String? = null
+        private set
+
+    /** Gives the computer this phone's push token (now, if linked, and with every connection from now on). */
+    fun registerPush(token: String) {
+        if (token == pushToken) return
+        pushToken = token
+        mau?.registerPush(token, Push.ENV)
+    }
+
+    /** Lets computer `host`'s push key go (it is forgotten, or no longer the one paired). */
+    fun forgetPushKey(host: String) {
+        setup.pushKeys?.forget(host)
     }
 
     /** The key under `account`, if there is one (for leaving). */

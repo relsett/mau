@@ -58,10 +58,11 @@ class ExtraHost(
         this.ticket = ticket
     }
 
-    /** Lets it go: the link, its key, its cache. */
+    /** Lets it go: the link, its keys, its cache. */
     fun forget() {
         connection.disconnect()
         connection.forgetIdentity()
+        connection.forgetPushKey(host)
         storage?.wipe()
     }
 

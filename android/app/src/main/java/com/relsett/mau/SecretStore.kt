@@ -70,6 +70,10 @@ class SecretStore(private val dir: File, private val sealer: Sealer) {
         }
     }
 
+    /** The accounts whose names start with `prefix`. */
+    fun accounts(prefix: String): List<String> =
+        dir.list()?.filter { it.startsWith(prefix) && !it.endsWith(".tmp") }?.sorted() ?: emptyList()
+
     private fun file(account: String): File {
         require(account.isNotEmpty() && account.all { it.isLetterOrDigit() || it == '.' || it == '-' || it == '_' }) { "account name" }
         return File(dir, account)

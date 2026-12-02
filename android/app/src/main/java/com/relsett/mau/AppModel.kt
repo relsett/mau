@@ -197,7 +197,7 @@ class AppModel(
         if (!connected) {
             if (switching != null) {
                 // The identity of the computer switched to until now went: back to the old one.
-                if (current != null && current.mac != back.storage?.mac) current.wipe()
+                if (current != null && current.mac != back.storage?.mac) letGo(current)
                 rollBack(timeout = false)
                 pairingError.value = PairingError.NotACode
                 return
@@ -209,7 +209,7 @@ class AppModel(
             return
         }
         // A third code while switching: the computer switched to until now is given up.
-        if (switching != null && current != null && current.mac != back.storage?.mac && current.mac != mac) current.wipe()
+        if (switching != null && current != null && current.mac != back.storage?.mac && current.mac != mac) letGo(current)
         switching = if (handOver) back.copy(link = old) else back
         repairing.value = false
         switchTimeout?.cancel()
@@ -241,7 +241,7 @@ class AppModel(
                     rollBack(timeout = false)
                     return
                 }
-                if (back.storage?.mac != list.storage?.mac) back.storage?.wipe()
+                if (back.storage?.mac != list.storage?.mac) back.storage?.let(::letGo)
                 connection.ticket.value?.let(::keep)
                 // The old computer is asked to forget the phone (best effort, as by Forget).
                 back.link?.let { link -> scope.launch { leave(link) } }
@@ -259,7 +259,7 @@ class AppModel(
         list.use(back.storage)
         primaryList = null
         publish()
-        if (refused?.mac != back.storage?.mac) refused?.wipe()
+        if (refused?.mac != back.storage?.mac) refused?.let(::letGo)
         back.link?.let { it.stop(); it.close() }
         connection.dropNextIdentity()
         if (back.ticket != null) connection.connect(back.ticket) else connection.disconnect()
@@ -284,7 +284,9 @@ class AppModel(
         val host = Tickets.host(ticket) ?: ""
         // A test's other computers too have identities of their own, apart from the owner's.
         val account = if (testMode) "phone-key.test.$host" else ExtraHost.account(host)
-        return ExtraHost(ticket, name, Connection(platform?.secrets, scope, account, LinkSetup(relays)), storage(host))
+        val c = Connection(platform?.secrets, scope, account, LinkSetup(relays, pushKeys))
+        pushToken?.let(c::registerPush)
+        return ExtraHost(ticket, name, c, storage(host))
     }
 
     /** Links a computer besides the primary: its list joins the merged one, the backend sends its sessions' requests to it. */
@@ -464,8 +466,10 @@ class AppModel(
     fun forget() {
         switchTimeout?.cancel()
         val back = switching
-        if (back != null && back.storage?.mac != list.storage?.mac) back.storage?.wipe()
+        if (back != null && back.storage?.mac != list.storage?.mac) back.storage?.let(::letGo)
         switching = null
+        // What it seals from now on (it may never hear that the phone left) opens nowhere here.
+        (connection.ticket.value?.let(Tickets::host) ?: list.storage?.mac)?.let(connection::forgetPushKey)
         // Both computers while switching: the one to go back to, and the one switched to.
         val links = listOfNotNull(connection.detach(), back?.link)
         scope.launch { links.map { async { leave(it) } }.awaitAll() }
@@ -656,8 +660,12 @@ class AppModel(
     val path: StateFlow<List<String>> = _path
     /** The session on screen. */
     val visible: String? get() = _path.value.lastOrNull()
+    /** The session whose screen is the one on top, with nothing over it (Files, Settings…); null otherwise. Read by the messaging service too. */
+    @Volatile var onTop: String? = null
     /** Sessions to open, asked for from outside the screens (a test's MAU_DEMO_OPEN): the screens open them and set it back to null. */
     val toOpen = MutableStateFlow<List<String>?>(null)
+    /** A session to open by itself over the list (a notification tapped), as `toOpen`. */
+    val toOpenAlone = MutableStateFlow<String?>(null)
     init {
         // The files list (SessionFilesScreen) reads the live chat; the demo's seeds before its chat plays.
         val seeds = chatOf
@@ -739,6 +747,7 @@ class AppModel(
     private fun watchLink(c: Connection, host: String?) {
         c.onConnect = {
             for (id in watched) if (HostID.host(id) == host) startWatch(store(id))
+            pushesOnConnect()
         }
         c.onDown = {
             awake.remove(host)
@@ -934,6 +943,12 @@ class AppModel(
 
     private fun storage(mac: String): MacStorage? = platform?.let { MacStorage(mac, it.storageRoot) }
 
+    /** A primary computer given up (another took its place, or it never let the phone in): its data and its push key go. */
+    private fun letGo(storage: MacStorage) {
+        storage.wipe()
+        connection.forgetPushKey(storage.mac)
+    }
+
     /** Keeps the primary's ticket for the next launch. */
     private fun keep(ticket: String) {
         keptPrimary = ticket
@@ -979,6 +994,51 @@ class AppModel(
         connection.connect(ticket)
     }
 
+    // Notifications (ios/App/Connection.swift: requestPush, didRegister)
+
+    /** The keys computers seal pushes with; null where there is no push (the demo, tests, a build without Firebase). */
+    private var pushKeys: PushKeys? = null
+    /** Whether notifications may show now (the permission, and Mau's switch in Settings). */
+    private var notificationsAllowed: () -> Boolean = { false }
+    private var pushToken: String? = null
+    /** The screen asks whether Mau may notify (Android 13+). Once, as iOS does: when a computer first connects (on iOS, the primary; here any, so a phone left with only other computers is asked too). */
+    val askNotifications = MutableStateFlow(false)
+
+    private fun pushesOnConnect() {
+        if (pushKeys == null) return
+        if (!prefs.notificationsAsked && android.os.Build.VERSION.SDK_INT >= 33 && !notificationsAllowed()) askNotifications.value = true
+        else refreshPush()
+    }
+
+    /** The screen is asking: not again. */
+    fun askingNotifications() {
+        prefs.notificationsAsked = true
+        askNotifications.value = false
+    }
+
+    /** Every computer gets this phone's token, when notifications may show (iOS registers only once they are allowed). */
+    fun refreshPush() {
+        if (pushKeys == null || !notificationsAllowed()) return
+        Push.token(::pushTokenChanged)
+    }
+
+    fun pushTokenChanged(token: String) {
+        if (pushKeys == null || !notificationsAllowed()) return
+        pushToken = token
+        connection.registerPush(token)
+        _extras.value.forEach { it.connection.registerPush(token) }
+    }
+
+    /** A notification was tapped: its session opens over the list. `host`: the computer whose key opened it. */
+    fun openFromNotification(host: String, session: String) {
+        val id = notificationTarget(host, session) ?: return
+        if (onTop != id) toOpenAlone.value = id
+    }
+
+    /** The id here of session `session` of computer `host` (16 hex); null for a computer no longer paired. */
+    fun notificationTarget(host: String, session: String): String? =
+        notificationTarget(host, session, connection.ticket.value?.let(Tickets::host) ?: list.storage?.mac, _extras.value.map { it.host })
+
     // App life
 
     fun wake() {
@@ -987,6 +1047,8 @@ class AppModel(
         relays.ready()
         _extras.value.forEach { if (it.connection.wake()) awoke(it.host) }
         if (connection.wake()) awoke(null)
+        // Notifications may have been turned on in Settings meanwhile.
+        refreshPush()
     }
 
     fun didEnterBackground() {
@@ -1012,6 +1074,14 @@ class AppModel(
 
     companion object {
         const val ADMISSION_MS = 30_000L
+
+        /** The primary's sessions keep their ids, another computer's are qualified with it (`HostID`); a computer not paired has none. */
+        fun notificationTarget(host: String, session: String, primary: String?, others: List<String>): String? = when {
+            session.isEmpty() -> null
+            host == primary -> session
+            host in others -> HostID.qualify(session, host)
+            else -> null
+        }
 
         /** The demo's second computer (MAU_DEMO_HOSTS): a code nobody has. */
         const val DEMO_HOST_TICKET = "mau1:5e7e5e7e5e7e5e7e" + "000000000000000000000000000000000000000000000000"
@@ -1062,13 +1132,17 @@ class AppModel(
             // phone they run in the owner's app, and forgetting a test host must leave the
             // identity the owner's computer knows.
             val relays = RelayList(platform.secrets)
-            val connection = Connection(platform.secrets, scope, if (launch.testMode) "phone-key.test" else "phone-key", LinkSetup(relays))
+            // A test's launch gets no pushes: they are the owner's app's.
+            val pushKeys = if (Push.configured && !launch.isTest) PushKeys(platform.secrets) else null
+            val connection = Connection(platform.secrets, scope, if (launch.testMode) "phone-key.test" else "phone-key", LinkSetup(relays, pushKeys))
             val m = AppModel(
                 connection, SessionList(), LiveBackend(connection), platform, scope, launch.testMode, launch.admissionMs ?: ADMISSION_MS,
                 relays, prefs,
             )
             m.describe = { it.sayFor(context) }
             m.testPhoto = launch.testPhoto
+            m.pushKeys = pushKeys
+            m.notificationsAllowed = { Push.allowed(context) }
             // Attachments of messages that never went and are gone from every outbox.
             val unsent = listOf(MacStorage.root(noBackup), java.io.File(noBackup, "test-macs")).map(MacStorage::unsentUploads)
             if (unsent.none { it == null }) Uploads.prune(unsent.flatMap { it!! }.toSet())

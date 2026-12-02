@@ -234,12 +234,20 @@ private fun SessionsOnScreen(model: AppModel, nav: NavHostController) {
     val stack by nav.currentBackStack.collectAsState()
     LaunchedEffect(stack) {
         model.showing(stack.filter { it.destination.route == Routes.SESSION }.mapNotNull { it.arguments?.getString("id") })
+        model.onTop = stack.lastOrNull()?.takeIf { it.destination.route == Routes.SESSION }?.arguments?.getString("id")
     }
     val toOpen by model.toOpen.collectAsState()
     LaunchedEffect(toOpen) {
         val ids = toOpen ?: return@LaunchedEffect
         model.toOpen.value = null
         for (id in ids) nav.navigate(Routes.session(id))
+    }
+    // A notification's session takes the place of whatever was open over the list (iOS's path = [id]).
+    val alone by model.toOpenAlone.collectAsState()
+    LaunchedEffect(alone) {
+        val id = alone ?: return@LaunchedEffect
+        model.toOpenAlone.value = null
+        nav.navigate(Routes.session(id)) { popUpTo(Routes.SESSIONS) }
     }
 }
 
