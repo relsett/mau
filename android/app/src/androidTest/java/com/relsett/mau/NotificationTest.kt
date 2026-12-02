@@ -77,6 +77,14 @@ class NotificationTest {
             compose.waitUntil(10_000) { Ui.model(*demo) { it.visible } == session }
             assertTrue((Ui.context.applicationContext as MauApplication).onScreen(alert))
             assertFalse("another session's is shown", (Ui.context.applicationContext as MauApplication).onScreen(alert.copy(session = "tmux:%1")))
+
+            // A screen over it (here a subagent's): the session is no longer what shows, and a tap brings it back on top.
+            Ui.model(*demo) { it.toOpen.value = listOf("$session#toolu_demo") }
+            compose.waitUntil(10_000) { Ui.model(*demo) { it.onTop } == "$session#toolu_demo" }
+            assertFalse((Ui.context.applicationContext as MauApplication).onScreen(alert))
+            Notifications.show(Ui.context, alert)
+            posted(alert)!!.notification.contentIntent.send()
+            compose.waitUntil(10_000) { Ui.model(*demo) { it.onTop } == session }
             manager.cancel(alert.tag, 1)
         }
     }

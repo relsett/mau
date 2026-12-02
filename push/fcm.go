@@ -2,7 +2,7 @@ package main
 
 // Android phones get their alerts through Firebase Cloud Messaging (HTTP v1), as env "fcm".
 // The request is the same as for APNs; what goes to Google is less: a data message with the
-// sealed part ("e") and the category, nothing else. No title, no text, no session or thread:
+// sealed part ("e"), nothing else. No title, no text, no category, no session or thread:
 // the app opens the sealed part itself and builds the notification from it, and shows nothing
 // of a message it cannot open. A data message (not a "notification" one) is what lets it.
 //
@@ -41,10 +41,6 @@ const (
 	// What an access token lasts when Google does not say (it says 3600 s).
 	fcmTokenDefault = time.Hour
 )
-
-// The categories an Android alert may name (host/src/push.rs `alert_request`); anything else
-// goes out without one.
-var fcmCategories = map[string]bool{"mau.ask": true, "mau.reply": true, "mau.plain": true}
 
 type fcmSender struct {
 	project  string
@@ -179,10 +175,9 @@ func (f *fcmSender) reset() {
 // send delivers one alert. A token FCM says is gone or not this app's comes back as 410, as
 // APNs' Unregistered does, so the Mac drops it; any other failure keeps FCM's status.
 func (f *fcmSender) send(ctx context.Context, req sendRequest) (int, string, error) {
+	// Not even the category: it would tell Google a question from a finished turn (the app
+	// reads what it needs from the sealed part).
 	data := map[string]string{"e": sealedText(req.Data)}
-	if fcmCategories[req.Category] {
-		data["category"] = req.Category
-	}
 	// "high": a message the phone shows as a notification may wake it from Doze.
 	body, _ := json.Marshal(map[string]any{"message": map[string]any{
 		"token": req.Token, "data": data, "android": map[string]any{"priority": "high"},
@@ -231,6 +226,7 @@ func fcmReason(resp *http.Response) string {
 	var e struct {
 		Error struct {
 			Status  string `json:"status"`
+			Message string `json:"message"`
 			Details []struct {
 				Type       string `json:"@type"`
 				ErrorCode  string `json:"errorCode"`
@@ -248,6 +244,11 @@ func fcmReason(resp *http.Response) string {
 		}
 	}
 	if code == "INVALID_ARGUMENT" {
+		// "The registration token is not a valid FCM registration token": often with no
+		// field named. What we send besides is fixed, so this is about the token.
+		if strings.Contains(strings.ToLower(e.Error.Message), "registration token") {
+			return "INVALID_TOKEN"
+		}
 		for _, d := range e.Error.Details {
 			for _, v := range d.Violations {
 				if v.Field == "message.token" {
