@@ -69,6 +69,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.relsett.mau.AppModel
+import com.relsett.mau.Catalog
 import com.relsett.mau.Format
 import com.relsett.mau.R
 import com.relsett.mau.core.AgentModel
@@ -92,9 +93,6 @@ data class NewSessionPreset(
     val host: String? = null,
 )
 
-/** The agents New Session starts, as their segmented control shows them. */
-private val agents = listOf("claude" to "Claude", "codex" to "Codex", "omp" to "Oh My Pi")
-
 /**
  * New Session (ios/App/NewSessionView.swift): the computer, the agent, a folder (recent ones, or
  * any through the browser), the model, the Herdr space, a first message; or a past conversation
@@ -112,14 +110,14 @@ fun NewSessionScreen(model: AppModel, preset: NewSessionPreset, close: () -> Uni
 
     // The computer it starts on: "" for the primary, else another's 16 hex digits.
     var host by remember { mutableStateOf(preset.host ?: if (ticket == null) extras.firstOrNull()?.host ?: "" else "") }
-    var agent by remember { mutableStateOf(model.prefs.newSessionAgent) }
+    /** The agent last started; the computer's first when it has not that one. */
+    var savedAgent by remember { mutableStateOf(model.prefs.newSessionAgent) }
     var folders by remember { mutableStateOf<List<String>?>(null) }
     var loadFailed by remember { mutableStateOf<String?>(null) }
     var folder by remember { mutableStateOf<String?>(null) }
     var spaces by remember { mutableStateOf<List<Space>>(emptyList()) }
     /** null: where the folder already runs; "new": a new space; else a space's id. */
     var space by remember { mutableStateOf<String?>(null) }
-    var models by remember { mutableStateOf<List<AgentModel>>(emptyList()) }
     var modelPick by remember { mutableIntStateOf(0) }
     var past by remember { mutableStateOf<List<PastSession>>(emptyList()) }
     var prompt by remember { mutableStateOf("") }
@@ -135,9 +133,12 @@ fun NewSessionScreen(model: AppModel, preset: NewSessionPreset, close: () -> Uni
     val done = remember { mutableSetOf<Loads>() }
 
     val chosenHost = host.ifEmpty { null }
-    val modelsHere = models.filter { it.agent == agent }
+    /** The agents the chosen computer starts, in its order. */
+    val agents = Catalog.shared.starting(chosenHost)
+    val agent = if (agents.any { it.id == savedAgent }) savedAgent else agents.firstOrNull()?.id ?: savedAgent
+    val modelsHere = agents.firstOrNull { it.id == agent }?.models.orEmpty()
     // The chosen agent's model; one it no longer offers counts as the default.
-    val chosenModel = remember(agent, models, modelPick) { model.prefs.newSessionModel(agent).takeIf { m -> modelsHere.any { it.id == m } } ?: "" }
+    val chosenModel = remember(agent, modelsHere, modelPick) { model.prefs.newSessionModel(agent).takeIf { m -> modelsHere.any { it.id == m } } ?: "" }
 
     suspend fun loadFolders() {
         loadFailed = null
@@ -163,14 +164,14 @@ fun NewSessionScreen(model: AppModel, preset: NewSessionPreset, close: () -> Uni
         folders = null
         folder = null
         spaces = emptyList()
-        models = emptyList()
         past = emptyList()
         space = null
         done.clear()
         coroutineScope {
             launch { loadFolders() }
             launch { past = model.recent(); done += Loads.PAST }
-            launch { models = model.agentModels(); done += Loads.MODELS }
+            // The agents and their models as the computer has them now.
+            launch { if (model.refreshCapabilities(chosenHost)) done += Loads.MODELS }
             launch {
                 val s = model.spaces()
                 if (chosenHost == preset.host) space = preset.space
@@ -186,7 +187,7 @@ fun NewSessionScreen(model: AppModel, preset: NewSessionPreset, close: () -> Uni
         val h = chosenHost
         coroutineScope {
             launch { loadFolders() }
-            if (models.isEmpty() && Loads.MODELS in done) launch { model.agentModels().let { if (model.newSessionHost == h) models = it } }
+            if (Loads.MODELS !in done) launch { if (model.refreshCapabilities(h)) done += Loads.MODELS }
             if (spaces.isEmpty() && Loads.SPACES in done) launch {
                 val s = model.spaces()
                 if (model.newSessionHost != h) return@launch
@@ -288,18 +289,19 @@ fun NewSessionScreen(model: AppModel, preset: NewSessionPreset, close: () -> Uni
                 }
             }
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().testTag("agent")) {
-                agents.forEachIndexed { i, (id, name) ->
+                agents.forEachIndexed { i, a ->
+                    val id = a.id
                     SegmentedButton(
                         selected = agent == id,
                         onClick = {
-                            agent = id
+                            savedAgent = id
                             model.prefs.newSessionAgent = id
                         },
                         shape = SegmentedButtonDefaults.itemShape(i, agents.size),
                         modifier = Modifier.testTag("agent-$id"),
                         colors = raisedSegment(),
                         icon = {},
-                    ) { Text(name, maxLines = 1) }
+                    ) { Text(Catalog.shared.word(a.name), maxLines = 1) }
                 }
             }
             Section(stringResource(R.string.folder)) { FolderRows(folders, folder, loadFailed, pick = { folder = it }, other = { browsing.add("") }, retry = { reload++ }) }
@@ -355,7 +357,7 @@ fun NewSessionScreen(model: AppModel, preset: NewSessionPreset, close: () -> Uni
         ) {
             startFailed?.let { Text(it, Modifier.testTag("start-error"), color = p.danger, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center) }
             // Not while a past conversation is being picked up: that would make two sessions.
-            Button(::start, Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("start"), enabled = folder != null && !starting && resuming == null) {
+            Button(::start, Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("start"), enabled = folder != null && agent.isNotEmpty() && !starting && resuming == null) {
                 if (starting) {
                     CircularProgressIndicator(Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
                 } else {

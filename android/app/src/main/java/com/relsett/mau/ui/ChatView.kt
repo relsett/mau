@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.dp
 import com.relsett.mau.AppModel
 import com.relsett.mau.Block
 import com.relsett.mau.ChatFollow
+import com.relsett.mau.Catalog
 import com.relsett.mau.HostID
 import com.relsett.mau.Markdown
 import com.relsett.mau.R
@@ -102,8 +103,8 @@ fun ChatView(
     val working = store.status == Status.WORKING
     val lost by model.lostFlow(store.id).collectAsState()
     val sessions by model.sessions.collectAsState()
-    // Claude runs "! command" in its shell mode; the other agents would take it as words.
-    val runs = sessions.firstOrNull { it.id == store.id }?.agent == "claude"
+    // The agent runs "! command" in its shell (Claude Code); the others would take it as words.
+    val runs = sessions.firstOrNull { it.id == store.id }?.agent?.let { Catalog.shared.agent(it, HostID.host(store.id))?.shell } == true
     // Spinners only for work the computer reports now, not for its last word before the link dropped.
     val live = working && !lost
     val empty = blocks.isEmpty() && !working && store.outbox.isEmpty()

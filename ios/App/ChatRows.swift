@@ -90,8 +90,9 @@ struct OutgoingBubble: View {
                     Text(store.status == .working ? "Queued" : "Sent")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
-                    // Claude can take it right away.
-                    if store.status == .working && model.info(store.id)?.agent == "claude" {
+                    // Some agents take it right away (Claude Code).
+                    if store.status == .working, let agent = model.info(store.id)?.agent,
+                       Catalog.shared.agent(agent, on: HostID.split(store.id).host)?.sendNow == true {
                         Button { model.sendNow(store) } label: {
                             Label("Send now", systemImage: "bolt.fill")
                                 .font(.footnote.weight(.semibold))

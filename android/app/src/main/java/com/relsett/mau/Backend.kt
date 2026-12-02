@@ -1,6 +1,6 @@
 package com.relsett.mau
 
-import com.relsett.mau.core.AgentModel
+import com.relsett.mau.core.Capabilities
 import com.relsett.mau.core.CancelToken
 import com.relsett.mau.core.ChatItem
 import com.relsett.mau.core.Completion
@@ -49,8 +49,8 @@ interface Backend {
     suspend fun rename(session: String, title: String)
     suspend fun close(session: String)
     suspend fun folders(): List<String>
-    /** The models the agents on `host` start with (null: the primary). */
-    suspend fun agentModels(host: String?): List<AgentModel>
+    /** What `host`'s agents and holders are, their models and their words (null: the primary). */
+    suspend fun capabilities(host: String?): Capabilities
     suspend fun spaces(): List<Space>
     suspend fun dir(path: String): Dir
     suspend fun recent(): List<PastSession>
@@ -155,7 +155,7 @@ class LiveBackend(private val connection: Connection) : Backend {
     }
 
     override suspend fun folders(): List<String> = mau(newSessionHost).folders()
-    override suspend fun agentModels(host: String?): List<AgentModel> = mau(host).agentModels()
+    override suspend fun capabilities(host: String?): Capabilities = mau(host).capabilities()
     override suspend fun spaces(): List<Space> = mau(newSessionHost).spaces()
     override suspend fun dir(path: String): Dir = mau(newSessionHost).dir(path)
     override suspend fun recent(): List<PastSession> = mau(newSessionHost).recent()

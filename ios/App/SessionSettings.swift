@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// The session's settings: its whole title, Claude's mode, the model, and the context. One
-/// way to choose (the segmented control), and the sheet stays open while you change things.
+/// The session's settings: its whole title, the context, the agent's mode, the model and the
+/// effort, as far as its computer says the agent has them (`AgentSpec`). One way to choose
+/// each, and the sheet stays open while you change things.
 struct SessionSettings: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -15,10 +16,22 @@ struct SessionSettings: View {
     @State private var failure: Failure?
     /// A model asked for and not yet reported back by the agent.
     @State private var askedModel: String?
-    /// What Codex and Oh My Pi offer on the session's computer.
-    @State private var offered: [AgentModel] = []
 
-    private static let models = ["fable", "opus", "sonnet", "haiku"]
+    /// A few short names fit a segmented control (Claude's "Opus"), others get a list of
+    /// their own: how they fit the screen, not which agent it is.
+    static func segmented(_ models: [AgentModel]) -> Bool {
+        !models.isEmpty && models.count <= 4 && models.allSatisfy { $0.name.count <= 8 }
+    }
+
+    private var spec: AgentSpec? { Catalog.shared.agent(agent, on: HostID.split(store.id).host) }
+    /// The models it can switch to mid-session.
+    private var offered: [AgentModel] {
+        guard let spec, spec.switchModel != nil else { return [] }
+        return spec.models.filter { Self.plain($0.id) }
+    }
+    /// The model and effort wait for the end of the turn.
+    private var waits: Bool { spec?.idleOnly == true && store.status == .working }
+    private var efforts: [Named] { spec?.effortCommand == nil ? [] : spec?.efforts ?? [] }
 
     var body: some View {
         NavigationStack {
@@ -37,15 +50,15 @@ struct SessionSettings: View {
                 if let c = store.meta?.contextPct {
                     Section {
                         Meter(title: Text("Context"), used: c, note: nil)
-                        if agent == "claude" || agent == "codex" {
-                            Button("Compact") { model.send("/compact", to: store) }
+                        if let compact = spec?.compact {
+                            Button("Compact") { model.send(compact, to: store) }
                         }
                     }
                 }
-                if agent == "claude" {
+                if let modes = spec?.modes, !modes.isEmpty {
                     Section {
-                        Picker(selection: Binding(get: { store.meta?.mode ?? "default" }, set: setMode)) {
-                            ForEach(ClaudeMode.allCases) { m in Text(m.title).tag(m.rawValue) }
+                        Picker(selection: Binding(get: { store.meta?.mode ?? modes[0].id }, set: setMode)) {
+                            ForEach(modes, id: \.id) { m in Text(verbatim: Catalog.shared.word(m.name)).tag(m.id) }
                         } label: { EmptyView() }
                         .pickerStyle(.segmented)
                         .disabled(switching != nil)
@@ -58,11 +71,14 @@ struct SessionSettings: View {
                     } footer: {
                         if let failed { Text(verbatim: failed).foregroundStyle(Palette.danger) }
                     }
+                }
+                if Self.segmented(offered) {
                     Section {
-                        Picker(selection: Binding(get: { askedModel ?? currentModel ?? "" }, set: setModel)) {
-                            ForEach(Self.models, id: \.self) { m in Text(verbatim: m.capitalized).tag(m) }
+                        Picker(selection: Binding(get: { askedModel ?? running ?? "" }, set: switchModel)) {
+                            ForEach(offered, id: \.id) { m in Text(verbatim: m.name).tag(m.id) }
                         } label: { EmptyView() }
                         .pickerStyle(.segmented)
+                        .disabled(waits)
                         .accessibilityIdentifier("model")
                     } header: {
                         HStack {
@@ -70,23 +86,21 @@ struct SessionSettings: View {
                             if askedModel != nil { Loader(size: 12) }
                         }
                     }
-                    Section { effort }
                 }
-                if agent == "codex" || agent == "omp" {
-                    // Codex takes `/model` only between turns.
+                if (!offered.isEmpty && !Self.segmented(offered)) || !efforts.isEmpty {
                     Section {
-                        if !offered.isEmpty {
+                        if !offered.isEmpty && !Self.segmented(offered) {
                             NavigationLink {
-                                ModelList(models: offered, selection: Binding(get: { askedModel ?? offeredModel ?? "" }, set: switchModel), withDefault: false)
+                                ModelList(models: offered, selection: Binding(get: { askedModel ?? running ?? "" }, set: switchModel), withDefault: false)
                             } label: {
-                                LabeledContent("Model", value: offered.first { $0.id == (askedModel ?? offeredModel) }?.name ?? store.meta?.model ?? "")
+                                LabeledContent("Model", value: offered.first { $0.id == (askedModel ?? running) }?.name ?? store.meta?.model ?? "")
                             }
-                            .disabled(store.status == .working)
+                            .disabled(waits)
                             .accessibilityIdentifier("model")
                         }
-                        effort.disabled(store.status == .working)
+                        if !efforts.isEmpty { effort.disabled(waits) }
                     } footer: {
-                        if store.status == .working { Text("The model and effort can be changed once the agent is done.") }
+                        if waits { Text("The model and effort can be changed once the agent is done.") }
                     }
                 }
             }
@@ -109,36 +123,19 @@ struct SessionSettings: View {
                 }
             }
             .failureAlert($failure)
-            .onChange(of: currentModel) { _, now in if now == askedModel { askedModel = nil } }
-            .onChange(of: offeredModel) { _, now in if now == askedModel { askedModel = nil } }
-            .task {
-                guard agent == "codex" || agent == "omp" else { return }
-                offered = await model.agentModels(for: store.id).filter { $0.agent == agent && Self.plain($0.id) }
-            }
-        }
-    }
-
-    /// "opus" for "Opus 5.5", "fable" for "Fable 5.2".
-    private var currentModel: String? {
-        let m = store.meta?.model?.lowercased() ?? ""
-        return Self.models.first { m.hasPrefix($0) }
-    }
-
-    private func setModel(_ m: String) {
-        guard m != currentModel else { return }
-        askedModel = m
-        model.send("/model \(m)", to: store)
-        Task {
-            try? await Task.sleep(for: .seconds(8))
-            askedModel = nil
+            .onChange(of: running) { _, now in if now == askedModel { askedModel = nil } }
+            // The models of the session's computer as they are now (Oh My Pi's change).
+            .task { await model.refreshCapabilities(on: HostID.split(store.id).host) }
         }
     }
 
     /// How hard the agent thinks, from the next turn on.
     private var effort: some View {
         Menu {
-            ForEach(["low", "medium", "high", "max"], id: \.self) { e in
-                Button(LocalizedStringKey(e.capitalized)) { model.send(Self.effortCommand(agent, e), to: store) }
+            ForEach(efforts, id: \.id) { e in
+                Button(Catalog.shared.word(e.name)) {
+                    if let command = spec?.effortCommand { model.send(AgentSpec.fill(command, e.id), to: store) }
+                }
             }
         } label: {
             HStack {
@@ -150,22 +147,20 @@ struct SessionSettings: View {
         .accessibilityIdentifier("effort")
     }
 
-    /// Codex sets it through `/model` (the model stays as it is), Claude and Oh My Pi have
-    /// `/effort`.
-    static func effortCommand(_ agent: String, _ level: String) -> String {
-        agent == "codex" ? "/model --reasoning=\(level)" : "/effort \(level)"
-    }
-
-    private var offeredModel: String? { Self.running(store.meta?.model, in: offered) }
+    /// The offered model the agent runs.
+    private var running: String? { Self.running(store.meta?.model, in: offered) }
 
     /// The offered model the agent runs, by the name the header shows. Codex names its slug;
     /// of Oh My Pi's selector the host keeps the last part ("deepseek-v4.1-flash" for
     /// "openrouter/deepseek/deepseek-v4.1-flash"), a Claude model's in Claude's words
-    /// ("Opus 5.5" for "anthropic/claude-opus-5-5").
+    /// ("Opus 5.5" for "anthropic/claude-opus-5-5", and for Claude Code's own "opus").
     static func running(_ shown: String?, in models: [AgentModel]) -> String? {
         guard let shown, !shown.isEmpty else { return nil }
         let last = { (id: String) in String(id.split(separator: "/").last ?? Substring(id)) }
-        return (models.first { $0.id == shown } ?? models.first { last($0.id) == shown || pretty(last($0.id)) == shown })?.id
+        let lower = shown.lowercased()
+        return (models.first { $0.id == shown }
+            ?? models.first { last($0.id) == shown || pretty(last($0.id)) == shown }
+            ?? models.first { lower.hasPrefix($0.id.lowercased() + " ") || lower == $0.id.lowercased() })?.id
     }
 
     /// The host's `pretty_model`: "claude-opus-5-5" is "Opus 5.5", other names stay.
@@ -186,13 +181,18 @@ struct SessionSettings: View {
         !id.isEmpty && !id.hasPrefix("-") && id.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "-._/~:".contains($0)) }
     }
 
-    /// Both take a model by name in the middle of a session: Codex's `/model` (without one it
-    /// opens a menu), Oh My Pi's `/switch` (its `/model` always opens the menu). The agent
-    /// reports the new model with its next reply; until then the sheet shows the one asked for.
+    /// The agent reports the new model with its next reply (Claude Code at once); until then
+    /// the sheet shows the one asked for.
     private func switchModel(_ id: String) {
-        guard !id.isEmpty, id != (askedModel ?? offeredModel) else { return }
+        guard !id.isEmpty, id != (askedModel ?? running), let command = spec?.switchModel else { return }
         askedModel = id
-        model.send(agent == "omp" ? "/switch \(id)" : "/model \(id)", to: store)
+        model.send(AgentSpec.fill(command, id), to: store)
+        // One that changes it at once and has not after a while did not take it.
+        guard spec?.idleOnly == false else { return }
+        Task {
+            try? await Task.sleep(for: .seconds(8))
+            if askedModel == id { askedModel = nil }
+        }
     }
 
     private func setMode(_ mode: String) {

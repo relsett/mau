@@ -8,7 +8,6 @@ import android.os.Handler
 import android.os.Looper
 import com.relsett.mau.core.ConnState
 import com.relsett.mau.core.Mau
-import com.relsett.mau.core.AgentModel
 import com.relsett.mau.core.Dir
 import com.relsett.mau.core.MauException
 import com.relsett.mau.core.PastSession
@@ -111,6 +110,7 @@ class AppModel(
         connection.onState = { state ->
             admission(state)
             confirmed(null, state)
+            capabilitiesOnline(null, state)
         }
         // The host moved to another relay: the next launch looks for it there.
         connection.onTicket = { t ->
@@ -301,6 +301,7 @@ class AppModel(
         c.onState = {
             hostState(host, it)
             confirmed(host, it)
+            capabilitiesOnline(host, it)
         }
         watchLink(c, host)
         c.onTicket = { t ->
@@ -445,6 +446,7 @@ class AppModel(
         }
         h.connection.onSessions = {}
         h.connection.onState = {}
+        Catalog.shared.forget(h.host)
         saveHosts()
         publish()
     }
@@ -588,8 +590,27 @@ class AppModel(
         }
 
     suspend fun folders(): List<String> = offMain { backend.folders() }
-    /** The models New Session's computer offers. */
-    suspend fun agentModels(): List<AgentModel> = orNone { val host = newSessionHost; offMain { backend.agentModels(host) } }
+    /** The computers asked for their capabilities since their link came up ("" the primary). */
+    private val capsAsked = mutableSetOf<String>()
+
+    /** A computer's link is up: it is asked what its agents and holders are, once per link. */
+    private fun capabilitiesOnline(host: String?, state: ConnState) {
+        if (state !is ConnState.Online || !capsAsked.add(host ?: "")) return
+        scope.launch { if (!refreshCapabilities(host)) capsAsked.remove(host ?: "") }
+    }
+
+    /**
+     * Asks `host` (null: the primary) for its agents, models and holders; the screens draw them
+     * from `Catalog`. New Session and Session settings ask again for fresh models.
+     */
+    suspend fun refreshCapabilities(host: String?): Boolean = try {
+        val c = offMain { backend.capabilities(host) }
+        Catalog.shared.set(c, host)
+        true
+    } catch (e: Exception) {
+        if (e is kotlinx.coroutines.CancellationException) throw e
+        false
+    }
     /** Herdr's spaces, for opening a new session in one; empty without Herdr. */
     suspend fun spaces(): List<Space> = orNone { offMain { backend.spaces() } }
     /** The folders in `path` on the computer ("" = home). */
@@ -750,6 +771,7 @@ class AppModel(
             pushesOnConnect()
         }
         c.onDown = {
+            capsAsked.remove(host ?: "")
             awake.remove(host)
             for (s in list.stores.loaded) if (s.fresh && HostID.host(s.id) == host) s.fresh = false
         }
@@ -837,9 +859,10 @@ class AppModel(
                 }
                 val text = (listOf(o.text) + remote).filter { it.isNotEmpty() }.joinToString("\n\n")
                 offMain { backend.send(text, s.id, o.sentMs ?: System.currentTimeMillis()) }
-                // Claude and Codex write a chat, even if it is not there yet (a new session is listed as theirs from the start).
+                // An agent whose chat the computer reads writes one, even if it is not there yet (a new session is listed as theirs from the start).
                 val known = info(s.id)
-                list.stores.current(s).delivered(id, chatless = known?.let { !it.hasChat && it.agent !in setOf("claude", "codex") } ?: true)
+                val chats = known?.let { Catalog.shared.agent(it.agent, HostID.host(s.id))?.chat } ?: false
+                list.stores.current(s).delivered(id, chatless = known?.let { !it.hasChat && !chats } ?: true)
                 Uploads.delivered(images)
                 Delivery.Delivered
             } catch (e: Exception) {
@@ -899,7 +922,8 @@ class AppModel(
             if (e is kotlinx.coroutines.CancellationException) throw e
         }
         if (!word.startsWith("/")) return emptyList()
-        return Composing.slashCommands(agent).filter { it.startsWith(word.lowercase()) && it != word }
+        val usual = Catalog.shared.agent(agent, HostID.host(s.id))?.commands.orEmpty()
+        return usual.filter { it.startsWith(word.lowercase()) && it != word }
             .map { com.relsett.mau.core.Completion(it, it, "") }
     }
 
@@ -934,10 +958,6 @@ class AppModel(
     fun loadFull(idx: ULong, s: SessionStore) {
         scope.launch { runCatching { offMain { backend.item(idx, s.id) } }.getOrNull()?.let(s::replace) }
     }
-
-    /** The models the agents on the session's computer can switch to. */
-    suspend fun agentModels(session: String): List<com.relsett.mau.core.AgentModel> =
-        orNone { offMain { backend.agentModels(HostID.host(session)) } }
 
     // Kept across launches
 
@@ -1107,6 +1127,8 @@ class AppModel(
             setDebugLogging(kept.verboseLog)
             // A test's launch (in the owner's app, on the owner's phone) remembers nothing of its own.
             val prefs = if (launch.isTest) Prefs(null) else kept
+            // A test's launch keeps no computer's capabilities of its own either.
+            Catalog.shared = Catalog(if (launch.isTest) null else Catalog.Prefs(context.getSharedPreferences("mau", Context.MODE_PRIVATE)))
             Trace.start(context, launch.trace)
             RemoteImages.dir = java.io.File(context.cacheDir, "remote-images")
             Uploads.root = java.io.File(context.noBackupFilesDir, "uploads")

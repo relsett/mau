@@ -18,10 +18,10 @@ struct NewSessionView: View {
     var preset = Preset()
     let onStart: (String) -> Void
 
-    @AppStorage("newSessionAgent") private var agent = "claude"
+    /// The agent last started; the computer's first when it has not that one.
+    @AppStorage("newSessionAgent") private var savedAgent = ""
     @State private var folders: [String]?
     @State private var spaces: [Space] = []
-    @State private var models: [AgentModel] = []
     /// The model each agent starts with ("" = its own default), remembered.
     @AppStorage("newSessionModels") private var savedModels = "{}"
     /// nil: where the folder already runs, else a new space.
@@ -56,10 +56,8 @@ struct NewSessionView: View {
                     }
                 }
                 Section {
-                    Picker(selection: $agent) {
-                        Text(verbatim: "Claude").tag("claude")
-                        Text(verbatim: "Codex").tag("codex")
-                        Text(verbatim: "Oh My Pi").tag("omp")
+                    Picker(selection: Binding(get: { agent }, set: { savedAgent = $0 })) {
+                        ForEach(agents, id: \.id) { a in Text(verbatim: Catalog.shared.word(a.name)).tag(a.id) }
                     } label: { EmptyView() }
                     .pickerStyle(.segmented)
                     .controlSize(.large)
@@ -179,7 +177,6 @@ struct NewSessionView: View {
                     folders = nil
                     folder = nil
                     spaces = []
-                    models = []
                     past = []
                     space = nil
                 }
@@ -194,7 +191,14 @@ struct NewSessionView: View {
         }
     }
 
-    private var modelsHere: [AgentModel] { models.filter { $0.agent == agent } }
+    /// The agents the chosen computer starts.
+    private var agents: [AgentSpec] { Catalog.shared.starting(on: chosenHost) }
+
+    private var agent: String {
+        agents.contains { $0.id == savedAgent } ? savedAgent : agents.first?.id ?? savedAgent
+    }
+
+    private var modelsHere: [AgentModel] { agents.first { $0.id == agent }?.models ?? [] }
 
     /// The chosen agent's model; one it no longer offers counts as the default.
     private var modelBinding: Binding<String> {
@@ -287,7 +291,7 @@ struct NewSessionView: View {
             }
             .glassButton(prominent: true)
             // Not while a past conversation is being picked up: that would make two sessions.
-            .disabled(folder == nil || starting || resuming != nil)
+            .disabled(folder == nil || agent.isEmpty || starting || resuming != nil)
             .accessibilityIdentifier("start")
         }
         .padding(.horizontal)
@@ -323,11 +327,9 @@ struct NewSessionView: View {
         past = recent
     }
 
+    /// The agents and their models as the computer has them now.
     private func loadModels() async {
-        guard models.isEmpty else { return }
-        let m = await model.agentModels()
-        guard !Task.isCancelled else { return }
-        models = m
+        await model.refreshCapabilities(on: chosenHost)
     }
 
     /// `host`: the computer they are asked of (nil: the Mac); the preset's space is its own.

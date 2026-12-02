@@ -213,7 +213,7 @@ private struct UsageCard: View {
         VStack(spacing: 6) {
             ForEach(agents, id: \.self) { agent in
                 HStack(spacing: 6) {
-                    Text(verbatim: agent == "codex" ? "Codex" : "Claude")
+                    Text(verbatim: agent)
                         .font(.caption2.weight(.semibold))
                     Spacer(minLength: 4)
                     ForEach(usage.filter { $0.agent == agent }, id: \.label) { u in

@@ -98,6 +98,7 @@ struct WatchSessions: Codable, Sendable, Equatable {
         var lastMs: Int64
     }
     struct Usage: Codable, Sendable, Equatable, Hashable {
+        /// The agent's name as the phone shows it.
         var agent: String
         var label: String
         var used: Double
