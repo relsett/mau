@@ -157,7 +157,8 @@ for u in mau-relay.service mau-relay-cert.path mau-relay-cert.service; do
   sed "s|@CERT_DIR@|$CERT_DIR|g; s|@DOMAIN@|$DOMAIN|g" $u | "${SSH[@]}" "sudo tee /etc/systemd/system/$u >/dev/null"
 done
 # The gate (push/access.go, built here for linux/amd64): binary, where it asks and with what
-# secret (root-only), unit; up before the relay asks it. With token, stopped and left alone.
+# secret (root-only), unit; up before the relay asks it. With token, taken away after the relay
+# restarts on the token (below).
 if [[ $ACCESS != token ]]; then
   BUILD=$(mktemp -d)
   trap 'rm -rf "$BUILD"' EXIT
@@ -175,12 +176,16 @@ if [[ $ACCESS != token ]]; then
     [[ $i == 10 ]] && { echo "The gate did not start"; "${SSH[@]}" "sudo journalctl --namespace=mau -u mau-relay-access -n 20 --no-pager"; exit 1; }
     sleep 1
   done
-else
-  "${SSH[@]}" "sudo systemctl disable --now mau-relay-access.service >/dev/null 2>&1 || true"
 fi
 "${SSH[@]}" "sudo sh -c 'cat > /opt/mau-relay/config.toml.new && mv -f /opt/mau-relay/config.toml.new /opt/mau-relay/config.toml'" <<< "$CONFIG"
 "${SSH[@]}" "sudo systemctl daemon-reload && sudo systemctl enable --now mau-relay-cert.path >/dev/null 2>&1 \
   && sudo systemctl enable mau-relay.service >/dev/null 2>&1 && sudo systemctl restart mau-relay.service"
+# With the token, the gate goes once the relay no longer asks it: its unit too, or the relay's
+# Wants= would start it again.
+if [[ $ACCESS == token ]]; then
+  "${SSH[@]}" "sudo systemctl disable --now mau-relay-access.service >/dev/null 2>&1 || true
+    sudo rm -f /etc/systemd/system/mau-relay-access.service && sudo systemctl daemon-reload"
+fi
 
 # 4. Firewall: udp/7842 for QUIC address discovery.
 if [[ -n $ONLY ]]; then

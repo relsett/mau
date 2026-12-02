@@ -5,7 +5,8 @@ package main
 // service's RuntimeDirectory (/run/mau-push, mode 0700), which only this service and root
 // reach: whoever can grant has root on the server already. push/license runs them over ssh:
 //
-//	POST /grant  {"id":"<device hex>","until":"2027-06-30"}  (until left out: for good)
+//	POST /grant  {"id":"<device hex>","until":"2027-06-30"}  (until left out: for good; for a
+//	             device already in a grant's group, that grant's end, the whole group's)
 //	POST /revoke {"id":"<device hex, or a grant's id>"}
 //	GET  /list[?id=<device hex, or a license's id>]
 //
@@ -88,7 +89,12 @@ func (s *server) admin(w http.ResponseWriter, r *http.Request) {
 		}
 		s.state.save()
 		log.Printf("license %s granted to %s %s", license, short(req.ID), ends(until))
-		fmt.Fprintf(w, "%s: %s, %s\n", short(req.ID), license, ends(until))
+		n := 0
+		if v := s.state.licenses(license); len(v) == 1 {
+			n = len(v[0].Devices)
+		}
+		// A device in a group under a grant: the whole group's grant changes, and says so.
+		fmt.Fprintf(w, "%s: %s, %s (its group: %d device(s))\n", short(req.ID), license, ends(until), n)
 	case r.URL.Path == "/revoke" && r.Method == http.MethodPost:
 		if req.ID == "" {
 			fail(http.StatusBadRequest, "revoke what? a device id or a grant's id")
