@@ -22,6 +22,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -33,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -41,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import com.relsett.mau.AppModel
 import com.relsett.mau.HostRef
 import com.relsett.mau.R
+import com.relsett.mau.RelayStanding
 import com.relsett.mau.core.Relay
 import com.relsett.mau.core.RelayCheck
 import com.relsett.mau.core.checkRelay
@@ -53,8 +56,9 @@ import kotlinx.coroutines.withContext
 
 /**
  * Settings → Relays (RelaysView in ios/App/Relays.swift): the relays the phone knows, adding one
- * (checked from the phone first), removing one, ours too (and putting it back), and which relay
- * each computer listens on: picking another asks it to move, and the phone follows.
+ * (checked from the phone first), removing one, ours too (and putting it back), where the phone
+ * stands with ours (`MauRelaySection`), and which relay each computer listens on: picking another
+ * asks it to move, and the phone follows.
  */
 @Composable
 fun RelaysScreen(model: AppModel, back: () -> Unit) {
@@ -120,6 +124,7 @@ fun RelaysScreen(model: AppModel, back: () -> Unit) {
                 SettingRow(stringResource(R.string.add_mau_relay), Modifier.testTag("restore-mau-relay"), color = p.accent, onClick = { list.add(Relay(list.ours, null)) })
             }
         }
+        if (!state.hidesOurs && model.usesOurRelay) MauRelaySection(model)
         if (hosts.isNotEmpty()) {
             Section(stringResource(R.string.computers)) {
                 hosts.forEachIndexed { i, h ->
@@ -157,6 +162,35 @@ fun RelaysScreen(model: AppModel, back: () -> Unit) {
             text = { Text(message) },
             confirmButton = { TextButton({ failure = null }) { Text(stringResource(R.string.relay_ok)) } },
         )
+    }
+}
+
+/**
+ * Where the phone stands with our relay (RelayLicenseSection on iOS, without the purchase: Android
+ * has none). Its trial, its license (a grant, or a computer's it is paired with), or the trial
+ * over, with the free way on. Nothing until the server has answered.
+ */
+@Composable
+private fun MauRelaySection(model: AppModel) {
+    val context = LocalContext.current
+    val standing by model.license.collectAsState()
+    LaunchedEffect(Unit) { model.refreshLicense() }
+    val phase = RelayStanding.of(standing, System.currentTimeMillis() / 1000) ?: return
+    val text = when (phase) {
+        RelayStanding.Licensed -> stringResource(R.string.relay_licensed)
+        RelayStanding.NotStarted -> stringResource(R.string.relay_not_started)
+        is RelayStanding.Trial -> pluralStringResource(R.plurals.relay_trial_days, phase.daysLeft, phase.daysLeft)
+        RelayStanding.LastDay -> stringResource(R.string.relay_last_day)
+        RelayStanding.Over -> stringResource(R.string.relay_trial_over)
+    }
+    Section(stringResource(R.string.mau_relay)) {
+        SettingRow(text, Modifier.testTag("relay-standing"))
+        if (phase == RelayStanding.Over) {
+            Divider()
+            SettingRow(stringResource(R.string.relay_own_free), Modifier.testTag("relay-own-guide"), color = LocalPalette.current.accent, onClick = {
+                Outside.open(context, RelayStanding.OWN_RELAY_GUIDE)
+            })
+        }
     }
 }
 

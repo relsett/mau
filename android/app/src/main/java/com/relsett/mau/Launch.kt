@@ -43,6 +43,8 @@ data class Launch(
     val open: List<String> = emptyList(),
     /** MAU_TEST_PHOTO=1: the composer has a picture attached (the photo picker is another app's). */
     val testPhoto: Boolean = false,
+    /** MAU_DEMO_LICENSE=trial|lastday|over|licensed: where the phone stands with our relays (`RelayStanding.pretend`). */
+    val demoLicense: String? = null,
 ) {
     /** A test's launch: a model of its own, never the one kept. */
     val isTest: Boolean get() = this != Launch()
@@ -75,6 +77,7 @@ data class Launch(
                 demoFlags = DEMO_FLAGS.filter { on("MAU_DEMO_$it") }.toSet(),
                 open = intent.getStringExtra("MAU_DEMO_OPEN")?.split('/')?.filter { it.isNotEmpty() } ?: emptyList(),
                 testPhoto = on("MAU_TEST_PHOTO"),
+                demoLicense = intent.getStringExtra("MAU_DEMO_LICENSE"),
             )
         }
     }
