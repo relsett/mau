@@ -1098,6 +1098,11 @@ async fn run(inner: Arc<Inner>) {
                 if relay_failures >= per_relay && inner.relay_count() > 1 {
                     relay_turn += 1;
                     relay_failures = 0;
+                    // Not on any relay we know of: our list may have changed meanwhile (the host
+                    // follows a new one at once), so ask for it again (`relays::nudge`).
+                    if relay_turn % inner.relay_count() == 0 {
+                        crate::relays::nudge();
+                    }
                 }
                 tokio::select! {
                     _ = tokio::time::sleep(jittered(backoff)) => backoff = (backoff * 2).min(BACKOFF_LAST),

@@ -750,6 +750,8 @@ async fn keep_on_ours(shared: Shared, router: std::sync::Arc<tokio::sync::Mutex<
     let mut fallback = relay::Fallback::new(shared.ours.timing);
     let mut builds = 0;
     let mut was: Option<Relay> = None;
+    // On a relay that left our list, none of the list let it in: when it looks again.
+    let mut leave_again: Option<std::time::Instant> = None;
     let go = |from: &Relay, to: &Relay| shared.relay.send_if_modified(|r| if r == from { *r = to.clone(); true } else { false });
     while !stopped.load(std::sync::atomic::Ordering::Relaxed) {
         tokio::time::sleep(FALLBACK_TICK).await;
@@ -766,6 +768,7 @@ async fn keep_on_ours(shared: Shared, router: std::sync::Arc<tokio::sync::Mutex<
         let current = shared.relay.borrow().clone();
         if was.as_ref() != Some(&current) {
             fallback.moved();
+            leave_again = None;
             was = Some(current.clone());
         }
         if !shared.ours.contains(&current) {
@@ -775,11 +778,15 @@ async fn keep_on_ours(shared: Shared, router: std::sync::Arc<tokio::sync::Mutex<
         let list = shared.ours.list();
         let secret = &shared.secret;
         if !shared.ours.is_listed(&current) {
-            // No longer ours to use: the first of the list that lets the host in.
-            if let Some(to) = relay::first_letting_in(&list, secret).await
-                && go(&current, &to)
-            {
-                eprintln!("{} left our relays: listening on {}", current.url, to.url);
+            // No longer ours to use: the first of the list that lets the host in; if none does,
+            // it stays where it is and looks again after `check_back`.
+            if leave_again.is_some_and(|t| std::time::Instant::now() < t) {
+                continue;
+            }
+            match relay::first_letting_in(&list, secret).await {
+                Some(to) if go(&current, &to) => eprintln!("{} left our relays: listening on {}", current.url, to.url),
+                Some(_) => {}
+                None => leave_again = Some(std::time::Instant::now() + shared.ours.timing.check_back),
             }
             continue;
         }

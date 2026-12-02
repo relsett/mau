@@ -399,8 +399,30 @@ pub enum Round {
     Nothing,
 }
 
+/// How often `keep` looks at the clock: the fetches go by the wall clock, which goes on while
+/// the computer or the phone sleeps (a timer of tokio's does not).
+const TICK: Duration = Duration::from_secs(5 * 60);
+/// A nudge fetches at once, but not more often than this.
+const NUDGE_GAP: Duration = Duration::from_secs(10 * 60);
+
+static NUDGE: LazyLock<tokio::sync::Notify> = LazyLock::new(tokio::sync::Notify::new);
+
+/// A host on ours was not found on any of ours: the list may be new. `keep` fetches it now
+/// (once per `NUDGE_GAP` at most).
+pub fn nudge() {
+    NUDGE.notify_one();
+}
+
+/// Whether a round is due: `last` was at `then` and found `round`; `nudged` asks for one sooner.
+fn due(now: std::time::SystemTime, then: std::time::SystemTime, round: &Round, nudged: bool) -> bool {
+    // A clock set back counts as time gone by.
+    let gone = now.duration_since(then).unwrap_or(REFRESH);
+    gone >= if round == &Round::Nothing { RETRY } else { REFRESH } || nudged && gone >= NUDGE_GAP
+}
+
 /// Keeps the list fresh for good: the one kept in `dir` first, then a round now and every
-/// `REFRESH` (`RETRY` after one that found nothing), each newer list kept in `dir`.
+/// `REFRESH` of wall-clock time (`RETRY` after one that found nothing, sooner when nudged),
+/// each newer list kept in `dir`.
 pub async fn keep(dir: PathBuf) {
     let key = list_key();
     STORE.load(&dir, &key);
@@ -409,7 +431,17 @@ pub async fn keep(dir: PathBuf) {
         if round == Round::Newer {
             STORE.save(&dir);
         }
-        tokio::time::sleep(if round == Round::Nothing { RETRY } else { REFRESH }).await;
+        let then = std::time::SystemTime::now();
+        let mut nudged = false;
+        loop {
+            tokio::select! {
+                _ = tokio::time::sleep(TICK) => {}
+                _ = NUDGE.notified() => nudged = true,
+            }
+            if due(std::time::SystemTime::now(), then, &round, nudged) {
+                break;
+            }
+        }
     }
 }
 
@@ -490,6 +522,20 @@ mod tests {
         assert_eq!(pin("example.com"), None);
         // Fetched from each of them.
         assert_eq!(sources(), ["https://relay.driftstatic.com/mau-push/v1/relays", "https://relay-ru.driftstatic.com/mau-push/v1/relays"]);
+    }
+
+    #[test]
+    fn the_list_is_fetched_again_by_the_wall_clock() {
+        let t0 = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        assert!(!due(at(REFRESH.as_secs() - 1), t0, &Round::Same, false));
+        assert!(due(at(REFRESH.as_secs()), t0, &Round::Newer, false));
+        // Sooner when the last round reached no one, or when a host was not found (not too often).
+        assert!(due(at(RETRY.as_secs()), t0, &Round::Nothing, false));
+        assert!(!due(at(NUDGE_GAP.as_secs() - 1), t0, &Round::Same, true));
+        assert!(due(at(NUDGE_GAP.as_secs()), t0, &Round::Same, true));
+        // A clock set back: time gone by.
+        assert!(due(t0, at(60), &Round::Same, false));
     }
 
     #[test]
