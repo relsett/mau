@@ -16,6 +16,17 @@ final class RelaysTests: XCTestCase {
         XCTAssertEqual(list.all.map(\.url), [defaultRelayUrl()])
     }
 
+    /// Our two relays are one row: the core looks for a host on ours on both, and a code that
+    /// names the second is a code for ours.
+    func testOurSecondRelayIsOurs() {
+        let list = RelayList(account: nil)
+        XCTAssertEqual(list.all.map(\.url), [defaultRelayUrl()])
+        let plain = "mau1:\(id)-\(secret)"
+        let second = Relay(url: "https://relay-ru.driftstatic.com/", token: nil)
+        XCTAssertEqual(ticketWithRelay(ticket: plain, relay: second), plain)
+        XCTAssertNil(ticketRelay(ticket: "\(plain)?relay=https%3A%2F%2Frelay-ru.driftstatic.com%2F"))
+    }
+
     func testOwnRelaysAreKeptOnceByAddress() {
         let list = RelayList(account: nil)
         XCTAssertTrue(list.add(Relay(url: "relay.example.com:8443", token: " t1 ")))
