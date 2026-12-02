@@ -418,7 +418,11 @@ impl State {
 }
 
 pub(super) async fn run(app: Weak<CodexApp>, mut events: mpsc::UnboundedReceiver<Event>) {
-    let mut refresh = tokio::time::interval(Duration::from_secs(2));
+    // The first refresh comes with `Connected`; a tick at once would ask a second time.
+    let mut refresh = tokio::time::interval_at(
+        tokio::time::Instant::now() + Duration::from_secs(2),
+        Duration::from_secs(2),
+    );
     refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! {
@@ -1763,6 +1767,24 @@ mod tests {
         request
     }
 
+    /// The next `method` request; a periodic catalog refresh that comes first (a slow runner)
+    /// is answered with `catalog`.
+    async fn request_after_refreshes(
+        socket: &mut TestSocket,
+        method: &str,
+        catalog: Value,
+    ) -> Value {
+        loop {
+            let request = recv_json(socket).await;
+            if request["method"] == "thread/list" && method != "thread/list" {
+                result(socket, &request, catalog.clone()).await;
+                continue;
+            }
+            assert_eq!(request["method"], method);
+            return request;
+        }
+    }
+
     async fn result(socket: &mut TestSocket, request: &Value, value: Value) {
         send_json(
             socket,
@@ -2386,9 +2408,19 @@ mod tests {
             let list = request(&mut socket, "thread/list").await;
             result(&mut socket, &list, json!({"data":[], "nextCursor":null})).await;
             server_listed.notify_one();
-            let start = request(&mut socket, "thread/start").await;
+            let start = request_after_refreshes(
+                &mut socket,
+                "thread/start",
+                json!({"data":[], "nextCursor":null}),
+            )
+            .await;
             result(&mut socket, &start, json!({"thread":thread("new")})).await;
-            let turn = request(&mut socket, "turn/start").await;
+            let turn = request_after_refreshes(
+                &mut socket,
+                "turn/start",
+                json!({"data":[], "nextCursor":null}),
+            )
+            .await;
             result(&mut socket, &turn, json!({"turn":{"id":"turn-1"}})).await;
             send_json(&mut socket, json!({
                 "jsonrpc":"2.0", "id":"ask", "method":"item/fileChange/requestApproval",
@@ -2398,7 +2430,12 @@ mod tests {
             server_asked.notify_one();
             server_replayed.notified().await;
             // The index has not listed the new thread yet: the next refresh misses it.
-            let list = request(&mut socket, "thread/list").await;
+            let list = request_after_refreshes(
+                &mut socket,
+                "thread/list",
+                json!({"data":[], "nextCursor":null}),
+            )
+            .await;
             result(&mut socket, &list, json!({"data":[], "nextCursor":null})).await;
             send_json(
                 &mut socket,
@@ -2409,7 +2446,12 @@ mod tests {
             )
             .await;
             // The first request after the turn is the release: replay sent nothing.
-            let released = request(&mut socket, "thread/unsubscribe").await;
+            let released = request_after_refreshes(
+                &mut socket,
+                "thread/unsubscribe",
+                json!({"data":[], "nextCursor":null}),
+            )
+            .await;
             assert_eq!(released["params"]["threadId"], "new");
             result(&mut socket, &released, json!({})).await;
         });
@@ -2451,9 +2493,19 @@ mod tests {
             let list = request(&mut socket, "thread/list").await;
             result(&mut socket, &list, json!({"data":[], "nextCursor":null})).await;
             server_listed.notify_one();
-            let start = request(&mut socket, "thread/start").await;
+            let start = request_after_refreshes(
+                &mut socket,
+                "thread/start",
+                json!({"data":[], "nextCursor":null}),
+            )
+            .await;
             result(&mut socket, &start, json!({"thread":thread("empty")})).await;
-            let released = request(&mut socket, "thread/unsubscribe").await;
+            let released = request_after_refreshes(
+                &mut socket,
+                "thread/unsubscribe",
+                json!({"data":[], "nextCursor":null}),
+            )
+            .await;
             assert_eq!(released["params"]["threadId"], "empty");
             result(&mut socket, &released, json!({})).await;
         });
