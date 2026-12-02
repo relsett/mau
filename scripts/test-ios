@@ -17,7 +17,7 @@ trap cleanup EXIT
 cargo build -q -p mau-host
 mkdir -p "$WORK/project"
 tmux -L $SOCK new-session -d -s fake -c "$WORK/project" "$FAKE"
-MAU_CLAUDE_TMP=/private/tmp/claude-fake MAU_CODEX_SESSIONS=$WORK/codex MAU_CONFIG_DIR=$WORK MAU_UPLOADS_DIR=$WORK/.config/mau/uploads MAU_CLAUDE_STATUS=$WORK/status MAU_CLAUDE_HOOKS=$WORK/hooks MAU_TMUX_SOCKET=$SOCK MAU_NO_HERDR=1 MAU_AGENT_COMMAND="$FAKE" \
+MAU_CLAUDE_TMP=/private/tmp/claude-fake MAU_CODEX_SESSIONS=$WORK/codex MAU_CONFIG_DIR=$WORK MAU_UPLOADS_DIR=$WORK/.config/mau/uploads MAU_CLAUDE_STATUS=$WORK/status MAU_CLAUDE_HOOKS=$WORK/hooks MAU_TMUX_SOCKET=$SOCK MAU_NO_HERDR=1 MAU_NO_CODEX_APP=1 MAU_AGENT_COMMAND="$FAKE" \
   target/debug/mau-host > "$WORK/out" 2> "$WORK/log" &
 HOST=$!
 for _ in $(seq 60); do grep -q '^serving' "$WORK/log" 2>/dev/null && break; sleep 0.5; done
@@ -31,7 +31,7 @@ if [ -n "${SECOND:-}" ]; then
   mkdir -p "$W2/server-project"
   FAKE2="env FAKE_TITLE='Server session' MAU_CLAUDE_PROJECTS=$W2/projects MAU_CLAUDE_AGENTS_DIR=$W2/agents $FAKE"
   tmux -L $SOCK-2 new-session -d -s fake -c "$W2/server-project" "$FAKE2"
-  MAU_CLAUDE_PROJECTS=$W2/projects MAU_CLAUDE_AGENTS_DIR=$W2/agents MAU_CLAUDE_TMP=/private/tmp/claude-fake2 MAU_CODEX_SESSIONS=$W2/codex MAU_CONFIG_DIR=$W2 MAU_UPLOADS_DIR=$W2/.config/mau/uploads MAU_CLAUDE_STATUS=$W2/status MAU_CLAUDE_HOOKS=$W2/hooks MAU_TMUX_SOCKET=$SOCK-2 MAU_NO_HERDR=1 MAU_AGENT_COMMAND="$FAKE2" \
+  MAU_CLAUDE_PROJECTS=$W2/projects MAU_CLAUDE_AGENTS_DIR=$W2/agents MAU_CLAUDE_TMP=/private/tmp/claude-fake2 MAU_CODEX_SESSIONS=$W2/codex MAU_CONFIG_DIR=$W2 MAU_UPLOADS_DIR=$W2/.config/mau/uploads MAU_CLAUDE_STATUS=$W2/status MAU_CLAUDE_HOOKS=$W2/hooks MAU_TMUX_SOCKET=$SOCK-2 MAU_NO_HERDR=1 MAU_NO_CODEX_APP=1 MAU_AGENT_COMMAND="$FAKE2" \
     target/debug/mau-host > "$W2/out" 2> "$W2/log" &
   HOST2=$!
   for _ in $(seq 60); do grep -q '^serving' "$W2/log" 2>/dev/null && break; sleep 0.5; done

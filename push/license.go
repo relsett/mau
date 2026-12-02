@@ -4,19 +4,29 @@ package main
 // takes the lifetime license, an in-app purchase. Anyone can instead run a relay of their own,
 // which costs nothing and never asks us. Notifications are free either way.
 //
-// The relay asks us about each device that connects (iroh-relay's access.http: a POST with
-// X-Iroh-Endpoint-Id, answered "true" to let it in), on accessAddr, which only the relay
-// reaches: Caddy never routes there.
+// Each of our relays asks us about each device that connects (iroh-relay's access.http: a POST
+// with X-Iroh-Endpoint-Id, answered "true" to let it in), through a gate next to it (access.go,
+// `mau-push access`) that remembers what we said. The relay on this server asks on accessAddr,
+// which only it reaches: Caddy never routes there. Our other relays ask over HTTPS, at
+// remoteAccessPath with the secret they share with us (MAU_ACCESS_SECRET); without it that path
+// answers nothing.
 //
 // The phone tells us about its license, signed with its key like a host's push requests:
 //
 // POST /mau-push/v1/license {"transaction":"<StoreKit JWS>","hosts":["<hex>",…]}
 // → 200 {"ok":true,"licensed":true|false,"trial_ends":<unix, 0 before its first connection>,
-//        "enforced":true|false}
+//        "enforced":true|false,"until":<unix: a license that ends, else left out>}
 //
 // "transaction" (optional) is the purchase as the App Store signed it; it licenses the phone
 // and the hosts it names. Without it, a licensed phone's hosts join its license, and anyone
-// learns where their trial stands. A license covers at most maxLicenseEndpoints devices; a
+// learns where their trial stands. A phone without a purchase (Android) asks the same way: its
+// hosts join its license if it has one (a grant, or a host's group it joined), never license it.
+//
+// A host names its paired phones the same way, signed with its own key:
+// {"phones":["<hex>",…]}. If the host is licensed, they join its license: a phone paired with a
+// licensed computer rides its license. The proof of pairing is the host's signature: knowing a
+// host's endpoint id (which is not secret) gets a phone nothing, as a request naming a host
+// adds that host to the signer's license, never the signer to the host's. A license covers at most maxLicenseEndpoints devices; a
 // device under another license stays there. A purchase from Apple's sandbox covers the relay
 // for sandboxLicense; a refunded one ends its license for good. We learn of a refund only
 // when a phone sends the refunded transaction (StoreKit hands the app the revoked one), not
@@ -28,6 +38,10 @@ package main
 // drop another's device; everything else in the request is ignored then. Apps from before it
 // never send it; a server from before it reads it as a plain question.
 //
+// The owner grants licenses by hand (admin.go: grant, revoke, list, over a socket only root on
+// this server reaches; push/license runs them from the Mac). A grant is a license like a
+// purchase, for good or until a date: its device's group grows into it the same way.
+//
 // What our server keeps for this is in the privacy policy: each device's public key and its
 // first and last connection, and a license's transaction id and devices. It is the one place
 // where an identifier (a public key) leaves the phone, and it says nothing about the person.
@@ -36,6 +50,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/x509"
 	_ "embed"
 	"encoding/asn1"
@@ -47,6 +62,7 @@ import (
 	"log"
 	"math/big"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 )
@@ -55,6 +71,11 @@ const (
 	accessAddr  = "127.0.0.1:3351"
 	accessPath  = "/access"
 	licensePath = "/mau-push/v1/license"
+	// Where our other relays' gates ask, through Caddy, with MAU_ACCESS_SECRET.
+	remoteAccessPath = "/mau-push/v1/access"
+	// What the access answer says in a header: whether past-trial devices are kept out now.
+	// The gates fall back on it when they cannot ask (access.go).
+	enforcedHeader = "Mau-Enforced"
 
 	// The app's words before the first connection (ios/App/RootView.swift,
 	// RelayLicenseViews.swift), the App Store listing and the privacy policy must say the
@@ -220,14 +241,43 @@ func validEndpointID(id string) bool {
 	return err == nil
 }
 
-// access answers the relay: may this device connect? Each answer also notes the device, so
-// its first connection starts its trial; one that cannot be noted (too many new ones this
-// minute, or the store full) is refused. Until enforced, every device gets in.
+// access answers the relay on this server: may this device connect? (See admitDevice.)
 func (s *server) access(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != accessPath || r.Method != http.MethodPost {
 		http.Error(w, "false", http.StatusNotFound)
 		return
 	}
+	s.admitDevice(w, r)
+}
+
+// remoteAccess answers our other relays' gates, which ask over HTTPS with the secret we share.
+// Without one (MAU_ACCESS_SECRET unset) there is nothing here; a wrong one gets nothing either:
+// the answer notes the device, so nobody else may ask.
+func (s *server) remoteAccess(w http.ResponseWriter, r *http.Request) {
+	if s.accessSecret == "" {
+		reply(w, http.StatusNotFound, result{Reason: "NotFound"})
+		return
+	}
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		reply(w, http.StatusMethodNotAllowed, result{Reason: "MethodNotAllowed"})
+		return
+	}
+	if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+s.accessSecret)) != 1 {
+		if ip := clientIP(r); s.limit.allow(limit{"access-auth-log:" + ip, 1, time.Minute}) {
+			log.Printf("relay access from %s refused: not our secret", ip)
+		}
+		http.Error(w, "false", http.StatusUnauthorized)
+		return
+	}
+	s.admitDevice(w, r)
+}
+
+// admitDevice: may the device in X-Iroh-Endpoint-Id connect? Each answer also notes the
+// device, so its first connection starts its trial; one that cannot be noted (too many new
+// ones this minute, or the store full) is refused. Until enforced, every device gets in.
+func (s *server) admitDevice(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set(enforcedHeader, map[bool]string{true: "1", false: "0"}[s.enforce])
 	id := strings.ToLower(r.Header.Get("X-Iroh-Endpoint-Id"))
 	if !validEndpointID(id) {
 		http.Error(w, "false", http.StatusBadRequest)
@@ -261,6 +311,8 @@ func (s *server) access(w http.ResponseWriter, r *http.Request) {
 type licenseRequest struct {
 	Transaction string   `json:"transaction,omitempty"`
 	Hosts       []string `json:"hosts,omitempty"`
+	// From a host: the phones paired with it.
+	Phones []string `json:"phones,omitempty"`
 	// The signing key leaves its license (it is being thrown away).
 	Release bool `json:"release,omitempty"`
 }
@@ -271,14 +323,16 @@ type licenseReply struct {
 	Licensed  bool   `json:"licensed"`
 	TrialEnds int64  `json:"trial_ends"`
 	Enforced  bool   `json:"enforced"`
+	// When the license ends (unix), for one that does; 0 (left out) for one for good.
+	Until int64 `json:"until,omitempty"`
 }
 
 func (s *server) handleLicense(w http.ResponseWriter, body []byte, who caller) {
 	answer := func(code int, reason string) {
-		licensed, trialEnds := s.state.standing(who.mac, trialLength)
+		licensed, trialEnds, until := s.state.standing(who.mac, trialLength)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(code)
-		json.NewEncoder(w).Encode(licenseReply{OK: code == http.StatusOK, Reason: reason, Licensed: licensed, TrialEnds: trialEnds, Enforced: s.enforce})
+		json.NewEncoder(w).Encode(licenseReply{OK: code == http.StatusOK, Reason: reason, Licensed: licensed, TrialEnds: trialEnds, Enforced: s.enforce, Until: until})
 	}
 	if who.mac == "" {
 		reply(w, http.StatusUnauthorized, result{Reason: "Unsigned"})
@@ -289,7 +343,7 @@ func (s *server) handleLicense(w http.ResponseWriter, body []byte, who caller) {
 		return
 	}
 	var req licenseRequest
-	if err := json.Unmarshal(body, &req); err != nil || len(req.Hosts) > maxHostsPerRequest {
+	if err := json.Unmarshal(body, &req); err != nil || len(req.Hosts) > maxHostsPerRequest || len(req.Phones) > maxHostsPerRequest {
 		reply(w, http.StatusBadRequest, result{Reason: "BadJSON"})
 		return
 	}
@@ -300,9 +354,11 @@ func (s *server) handleLicense(w http.ResponseWriter, body []byte, who caller) {
 		answer(http.StatusOK, "")
 		return
 	}
+	// The signer first, then the devices paired with it: hosts a phone names, phones a host
+	// names. They join the signer's license if it has one; naming never licenses the signer.
 	ids := []string{who.mac}
-	for _, h := range req.Hosts {
-		if h = strings.ToLower(h); validEndpointID(h) {
+	for _, h := range append(req.Hosts, req.Phones...) {
+		if h = strings.ToLower(h); validEndpointID(h) && !slices.Contains(ids, h) {
 			ids = append(ids, h)
 		}
 	}

@@ -26,13 +26,14 @@ use crate::{
 /// Scans (about a second each) that a Herdr not answering keeps its sessions listed.
 const HERDR_GRACE_SCANS: u32 = 10;
 
-pub const KNOWN_AGENTS: &[&str] = &["claude", "codex", "opencode", "gemini", "omp", "pi", "amp", "cursor-agent", "aider", "goose", "droid"];
+pub const KNOWN_AGENTS: &[&str] = &["claude", "codex", "codex-app", "opencode", "gemini", "omp", "pi", "amp", "cursor-agent", "aider", "goose", "droid"];
 
 /// Where a session's pane lives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Backend {
     Tmux,
     Herdr,
+    CodexApp,
 }
 
 impl Backend {
@@ -41,6 +42,7 @@ impl Backend {
         match self {
             Backend::Tmux => "tmux",
             Backend::Herdr => "herdr",
+            Backend::CodexApp => "codex-app",
         }
     }
 }
@@ -58,6 +60,10 @@ pub struct Session {
     pub question: Option<String>,
     /// The choices while blocked, for pushes.
     pub choices: Vec<mau_core::proto::Choice>,
+    /// A server-driven form; terminal sessions read theirs from the transcript instead.
+    pub form: Option<mau_core::proto::QuestionForm>,
+    /// A server-driven activity line; terminal sessions read theirs from the screen.
+    pub activity: Option<String>,
     /// In front of you at the Mac now: its pane shows and you used the Mac lately.
     pub in_front: bool,
     /// Since when the backend has said "working" (0: it does not).
@@ -68,6 +74,7 @@ pub struct Session {
 pub struct Backends {
     pub tmux: Tmux,
     pub herdr: Option<Herdr>,
+    pub(crate) codex_app: Option<Arc<crate::codex_app::CodexApp>>,
 }
 
 /// What can be done to a session's pane, whichever backend has it.
@@ -76,11 +83,18 @@ impl Backends {
         self.herdr.as_ref().ok_or_else(|| anyhow!("no herdr"))
     }
 
+    fn codex_app(&self) -> Result<&Arc<crate::codex_app::CodexApp>> {
+        self.codex_app
+            .as_ref()
+            .ok_or_else(|| anyhow!("Codex app is not connected"))
+    }
+
     /// The pane's text with the last `lines` lines above the screen.
     pub async fn screen(&self, s: &Session, lines: u32) -> Result<String> {
         match s.backend {
             Backend::Herdr => self.herdr()?.read(&s.pane, lines, false).await,
             Backend::Tmux => self.tmux.capture(&s.pane, lines).await,
+            Backend::CodexApp => Ok(String::new()),
         }
     }
 
@@ -89,6 +103,7 @@ impl Backends {
         match s.backend {
             Backend::Herdr => self.herdr()?.send_text(&s.pane, text, submit).await,
             Backend::Tmux => self.tmux.send_text(&s.pane, text, submit).await,
+            Backend::CodexApp => self.codex_app()?.send(&s.pane, text).await,
         }
     }
 
@@ -97,6 +112,7 @@ impl Backends {
         match s.backend {
             Backend::Herdr => self.herdr()?.type_in(&s.pane, text).await,
             Backend::Tmux => self.tmux.send_text(&s.pane, text, true).await,
+            Backend::CodexApp => self.codex_app()?.send(&s.pane, text).await,
         }
     }
 
@@ -105,6 +121,7 @@ impl Backends {
         match s.backend {
             Backend::Herdr => self.herdr()?.kill_rows(&s.pane, times).await,
             Backend::Tmux => self.tmux.kill_rows(&s.pane, times).await,
+            Backend::CodexApp => Ok(()),
         }
     }
 
@@ -112,6 +129,8 @@ impl Backends {
         match s.backend {
             Backend::Herdr => self.herdr()?.key(&s.pane, key).await,
             Backend::Tmux => self.tmux.key(&s.pane, key).await,
+            Backend::CodexApp if key == "Escape" => self.codex_app()?.stop(&s.pane).await,
+            Backend::CodexApp => anyhow::bail!("This key is not available in Codex app"),
         }
     }
 
@@ -119,6 +138,7 @@ impl Backends {
         match s.backend {
             Backend::Herdr => self.herdr()?.close(&s.pane).await,
             Backend::Tmux => self.tmux.close(&s.pane).await,
+            Backend::CodexApp => self.codex_app()?.archive(&s.pane).await,
         }
     }
 }
@@ -264,6 +284,13 @@ impl Registry {
         if let Some(herdr) = &self.backends.herdr {
             self.scan_herdr(herdr, active, ids, &mut found).await;
         }
+        if let Some(app) = &self.backends.codex_app {
+            found.extend(
+                app.threads()
+                    .into_iter()
+                    .map(|thread| (codex_app_session(thread), false)),
+            );
+        }
         let (mut out, looking): (Vec<Session>, Vec<bool>) = found.into_iter().unzip();
         self.add_transcripts(&mut out, &looking, ids).await;
         ids.prune(&out, &pids);
@@ -309,6 +336,8 @@ impl Registry {
                 transcript,
                 question: reading.question,
                 choices: if reading.status == Status::Blocked { reading.choices } else { vec![] },
+                form: None,
+                activity: None,
                 in_front,
                 working_since: 0,
             };
@@ -364,7 +393,8 @@ impl Registry {
             let ((message, reply), ask, modified, interrupted, (turn, ended)) = read.unwrap_or_default();
             // The transcript says the turn is over, after Herdr began to call it working: it is
             // done (Herdr went on saying "working" for minutes after Codex's short turns).
-            if s.info.status == Status::Working
+            if s.backend != Backend::CodexApp
+                && s.info.status == Status::Working
                 && s.working_since > 0
                 && s.transcript.as_ref().is_some_and(|(_, k)| k.transcript_ends_turns())
                 && turn == Some(false)
@@ -397,8 +427,15 @@ impl Registry {
                 s.info.status = crate::hooks::herdr_status(s.info.status, crate::hooks::read(&id).as_ref(), interrupted, now_ms());
             }
             (s.info.last_message_ms, s.info.last_reply_ms) = (message, reply);
-            s.info.seen_ms = ids.seen(&s.info.id, *looking, reply);
-            if let Some(q) = ask.and_then(|f| f.questions.into_iter().next()) {
+            let seen = ids.seen(&s.info.id, *looking, reply);
+            s.info.seen_ms = if s.backend == Backend::CodexApp {
+                s.info.seen_ms.max(seen)
+            } else {
+                seen
+            };
+            if s.backend != Backend::CodexApp
+                && let Some(q) = ask.and_then(|f| f.questions.into_iter().next())
+            {
                 s.info.status = Status::Blocked;
                 s.question = Some(q.question);
             }
@@ -411,6 +448,22 @@ impl Registry {
         }
         let keep: HashSet<&Path> = out.iter().filter_map(|s| s.transcript.as_ref().map(|(p, _)| p.as_path())).collect();
         self.transcripts.evict(&keep);
+    }
+}
+
+fn codex_app_session(thread: crate::codex_app::CodexThread) -> Session {
+    Session {
+        info: thread.info,
+        backend: Backend::CodexApp,
+        pane: thread.id,
+        tab: String::new(),
+        transcript: thread.transcript.map(|path| (path, Kind::Codex)),
+        question: thread.question,
+        choices: thread.choices,
+        form: thread.form,
+        activity: thread.activity,
+        in_front: false,
+        working_since: thread.working_since,
     }
 }
 
@@ -480,6 +533,8 @@ async fn herdr_session(herdr: &Herdr, a: crate::herdr::Agent, prev: &[Session], 
         transcript,
         question,
         choices,
+        form: None,
+        activity: None,
         in_front,
         working_since,
     };
@@ -982,6 +1037,8 @@ mod tests {
             transcript: chat.clone(),
             question: None,
             choices: vec![],
+            form: None,
+            activity: None,
             in_front: false,
             working_since: 0,
         };

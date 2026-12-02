@@ -1,6 +1,14 @@
 # Our second relay (relay/deploy-ru), on a server that serves other sites too: the relay alone,
 # no push server and no downloads. The rest is as in mau-relay.caddy.
 @DOMAIN@ {
+	# The signed list of our relays, as push/relays put it here (on the first relay the push
+	# server hands out the same file at the same path). Signed: served as it is.
+	handle /mau-push/v1/relays {
+		root * /opt/mau-relays
+		rewrite * /relays.json
+		header Cache-Control "max-age=300"
+		file_server
+	}
 	# Relay clients come over HTTP/1.1, one per (upgraded) connection: no tunnels over HTTP/2 or 3.
 	@tunnel method CONNECT
 	handle @tunnel {

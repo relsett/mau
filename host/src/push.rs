@@ -860,9 +860,14 @@ impl Push {
             }
         }
         // What the transcript adds: the agent's last words, the form it waits on.
-        let (last, form) = match &s.transcript {
+        let (last, transcript_form) = match &s.transcript {
             Some((p, k)) => self.transcripts.read(p, *k, false, |t| (t.last_reply().map(String::from), t.ask().cloned())).await,
             None => (None, None),
+        };
+        let form = if s.backend == crate::sessions::Backend::CodexApp {
+            s.form.clone()
+        } else {
+            transcript_form
         };
         let body = match status {
             Status::Blocked => {
@@ -876,6 +881,12 @@ impl Push {
         // Buttons on the notification: the choices while it asks, a reply field after.
         let simple = form.as_ref().is_none_or(|f| f.questions.len() == 1 && !f.questions[0].multi);
         let (category, data) = match status {
+            // Codex app forms need their structured answers, not a free-text Send.
+            Status::Blocked
+                if s.backend == crate::sessions::Backend::CodexApp && s.choices.is_empty() =>
+            {
+                ("", serde_json::json!({}))
+            }
             // A form of several questions is answered in the app.
             Status::Blocked if !simple => ("", serde_json::json!({})),
             Status::Blocked if !s.choices.is_empty() => {
@@ -1015,6 +1026,8 @@ mod tests {
             transcript: None,
             question: (status == Status::Blocked).then(|| "Proceed?".into()),
             choices: vec![],
+            form: None,
+            activity: None,
             in_front: false,
             working_since: 0,
         }

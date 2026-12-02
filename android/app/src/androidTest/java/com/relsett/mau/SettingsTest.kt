@@ -59,6 +59,40 @@ class SettingsTest {
         }
     }
 
+    /**
+     * Where the phone stands with our relay, under it in Relays (iOS's testDemoRelayScreen and
+     * MauRelayLicenseTests, without the purchase): the trial, the last day, a license, and the
+     * trial over with the free way on.
+     */
+    @Test fun relayStanding() {
+        val cases = listOf(
+            "trial" to Ui.context.resources.getQuantityString(R.plurals.relay_trial_days, 5, 5),
+            "lastday" to Ui.string(R.string.relay_last_day),
+            "licensed" to Ui.string(R.string.relay_licensed),
+            "over" to Ui.string(R.string.relay_trial_over),
+        )
+        for ((name, words) in cases) {
+            Ui.launch("MAU_DEMO" to "1", "MAU_DEMO_LICENSE" to name).use {
+                openSettings()
+                compose.tag("menu-relays").performClick()
+                compose.waitFor("relay-standing", words)
+                if (name == "over") {
+                    compose.waitFor("relay-own-guide", Ui.string(R.string.relay_own_free))
+                    Shots.take("relays-trial-over")
+                } else {
+                    compose.onAllNodesWithTag("relay-own-guide", useUnmergedTree = true).assertCountEquals(0)
+                }
+            }
+        }
+        // The demo on its own says nothing of it: no computer of it is on our relay.
+        Ui.launch("MAU_DEMO" to "1").use {
+            openSettings()
+            compose.tag("menu-relays").performClick()
+            compose.waitFor("relay-row", Ui.string(R.string.mau_relay))
+            compose.onAllNodesWithTag("relay-standing", useUnmergedTree = true).assertCountEquals(0)
+        }
+    }
+
     @Test fun licenses() {
         Ui.launch("MAU_DEMO" to "1").use {
             openSettings()

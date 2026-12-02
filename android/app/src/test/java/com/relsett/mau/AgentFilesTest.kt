@@ -112,7 +112,7 @@ class AgentFilesTest {
         override suspend fun rename(session: String, title: String) {}
         override suspend fun close(session: String) {}
         override suspend fun folders(): List<String> = emptyList()
-        override suspend fun agentModels(host: String?): List<AgentModel> = emptyList()
+        override suspend fun capabilities(host: String?) = com.relsett.mau.core.Capabilities(emptyList(), emptyList(), emptyMap())
         override suspend fun spaces(): List<Space> = emptyList()
         override suspend fun dir(path: String): Dir = Dir(path, emptyList())
         override suspend fun recent(): List<PastSession> = emptyList()

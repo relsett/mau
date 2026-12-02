@@ -49,6 +49,9 @@ leaves its pane, so nothing is lost on the way between your desk and your pocket
 
 Plain tmux works too: Mau finds agents in any pane and groups them by folder.
 
+Codex Desktop works on the Mac as well. Mau starts its bundled app-server and relaunches the
+app once; after that the same threads, messages and approvals stay in step on the desk and phone.
+
 <img src="docs/img/02-vibe-code-in-herdr.jpg" width="100%" alt="Claude Code, Codex and Oh My Pi side by side in Herdr workspaces">
 <img src="docs/img/06-back-at-the-laptop.jpg" width="100%" alt="Back in Herdr, the agent started from the phone is running in its workspace">
 
@@ -187,27 +190,41 @@ You need an Apple-silicon Mac with:
 
 ### The relay
 
-Our relay serves only clients that know its access token, and the token is not in this
-repository: `core/build.rs` bakes it into the official builds from `MAU_RELAY_TOKEN` or
-`~/.config/mau/relay-token`. A build without it works the same, except that it cannot use our
-relay: run a relay of your own (see below) and pick it on the host with `mau relay set`, or in
-the app (Settings → Relays), as in [Your own relay](#your-own-relay). A host built without the token
-says so when it starts on our relay.
+Our relays let a device in during its free trial or under a license: they ask our push server
+about each one (see the relay license in [FEATURES.md](FEATURES.md)). Until that is switched on
+they take an access token instead, which is not in this repository: `core/build.rs` bakes it
+into the official builds from `MAU_RELAY_TOKEN` or `~/.config/mau/relay-token`. A build without
+it works the same, except that it cannot use our relay then: run a relay of your own (see below)
+and pick it on the host with `mau relay set`, or in the app (Settings → Relays), as in
+[Your own relay](#your-own-relay). A host built without the token says so when it starts on our
+relay.
 
-For local testing, `MAU_RELAY_URL` replaces our relay at run time on both sides (for example,
-a relay started with `iroh-relay --dev`), and `MAU_RELAY_FALLBACK_URL` our second one (none
-when only `MAU_RELAY_URL` is set; empty: none).
+For local testing, `MAU_RELAY_URL` replaces our relays at run time on both sides (for example,
+a relay started with `iroh-relay --dev`), and `MAU_RELAY_FALLBACK_URL` adds a second one after
+it (only with `MAU_RELAY_URL`); no list is fetched then.
 
-Ours is two relays with the same token, `relay.driftstatic.com` and `relay-ru.driftstatic.com`
-(`RELAY_URL`, `RELAY_FALLBACK_URL` in `core/src/lib.rs`), one to the person: a pairing code
-names neither, and the app lists them as one. The host listens on the first; when the first
-has kept it out for 30 s, a fresh look at the first finds no answer either and the second lets
-it in, it moves there with the same identity, looks
-at the first every minute and goes back once it answers twice in a row (`relay::Fallback` in
-`host/src/relay.rs`). It never leaves for the second when the first turns it away (a wrong
-token, the relay license), nor when you picked a relay of your own. Phones look for a host on
-ours on both, two tries each, and keep looking first where they last found it. Apps from before
-look only on the first, so they reach a host only while it is there.
+Ours are a list our servers hand out, so a relay is added, moved or taken out without a new
+app or host (`core/src/relays.rs`). Each of our relays serves it at `/mau-push/v1/relays` (the
+push server on the first, Caddy on the others), signed with a key kept off the repository
+(`push/relays`, its public half `LIST_KEY`); phones and hosts fetch it at start and every six
+hours (wall-clock time; sooner when a phone cannot find its host) from each of our relays in
+turn, through the same pinned addresses as the relays themselves, keep the newest good one, and fall back to the list built in:
+`relay.driftstatic.com` and `relay-ru.driftstatic.com` (`RELAY_URL`, `RELAY_FALLBACK_URL` in
+`core/src/lib.rs`), with the same token. A list with a bad signature, or no newer than the one
+in use, is ignored. To the person ours are one relay: a pairing code names none, and the app
+lists them as one, "Mau relay". The host listens on the first; when the relay it is on has kept
+it out for 30 s, a fresh look there finds no answer either and the next of ours lets it in, it
+moves there with the same identity; away from the first it looks at the first every minute and
+goes back once it answers twice in a row (`relay::Fallback` and `keep_on_ours` in
+`host/src/relay.rs` and `host/src/main.rs`). A relay that leaves the list is left for the first
+of the list that lets the host in. It never leaves a relay that turns it away (a wrong token,
+the relay license), nor a relay of your own. Phones look for a host on ours on all of them, two
+tries each, and keep looking first where they last found it. Apps from before look only on the
+first, so they reach a host only while it is there.
+
+To add a relay: run it (`relay/deploy`, or `relay/deploy-ru` on a shared server), give it a DNS
+name, add it to `relay/relays.json` (its address and pinned IPv4) and run `push/relays publish`
+(the `deploy` skill).
 
 ### The Mac host
 
@@ -281,7 +298,10 @@ through `PUSH_URL` (below).
 
 **Relay** (`relay/`). `relay/deploy` downloads the official `iroh-relay` release (checksum
 pinned), installs `config.toml` and the systemd units, adds the Caddy site, and opens UDP 7842
-for QUIC address discovery. The relay's token ships in every host, so what bounds it is
+for QUIC address discovery. Who gets in is `MAU_RELAY_ACCESS`: `notes` or `enforce` asks our
+push server about each device through a gate next to the relay (`mau-push access`,
+`mau-relay-access.service`), which remembers the answers for a day; `token` takes the access
+token alone (the deploy skill has the order). Anyone may try to connect, so what bounds it is
 elsewhere: each client is capped at 4 MB/s (`config.toml`), Caddy lets through at most 4096
 relay clients at once (`mau-relay.caddy`), and nftables at most 64 connections to TCP 443 at
 once from one IPv4 address or IPv6 /64, for everything on 443, not only the relay
@@ -301,7 +321,8 @@ Our second relay sits on a server that serves other sites too, so `relay/deploy-
 push server nor the downloads (`mau-relay-only.caddy`), Caddy reloaded but never restarted and
 its logs left where they are, no per-address limit on 443, and UDP 7842 let in by a unit of its
 own (`mau-relay-udp.service`) instead of an edit of `/etc/nftables.conf`. It takes the first
-relay's token and never makes one.
+relay's token and never makes one, and its gate asks the push server over HTTPS with the secret
+`push/deploy` made (`~/.config/mau/relay-access-secret`).
 
 **Push server** (`push/`, optional). `mau-push` signs APNs requests with your APNs key (`.p8`
 from your Apple Developer account) for your app's bundle ID (`MAU_APNS_TOPIC`,

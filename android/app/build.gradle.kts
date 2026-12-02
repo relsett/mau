@@ -17,7 +17,7 @@ android {
         targetSdk = 36
         // versionName follows the iPhone app's MARKETING_VERSION (ios/project.yml); versionCode
         // goes up by one for every APK published with a host release that changed the app.
-        versionCode = 2
+        versionCode = 3
         versionName = "1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Only the ABIs mau-core was built for (JNA brings its own for many more), so a phone

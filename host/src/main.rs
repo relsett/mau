@@ -12,11 +12,14 @@
 
 mod agent;
 mod agent_models;
+mod capabilities;
+mod codex_app;
 mod complete;
 mod files;
 mod herdr;
 mod hooks;
 mod launch;
+mod license;
 mod meta;
 mod models;
 mod pairing;
@@ -49,6 +52,10 @@ async fn main() -> Result<()> {
         .init();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let typed = std::env::args().next().is_some_and(|a| a.rsplit('/').next() == Some("mau"));
+    // Our relays as last fetched (`serve` keeps them fresh): what is ours, before anything asks.
+    if !matches!(args.first().map(String::as_str), Some("hook" | "claude" | "codex")) {
+        mau_core::relays::load_cache(&paths::config_dir());
+    }
     match args.as_slice() {
         [] if typed => anyhow::bail!(USAGE),
         [] => serve().await,
@@ -57,6 +64,7 @@ async fn main() -> Result<()> {
         [cmd] if cmd == "phones" => phones(),
         [cmd, id] if cmd == "forget" => forget(id),
         [cmd, rest @ ..] if cmd == "relay" => relay_command(rest).await,
+        [cmd] if cmd == "license" => license::command(load_or_create_key()?, &paths::config_dir()).await,
         [cmd, agent @ ..] if cmd == "hook" => {
             use std::io::Read;
             let mut input = Vec::new();
@@ -68,7 +76,7 @@ async fn main() -> Result<()> {
             Ok(())
         }
         [cmd] if cmd == "install" => install(),
-        [cmd] if cmd == "uninstall" => uninstall(),
+        [cmd] if cmd == "uninstall" => uninstall().await,
         [cmd] if cmd == "list" => list().await,
         [cmd] if cmd == "test-push" => test_push().await,
         [cmd, id] if cmd == "chat" => chat(id).await,
@@ -76,7 +84,7 @@ async fn main() -> Result<()> {
     }
 }
 
-const USAGE: &str = "usage: mau [claude|codex …] | pair | phones | forget ID|all | relay [set URL [--token [-]] | reset] | install | uninstall";
+const USAGE: &str = "usage: mau [claude|codex …] | pair | phones | forget ID|all | relay [set URL [--token [-]] | reset] | license | install | uninstall";
 const RELAY_USAGE: &str = "usage: mau relay [set URL [--token [-]] | reset]
   --token alone asks for the token (or reads it from stdin: `… --token - < file`), as does
   MAU_RELAY_TOKEN_INPUT in the environment; `--token T` works too, but shows T to `ps`.";
@@ -327,7 +335,7 @@ async fn relay_command(args: &[String]) -> Result<()> {
             mau_core::check_relay(&target, mau_core::RELAY_CHECK).await?;
             target
         }
-        // Ours: either of them will do (the host goes to the second while the first is out of reach).
+        // Ours: any of them will do (the host goes down the list while the first is out of reach).
         None => {
             eprintln!("checking Mau's relay…");
             relay::first_reachable(mau_core::our_relays()).await?
@@ -395,6 +403,7 @@ where
 pub struct Host {
     router: std::sync::Arc<tokio::sync::Mutex<Router>>,
     stopped: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    codex_app: Option<std::sync::Arc<codex_app::CodexApp>>,
 }
 
 impl Host {
@@ -405,7 +414,11 @@ impl Host {
 
     pub async fn shutdown(&self) -> Result<()> {
         self.stopped.store(true, std::sync::atomic::Ordering::Relaxed);
-        Ok(self.router.lock().await.shutdown().await?)
+        self.router.lock().await.shutdown().await?;
+        if let Some(app) = &self.codex_app {
+            app.detach();
+        }
+        Ok(())
     }
 }
 
@@ -524,7 +537,7 @@ struct Shared {
     pairing: std::sync::Arc<pairing::Pairing>,
     config: PathBuf,
     relay: std::sync::Arc<tokio::sync::watch::Sender<Relay>>,
-    /// Our relays: the host on ours listens on the second while the first is out of reach.
+    /// Our relays: the host on ours listens on the next while the first is out of reach.
     ours: relay::Ours,
     kept: server::Kept,
 }
@@ -569,7 +582,7 @@ const LISTEN_RETRY: Duration = Duration::from_secs(5);
 
 /// Starts serving: the phone protocol, the session registry and push notifications.
 pub async fn start(secret: SecretKey, bind: BindIp, backends: sessions::Backends, config: PathBuf) -> Result<Host> {
-    start_on(secret, bind, backends, config, relay::Ours::built_in()).await
+    start_on(secret, bind, backends, config, relay::Ours::listed()).await
 }
 
 /// `start` with `ours` for our relays.
@@ -578,9 +591,15 @@ pub async fn start_on(secret: SecretKey, bind: BindIp, backends: sessions::Backe
     let pairing = std::sync::Arc::new(pairing::Pairing::new(config.clone()));
     // The host's key also signs what it asks of the push server.
     let push_key = secret.clone();
+    let codex_app = backends.codex_app.clone();
     let reg = sessions::Registry::new(backends);
     let push = push::Push::load(push_file, pairing.clone(), reg.transcripts.clone(), Some(push_key));
-    let first = relay::load(&config).unwrap_or_else(|| ours.first.clone());
+    // On our relays, the server hears of its phones: a license of the host's reaches them. Not
+    // from tests, whose hosts on "ours" are local relays.
+    if !cfg!(test) {
+        tokio::spawn(license::keep(secret.clone(), config.clone(), pairing.clone()));
+    }
+    let first = relay::load(&config).unwrap_or_else(|| ours.first());
     relay::warn_if_tokenless(&first);
     let ip = bind.now(None).await;
     eprintln!("UDP bound to {}", bind.describe(ip));
@@ -635,7 +654,7 @@ pub async fn start_on(secret: SecretKey, bind: BindIp, backends: sessions::Backe
         tokio::spawn(async move {
             while !stopped.load(std::sync::atomic::Ordering::Relaxed) {
                 tokio::time::sleep(RELAY_FILE_CHECK).await;
-                let now = relay::load(&shared.config).unwrap_or_else(|| shared.ours.first.clone());
+                let now = relay::load(&shared.config).unwrap_or_else(|| shared.ours.first());
                 // On ours, the host stays on whichever of them it is on.
                 shared.relay.send_if_modified(|r| if !shared.ours.same_place(r, &now) { *r = now; true } else { false });
             }
@@ -706,7 +725,7 @@ pub async fn start_on(secret: SecretKey, bind: BindIp, backends: sessions::Backe
             }
         });
     }
-    Ok(Host { router, stopped })
+    Ok(Host { router, stopped, codex_app })
 }
 
 /// Watches the address the host binds: on another network (the Mac moved from one Wi-Fi to
@@ -737,15 +756,17 @@ async fn watch_address(shared: Shared, stopped: std::sync::Arc<std::sync::atomic
     }
 }
 
-/// While the host is on ours: off to the second when the first has kept it out for a while,
-/// and back once the first lets it in again (`relay::Fallback`). It looks with its own identity,
-/// from an endpoint of its own. A relay of the person's own is left alone. A new endpoint (a
-/// move, or another network) gets its full time on the first.
+/// While the host is on ours: off to the next of ours that lets it in when its relay has kept
+/// it out for a while, and back to the first once that lets it in again (`relay::Fallback`); off
+/// a relay that left our list to the first of the list that lets it in. It looks with its own
+/// identity, from an endpoint of its own. A relay of the person's own is left alone. A new
+/// endpoint (a move, or another network) gets its full time.
 async fn keep_on_ours(shared: Shared, router: std::sync::Arc<tokio::sync::Mutex<Router>>, stopped: std::sync::Arc<std::sync::atomic::AtomicBool>) {
-    let Some(second) = shared.ours.second.clone() else { return };
-    let first = shared.ours.first.clone();
     let mut fallback = relay::Fallback::new(shared.ours.timing);
     let mut builds = 0;
+    let mut was: Option<Relay> = None;
+    // On a relay that left our list, none of the list let it in: when it looks again.
+    let mut leave_again: Option<std::time::Instant> = None;
     let go = |from: &Relay, to: &Relay| shared.relay.send_if_modified(|r| if r == from { *r = to.clone(); true } else { false });
     while !stopped.load(std::sync::atomic::Ordering::Relaxed) {
         tokio::time::sleep(FALLBACK_TICK).await;
@@ -760,27 +781,64 @@ async fn keep_on_ours(shared: Shared, router: std::sync::Arc<tokio::sync::Mutex<
             continue;
         }
         let current = shared.relay.borrow().clone();
-        if current == first {
+        if was.as_ref() != Some(&current) {
+            fallback.moved();
+            leave_again = None;
+            was = Some(current.clone());
+        }
+        if !shared.ours.contains(&current) {
+            fallback.reset();
+            continue;
+        }
+        let list = shared.ours.list();
+        let secret = &shared.secret;
+        if !shared.ours.is_listed(&current) {
+            // No longer ours to use: the first of the list that lets the host in; if none does,
+            // it stays where it is and looks again after `check_back`.
+            if leave_again.is_some_and(|t| std::time::Instant::now() < t) {
+                continue;
+            }
+            match relay::first_letting_in(&list, secret).await {
+                Some(to) if go(&current, &to) => eprintln!("{} left our relays: listening on {}", current.url, to.url),
+                Some(_) => {}
+                None => leave_again = Some(std::time::Instant::now() + shared.ours.timing.check_back),
+            }
+            continue;
+        }
+        let first = list[0].clone();
+        let others: Vec<Relay> = list.iter().filter(|r| !relay::same_relay(r, &current)).cloned().collect();
+        if relay::same_relay(&current, &first) {
+            if others.is_empty() {
+                continue;
+            }
             let state = mau_core::relay_state(router.lock().await.endpoint());
             // The endpoint may only be waiting out its reconnect backoff (the Mac was offline
             // a moment): a fresh look at the first, as a stranger (the host's own identity is the
             // endpoint's there), must find no answer too.
-            if fallback.on_first(std::time::Instant::now(), state)
+            if fallback.out_of_reach(std::time::Instant::now(), state)
                 && mau_core::reach_relay(&first, None, mau_core::RELAY_CHECK).await == mau_core::Reach::NoAnswer
-                && mau_core::reach_relay(&second, Some(shared.secret.clone()), mau_core::RELAY_CHECK).await == mau_core::Reach::In
-                && go(&first, &second)
+                && let Some(to) = relay::first_letting_in(&others, secret).await
+                && go(&current, &to)
             {
-                eprintln!("{} is out of reach: listening on {} until it is back", first.url, second.url);
+                eprintln!("{} is out of reach: listening on {} until it is back", first.url, to.url);
             }
-        } else if current == second {
-            if fallback.check_due(std::time::Instant::now())
-                && fallback.checked(mau_core::reach_relay(&first, Some(shared.secret.clone()), mau_core::RELAY_CHECK).await)
-                && go(&second, &first)
-            {
-                eprintln!("{} is back: listening there again", first.url);
-            }
-        } else {
-            fallback.reset();
+            continue;
+        }
+        if fallback.check_due(std::time::Instant::now())
+            && fallback.checked(mau_core::reach_relay(&first, Some(secret.clone()), mau_core::RELAY_CHECK).await)
+            && go(&current, &first)
+        {
+            eprintln!("{} is back: listening there again", first.url);
+            continue;
+        }
+        // Away from the first, its relay out of reach too: the next of ours that lets it in.
+        let state = mau_core::relay_state(router.lock().await.endpoint());
+        if fallback.out_of_reach(std::time::Instant::now(), state)
+            && mau_core::reach_relay(&current, None, mau_core::RELAY_CHECK).await == mau_core::Reach::NoAnswer
+            && let Some(to) = relay::first_letting_in(&others, secret).await
+            && go(&current, &to)
+        {
+            eprintln!("{} is out of reach too: listening on {}", current.url, to.url);
         }
     }
 }
@@ -791,12 +849,24 @@ async fn serve() -> Result<()> {
         eprintln!("no Full Disk Access: files in Documents, Desktop and Downloads won't open on the phone ({FULL_DISK_ACCESS}, add {})", files::exe());
     }
     // MAU_TMUX_SOCKET / MAU_NO_HERDR: a host that sees only a private tmux server (tests).
-    let backends = local_backends();
+    let mut backends = local_backends();
+    backends.codex_app = match codex_app::CodexApp::start() {
+        Ok(app) => app,
+        Err(e) => {
+            eprintln!("codex-app: unavailable: {e:#}");
+            None
+        }
+    };
     let dir = paths::config_dir();
+    // Our relays' list, fetched now and every few hours (kept in the config folder).
+    supervise("relay list", {
+        let dir = dir.clone();
+        move || mau_core::relays::keep(dir.clone())
+    });
     let host = start(load_or_create_key()?, BindIp::physical(), backends, dir.clone()).await?;
     eprintln!("waiting for the relay {}…", relay::describe(&relay::current(&dir)));
-    // On ours, the host may go to the second relay first (`keep_on_ours`): that takes longer.
-    let wait = if relay::load(&dir).is_none() && mau_core::fallback_relay().is_some() { Duration::from_secs(90) } else { Duration::from_secs(20) };
+    // On ours, the host may go to the next relay first (`keep_on_ours`): that takes longer.
+    let wait = if relay::load(&dir).is_none() && mau_core::our_relays().len() > 1 { Duration::from_secs(90) } else { Duration::from_secs(20) };
     let endpoint = tokio::time::timeout(wait, async {
         loop {
             let endpoint = host.endpoint().await;
@@ -821,6 +891,7 @@ fn local_backends() -> sessions::Backends {
     sessions::Backends {
         tmux: tmux::Tmux { socket: std::env::var("MAU_TMUX_SOCKET").ok() },
         herdr: std::env::var("MAU_NO_HERDR").is_err().then(herdr::Herdr::default),
+        codex_app: None,
     }
 }
 
@@ -928,8 +999,9 @@ fn link_mau(exe: &std::path::Path, home: &str) {
     }
 }
 
-fn uninstall() -> Result<()> {
+async fn uninstall() -> Result<()> {
     service::uninstall()?;
+    codex_app::uninstall().await;
     eprintln!("Mau no longer runs at login.");
     for (agent, name) in [(hooks::Agent::Claude, "Claude Code"), (hooks::Agent::Codex, "Codex")] {
         if let Err(e) = hooks::uninstall(agent) {

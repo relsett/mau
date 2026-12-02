@@ -27,6 +27,19 @@ final class RelaysTests: XCTestCase {
         XCTAssertNil(ticketRelay(ticket: "\(plain)?relay=https%3A%2F%2Frelay-ru.driftstatic.com%2F"))
     }
 
+    func testOurRelaysAreOneRowWhateverTheirList() {
+        // The core's list (fetched, or the one built in): one row, by the address it always had.
+        let ours = ourRelayUrls()
+        XCTAssertFalse(ours.isEmpty)
+        XCTAssertEqual(RelayList(account: nil).all.map(\.url), [defaultRelayUrl()])
+        // A code names none of them.
+        let plain = "mau1:\(id)-\(secret)"
+        for url in ours {
+            let named = "\(plain)?relay=\(url.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!)"
+            XCTAssertNil(ticketRelay(ticket: named), url)
+        }
+    }
+
     func testOwnRelaysAreKeptOnceByAddress() {
         let list = RelayList(account: nil)
         XCTAssertTrue(list.add(Relay(url: "relay.example.com:8443", token: " t1 ")))

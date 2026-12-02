@@ -443,32 +443,12 @@
         }
       }
     },
-    "Ask": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Спрашивать"
-          }
-        }
-      }
-    },
     "Attach": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
             "value": "Прикрепить"
-          }
-        }
-      }
-    },
-    "Auto": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Авто"
           }
         }
       }
@@ -773,16 +753,6 @@
         }
       }
     },
-    "Edits": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Правки"
-          }
-        }
-      }
-    },
     "Effort": {
       "localizations": {
         "ru": {
@@ -883,16 +853,6 @@
         }
       }
     },
-    "High": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Высокое"
-          }
-        }
-      }
-    },
     "In the background": {
       "localizations": {
         "ru": {
@@ -959,16 +919,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Загрузка модели…"
-          }
-        }
-      }
-    },
-    "Low": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Низкое"
           }
         }
       }
@@ -1102,26 +1052,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Mau — свободная программа: её можно распространять и изменять на условиях GNU Affero General Public License версии 3 или более поздней, с дополнительным разрешением для App Store."
-          }
-        }
-      }
-    },
-    "Max": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Макс."
-          }
-        }
-      }
-    },
-    "Medium": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Среднее"
           }
         }
       }
@@ -1392,16 +1322,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Фото"
-          }
-        }
-      }
-    },
-    "Plan": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "План"
           }
         }
       }

@@ -73,6 +73,9 @@ final class AppModel {
             return
         }
         #endif
+        // Our relays: the list fetched last, then a fresh one every few hours (the core keeps it).
+        let relayList = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("relays")
+        startRelayList(dir: relayList.path)
         #if DEBUG
         // Tests pair with hosts of their own under an identity of their own: UI tests on the real
         // phone run in the owner's app, and forgetting a test host must leave the identity the
@@ -221,8 +224,10 @@ final class AppModel {
             self?.pairOutcome(state)
             self?.admission(state)
             self?.confirmed(state)
+            self?.capabilitiesOnline(nil, state)
         }
         connection.onDown = { [weak self] in
+            self?.capsAsked.remove("")
             // What the stores show may be behind until their watch starts over. Only the
             // Mac's: the other computers' links speak for theirs.
             self?.awoke = nil
@@ -332,6 +337,8 @@ final class AppModel {
         demo = nil
         // The demo's model took over as `current` (the watch): back to this one.
         Self.current = self
+        // The demo's agents stood in for the Mac's.
+        Catalog.shared.demo = nil
         Telemetry.shared.paused = false
     }
 
@@ -555,9 +562,13 @@ final class AppModel {
             for id in watched where HostID.split(id).host == host { startWatch(list.store(id)) }
         }
         c.onDown = { [weak self] in
+            self?.capsAsked.remove(host)
             for s in self?.list.loadedStores ?? [] where s.fresh && HostID.split(s.id).host == host { s.fresh = false }
         }
-        c.onState = { [weak self] state in self?.hostState(host, state) }
+        c.onState = { [weak self] state in
+            self?.hostState(host, state)
+            self?.capabilitiesOnline(host, state)
+        }
         c.startMonitoring()
         extras.append(h)
         list.adoptSeen(h.storage.seen)
@@ -727,6 +738,7 @@ final class AppModel {
         }
         h.connection.onSessions = { _ in }
         h.connection.onState = { _ in }
+        Catalog.shared.forget(host: h.host)
         saveExtras()
         publish()
     }
@@ -1021,10 +1033,11 @@ final class AppModel {
                 Self.trace("deliver \(id.uuidString.prefix(6)) sending")
                 try await backend.send(text, to: s.id, sentMs: o.sentMs ?? Self.nowMs)
                 Self.trace("deliver \(id.uuidString.prefix(6)) sent")
-                // Claude and Codex write a chat, even if it is not there yet (a new session is
-                // listed as theirs from the start).
+                // An agent whose chat the computer reads writes one, even if it is not there yet
+                // (a new session is listed as theirs from the start).
                 let known = self.info(s.id)
-                list.current(s).delivered(id, chatless: known.map { !$0.hasChat && !["claude", "codex"].contains($0.agent) } ?? true)
+                let chats = known.flatMap { Catalog.shared.agent($0.agent, on: HostID.split(s.id).host)?.chat } ?? false
+                list.current(s).delivered(id, chatless: known.map { !$0.hasChat && !chats } ?? true)
                 Uploads.delivered(o.images ?? [])
                 return .delivered
             } catch {
@@ -1103,7 +1116,8 @@ final class AppModel {
     func complete(_ word: String, in s: SessionStore, agent: String) async -> [Completion] {
         if let items = try? await backend.complete(word, in: s.id) { return items }
         guard word.hasPrefix("/") else { return [] }
-        return Format.slashCommands(agent: agent).filter { $0.hasPrefix(word.lowercased()) && $0 != word }
+        let usual = Catalog.shared.agent(agent, on: HostID.split(s.id).host)?.commands ?? []
+        return usual.filter { $0.hasPrefix(word.lowercased()) && $0 != word }
             .map { Completion(insert: $0, title: $0, detail: "") }
     }
 
@@ -1184,10 +1198,27 @@ final class AppModel {
     }
 
     func folders() async throws -> [String] { try await backend.folders() }
-    /// The models New Session's computer offers.
-    func agentModels() async -> [AgentModel] { (try? await backend.agentModels(on: newSessionHost)) ?? [] }
-    /// The models the computer `session` runs on offers.
-    func agentModels(for session: String) async -> [AgentModel] { (try? await backend.agentModels(on: HostID.split(session).host)) ?? [] }
+
+    /// The computers asked for their capabilities since their link came up ("" the primary).
+    @ObservationIgnored private var capsAsked: Set<String> = []
+
+    /// A computer's link is up: it is asked what its agents and holders are, once per link.
+    private func capabilitiesOnline(_ host: String?, _ state: ConnState) {
+        guard case .online = state, capsAsked.insert(host ?? "").inserted else { return }
+        Task {
+            if await !refreshCapabilities(on: host) { capsAsked.remove(host ?? "") }
+        }
+    }
+
+    /// Asks `host` (nil: the primary) for its agents, models and holders; the screens draw
+    /// them from `Catalog`. New Session and Session settings ask again for fresh models.
+    @discardableResult
+    func refreshCapabilities(on host: String?) async -> Bool {
+        guard let c = try? await backend.capabilities(on: host) else { return false }
+        // The demo's are never kept: they would stand in for the real Mac's.
+        if backend is DemoBackend { Catalog.shared.demo = c } else { Catalog.shared.set(c, host: host) }
+        return true
+    }
     /// Herdr's spaces, for opening a new session in one; empty without Herdr.
     func spaces() async -> [Space] { (try? await backend.spaces()) ?? [] }
     /// The folders in `path` on the Mac ("" = home).

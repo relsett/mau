@@ -8,15 +8,17 @@ import android.os.Handler
 import android.os.Looper
 import com.relsett.mau.core.ConnState
 import com.relsett.mau.core.Mau
-import com.relsett.mau.core.AgentModel
 import com.relsett.mau.core.Dir
 import com.relsett.mau.core.MauException
 import com.relsett.mau.core.PastSession
 import com.relsett.mau.core.Relay
 import com.relsett.mau.core.SessionInfo
 import com.relsett.mau.core.Space
+import com.relsett.mau.core.Standing
 import com.relsett.mau.core.Status
 import com.relsett.mau.core.debugLog
+import com.relsett.mau.core.relayLicense
+import com.relsett.mau.core.releaseRelayLicense
 import com.relsett.mau.core.setDebugLogging
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -111,6 +113,7 @@ class AppModel(
         connection.onState = { state ->
             admission(state)
             confirmed(null, state)
+            capabilitiesOnline(null, state)
         }
         // The host moved to another relay: the next launch looks for it there.
         connection.onTicket = { t ->
@@ -138,6 +141,7 @@ class AppModel(
     fun endDemo() {
         _demo.value?.close()
         _demo.value = null
+        Catalog.shared.demo = null
     }
 
     /** The demo's texts in Russian when the app runs in Russian. */
@@ -245,6 +249,7 @@ class AppModel(
                 connection.ticket.value?.let(::keep)
                 // The old computer is asked to forget the phone (best effort, as by Forget).
                 back.link?.let { link -> scope.launch { leave(link) } }
+                back.ticket?.let { releaseKey(back.oldKey, it) }
             }
             is ConnState.Unpaired -> rollBack(timeout = false)
             else -> {}
@@ -301,6 +306,7 @@ class AppModel(
         c.onState = {
             hostState(host, it)
             confirmed(host, it)
+            capabilitiesOnline(host, it)
         }
         watchLink(c, host)
         c.onTicket = { t ->
@@ -429,6 +435,7 @@ class AppModel(
      */
     fun forgetHost(h: ExtraHost) {
         val link = h.connection.detach()
+        releaseKey(h.connection.storedKey(), h.ticket)
         drop(h)
         // Its key and cache go now (the link let go still holds the key for its `leave`): added
         // again meanwhile, the computer's new pairing is not undone when the leave ends.
@@ -445,6 +452,7 @@ class AppModel(
         }
         h.connection.onSessions = {}
         h.connection.onState = {}
+        Catalog.shared.forget(h.host)
         saveHosts()
         publish()
     }
@@ -470,6 +478,9 @@ class AppModel(
         switching = null
         // What it seals from now on (it may never hear that the phone left) opens nowhere here.
         (connection.ticket.value?.let(Tickets::host) ?: list.storage?.mac)?.let(connection::forgetPushKey)
+        // The keys that go, with the computers they were for (the link let go forgets its ticket).
+        connection.ticket.value?.let { releaseKey(connection.storedKey(), it) }
+        if (back?.ticket != null) releaseKey(back.oldKey, back.ticket)
         // Both computers while switching: the one to go back to, and the one switched to.
         val links = listOfNotNull(connection.detach(), back?.link)
         scope.launch { links.map { async { leave(it) } }.awaitAll() }
@@ -530,6 +541,65 @@ class AppModel(
             return listOfNotNull(primary) + _extras.value.map { HostRef(it.host, it.name.value, relays.relayOf(it.ticket)?.url) }
         }
 
+    // Our relays' license (Settings → Relays → Mau relay)
+
+    private val _license = MutableStateFlow<Standing?>(null)
+    /** Where this phone stands with our relays, as the server last said (null: not asked yet). */
+    val license: StateFlow<Standing?> = _license
+    private var licenseAsked = 0L
+    /** MAU_DEMO_LICENSE: a standing for the UI tests, shown in the demo too; the server is not asked. */
+    var pretendLicense: String? = null
+        set(value) {
+            field = value
+            _license.value = value?.let { RelayStanding.pretend(it, System.currentTimeMillis() / 1000) }
+        }
+
+    /** Some computer is on our relay, and ours is in the list: the screens speak of its license. */
+    val usesOurRelay: Boolean
+        get() = pretendLicense != null || (!relays.state.value.hidesOurs && hostRefs.any { it.relay == null })
+
+    /**
+     * Asks our server where this phone stands, at most hourly unless `now`. Each of the phone's keys
+     * towards a computer on our relay signs in turn (`relayLicense`), naming those computers and its
+     * other keys, which join the license of the key that has one (a grant, or the license of the
+     * computer that named it). Naming never licenses the phone: only a computer naming it does,
+     * with its own key. Only public keys leave.
+     */
+    fun refreshLicense(now: Boolean = false) {
+        if (pretendLicense != null || testMode || isDemo || !usesOurRelay) return
+        val t = System.currentTimeMillis()
+        if (!now && licenseAsked != 0L && t - licenseAsked < LICENSE_EVERY_MS) return
+        val links = listOfNotNull(connection.ticket.value?.let { it to connection }) + _extras.value.map { it.ticket to it.connection }
+        val ours = links.filter { relays.relayOf(it.first) == null }
+        // Only keys there are: a link without one never reached the relay.
+        val keys = ours.mapNotNull { it.second.storedKey() }
+        if (keys.isEmpty() || keys.size != ours.size) return
+        val hosts = ours.mapNotNull { Tickets.mac(it.first) }
+        licenseAsked = t
+        scope.launch {
+            val answer = try {
+                offMain { relayLicense(keys, hosts) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                licenseAsked = 0L
+                null
+            }
+            if (answer != null) _license.value = answer
+        }
+    }
+
+    /**
+     * A key the phone throws away (Forget, another computer paired) leaves the license it may be
+     * under, signed by itself, so the next key has its place (ios/App/AppModel.swift's
+     * `releaseNow`). Only for a link on our relay: nothing goes to our server about a key that
+     * never was there. Best effort.
+     */
+    private fun releaseKey(key: String?, ticket: String) {
+        if (key?.length != 64 || testMode || isDemo || relays.relayOf(ticket) != null) return
+        scope.launch { runCatching { offMain { releaseRelayLicense(key) } } }
+    }
+
     /** Moves computer `id` ("": the primary) to `relay` (null: ours); this phone follows it there. */
     suspend fun moveHost(id: String, relay: Relay?) {
         val link = if (id.isEmpty()) connection else _extras.value.firstOrNull { it.host == id }?.connection
@@ -588,8 +658,28 @@ class AppModel(
         }
 
     suspend fun folders(): List<String> = offMain { backend.folders() }
-    /** The models New Session's computer offers. */
-    suspend fun agentModels(): List<AgentModel> = orNone { val host = newSessionHost; offMain { backend.agentModels(host) } }
+    /** The computers asked for their capabilities since their link came up ("" the primary). */
+    private val capsAsked = mutableSetOf<String>()
+
+    /** A computer's link is up: it is asked what its agents and holders are, once per link. */
+    private fun capabilitiesOnline(host: String?, state: ConnState) {
+        if (state !is ConnState.Online || !capsAsked.add(host ?: "")) return
+        scope.launch { if (!refreshCapabilities(host)) capsAsked.remove(host ?: "") }
+    }
+
+    /**
+     * Asks `host` (null: the primary) for its agents, models and holders; the screens draw them
+     * from `Catalog`. New Session and Session settings ask again for fresh models.
+     */
+    suspend fun refreshCapabilities(host: String?): Boolean = try {
+        val c = offMain { backend.capabilities(host) }
+        // The demo's stand in for a while and are never kept.
+        if (backend is DemoBackend) Catalog.shared.demo = c else Catalog.shared.set(c, host)
+        true
+    } catch (e: Exception) {
+        if (e is kotlinx.coroutines.CancellationException) throw e
+        false
+    }
     /** Herdr's spaces, for opening a new session in one; empty without Herdr. */
     suspend fun spaces(): List<Space> = orNone { offMain { backend.spaces() } }
     /** The folders in `path` on the computer ("" = home). */
@@ -750,6 +840,7 @@ class AppModel(
             pushesOnConnect()
         }
         c.onDown = {
+            capsAsked.remove(host ?: "")
             awake.remove(host)
             for (s in list.stores.loaded) if (s.fresh && HostID.host(s.id) == host) s.fresh = false
         }
@@ -837,9 +928,10 @@ class AppModel(
                 }
                 val text = (listOf(o.text) + remote).filter { it.isNotEmpty() }.joinToString("\n\n")
                 offMain { backend.send(text, s.id, o.sentMs ?: System.currentTimeMillis()) }
-                // Claude and Codex write a chat, even if it is not there yet (a new session is listed as theirs from the start).
+                // An agent whose chat the computer reads writes one, even if it is not there yet (a new session is listed as theirs from the start).
                 val known = info(s.id)
-                list.stores.current(s).delivered(id, chatless = known?.let { !it.hasChat && it.agent !in setOf("claude", "codex") } ?: true)
+                val chats = known?.let { Catalog.shared.agent(it.agent, HostID.host(s.id))?.chat } ?: false
+                list.stores.current(s).delivered(id, chatless = known?.let { !it.hasChat && !chats } ?: true)
                 Uploads.delivered(images)
                 Delivery.Delivered
             } catch (e: Exception) {
@@ -899,7 +991,8 @@ class AppModel(
             if (e is kotlinx.coroutines.CancellationException) throw e
         }
         if (!word.startsWith("/")) return emptyList()
-        return Composing.slashCommands(agent).filter { it.startsWith(word.lowercase()) && it != word }
+        val usual = Catalog.shared.agent(agent, HostID.host(s.id))?.commands.orEmpty()
+        return usual.filter { it.startsWith(word.lowercase()) && it != word }
             .map { com.relsett.mau.core.Completion(it, it, "") }
     }
 
@@ -934,10 +1027,6 @@ class AppModel(
     fun loadFull(idx: ULong, s: SessionStore) {
         scope.launch { runCatching { offMain { backend.item(idx, s.id) } }.getOrNull()?.let(s::replace) }
     }
-
-    /** The models the agents on the session's computer can switch to. */
-    suspend fun agentModels(session: String): List<com.relsett.mau.core.AgentModel> =
-        orNone { offMain { backend.agentModels(HostID.host(session)) } }
 
     // Kept across launches
 
@@ -1049,6 +1138,7 @@ class AppModel(
         if (connection.wake()) awoke(null)
         // Notifications may have been turned on in Settings meanwhile.
         refreshPush()
+        refreshLicense()
     }
 
     fun didEnterBackground() {
@@ -1083,6 +1173,9 @@ class AppModel(
             else -> null
         }
 
+        /** How often the phone asks where it stands with our relays. */
+        const val LICENSE_EVERY_MS = 3_600_000L
+
         /** The demo's second computer (MAU_DEMO_HOSTS): a code nobody has. */
         const val DEMO_HOST_TICKET = "mau1:5e7e5e7e5e7e5e7e" + "000000000000000000000000000000000000000000000000"
 
@@ -1107,6 +1200,8 @@ class AppModel(
             setDebugLogging(kept.verboseLog)
             // A test's launch (in the owner's app, on the owner's phone) remembers nothing of its own.
             val prefs = if (launch.isTest) Prefs(null) else kept
+            // A test's launch keeps no computer's capabilities of its own either.
+            Catalog.shared = Catalog(if (launch.isTest) null else Catalog.Prefs(context.getSharedPreferences("mau", Context.MODE_PRIVATE)))
             Trace.start(context, launch.trace)
             RemoteImages.dir = java.io.File(context.cacheDir, "remote-images")
             Uploads.root = java.io.File(context.noBackupFilesDir, "uploads")
@@ -1114,6 +1209,7 @@ class AppModel(
             if (launch.demo) {
                 return demoModel(ru, launch.demoEmpty, launch.demoLost, launch.demoHosts, prefs, launch.demoSlowRecent, launch.demoFlags).also { m ->
                     m.openAtLaunch = launch.openRoute
+                    m.pretendLicense = launch.demoLicense
                     m.describe = { it.sayFor(context) }
                     m.testPhoto = launch.testPhoto
                     if (launch.open.isNotEmpty()) m.toOpen.value = launch.open
@@ -1158,6 +1254,7 @@ class AppModel(
                 m.loadHosts()
             }
             m.isTest = launch.isTest
+            m.pretendLicense = launch.demoLicense
             // A test's launch shows it only when asked (MAU_SHOW_GUIDE=1).
             m.openAtLaunch = launch.openRoute
             m._showingGuide.value = launch.showGuide ?: (!launch.testMode && m.guideAtLaunch(paired = m.ticket.value != null || m.extras.value.isNotEmpty() || m.hostsUnread))

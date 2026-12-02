@@ -30,8 +30,8 @@ protocol Backend: AnyObject {
     func rename(_ session: String, to title: String) async throws
     func close(_ session: String) async throws
     func folders() async throws -> [String]
-    /// The models the agents on `host` start with (nil: the primary).
-    func agentModels(on host: String?) async throws -> [AgentModel]
+    /// What `host`'s agents and holders are, their models and their words (nil: the primary).
+    func capabilities(on host: String?) async throws -> Capabilities
     func spaces() async throws -> [Space]
     func dir(_ path: String) async throws -> Dir
     func recent() async throws -> [PastSession]
@@ -143,7 +143,7 @@ final class LiveBackend: Backend {
         try await mau.close(id: id)
     }
     func folders() async throws -> [String] { try await mau(newSessionHost).folders() }
-    func agentModels(on host: String?) async throws -> [AgentModel] { try await mau(host).agentModels() }
+    func capabilities(on host: String?) async throws -> Capabilities { try await mau(host).capabilities() }
     func spaces() async throws -> [Space] { try await mau(newSessionHost).spaces() }
     func dir(_ path: String) async throws -> Dir { try await mau(newSessionHost).dir(path: path) }
     func recent() async throws -> [PastSession] { try await mau(newSessionHost).recent() }

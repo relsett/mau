@@ -12,17 +12,20 @@ cert_mode = "Manual"
 manual_cert_path = "/run/credentials/mau-relay.service/cert"
 manual_key_path = "/run/credentials/mau-relay.service/key"
 
-# The real token comes from IROH_RELAY_ACCESS_TOKEN in /opt/mau-relay/env.
-[access]
-shared_token = ["overridden-by-env"]
-
-# The access token ships inside every Mau binary, so it keeps out only the casual: this bounds
-# what anyone holding it can take. Per client 4 MB/s steady (a speech model still copies in a
-# few minutes when hole punching fails), bursts up to 16 MB. iroh-relay 1.4.1 parses
-# limits.accept_conn_* but does not enforce them, so they are left out: how many clients it
-# holds at once is capped by Caddy (max_conns_per_host in mau-relay.caddy), how many of them
-# one address can hold by nftables (64 per IPv4 address or IPv6 /64, mau-relay.nft), and its
-# files, tasks and memory by systemd (mau-relay.service).
+# Anyone may connect, so this bounds what one client can take. Per client 4 MB/s steady (a
+# speech model still copies in a few minutes when hole punching fails), bursts up to 16 MB.
+# iroh-relay 1.4.1 parses limits.accept_conn_* but does not enforce them, so they are left out:
+# how many clients it holds at once is capped by Caddy (max_conns_per_host in mau-relay.caddy),
+# how many of them one address can hold by nftables (64 per IPv4 address or IPv6 /64,
+# mau-relay.nft), and its files, tasks and memory by systemd (mau-relay.service).
 [limits.client.rx]
 bytes_per_second = 4194304
 max_burst_bytes = 16777216
+
+# Who gets in: each device is asked about (its endpoint id) at the gate next to us
+# (mau-relay-access.service, `mau-push access`), which asks our push server and remembers what
+# it said (push/access.go). No shared token: it ships in every app and host, so it would be a
+# way around the license. relay/deploy keeps this section last: with MAU_RELAY_ACCESS=token it
+# puts the shared token (IROH_RELAY_ACCESS_TOKEN in /opt/mau-relay/env) in its place.
+[access.http]
+url = "http://127.0.0.1:3352/access"

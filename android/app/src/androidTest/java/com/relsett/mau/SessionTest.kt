@@ -199,17 +199,17 @@ class SessionTest {
         }
     }
 
-    /** test28_mode: Claude's mode from the session's settings, said under the title. */
+    /** test28_mode: the agent's mode from the session's settings, in its computer's words under the title. */
     @Test fun mode() {
         open("demo:1").use {
-            compose.waitFor("meta-line", Ui.string(R.string.mode_plan))
+            compose.waitFor("meta-line", Catalog.shared.word("mode.plan"))
             compose.tag("session-header").performClick()
             compose.tag("session-settings").performClick()
             compose.waitFor("mode-default")
             compose.tag("mode-default").performClick()
             compose.tag("settings-done").performClick()
             compose.waitUntil(10_000) {
-                compose.onAllNodes(hasTestTag("meta-line") and hasText(Ui.string(R.string.mode_plan), substring = true), useUnmergedTree = true).fetchSemanticsNodes().isEmpty()
+                compose.onAllNodes(hasTestTag("meta-line") and hasText(Catalog.shared.word("mode.plan"), substring = true), useUnmergedTree = true).fetchSemanticsNodes().isEmpty()
             }
             compose.waitFor("meta-line", "Opus 5.5")
         }
