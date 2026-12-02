@@ -820,6 +820,17 @@ impl CodexApp {
         initial_message_id: Option<String>,
     ) -> Result<()> {
         let thread_id = raw_id(thread_id);
+        // The Compact button sends Codex's command; the app-server has a request for it, and
+        // as text it would only be a message to the model.
+        if text.trim() == "/compact" {
+            self.request_with_resume_retry(
+                thread_id,
+                "thread/compact/start",
+                json!({"threadId":thread_id}),
+            )
+            .await?;
+            return Ok(());
+        }
         match model_command(text) {
             Some(ModelCommand::Model(model)) => {
                 lock(&self.shared.state).ensure_thread(thread_id).next_model = Some(model);
@@ -2476,6 +2487,29 @@ mod tests {
             app.threads().iter().any(|t| t.id == "new"),
             "kept until its own turn ended"
         );
+        app.shutdown().await;
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn compact_is_a_request_not_a_message() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = accept_async(stream).await.unwrap();
+            handshake(&mut socket).await;
+            let catalog = json!({"data":[thread("t")], "nextCursor":null});
+            let list = request(&mut socket, "thread/list").await;
+            result(&mut socket, &list, catalog.clone()).await;
+            let compact =
+                request_after_refreshes(&mut socket, "thread/compact/start", catalog).await;
+            assert_eq!(compact["params"], json!({"threadId":"t"}));
+            result(&mut socket, &compact, json!({})).await;
+        });
+        let app = CodexApp::start_test(format!("ws://{address}"));
+        wait_for(|| app.threads().len() == 1).await;
+        app.send("codex-app:t", " /compact ").await.unwrap();
         app.shutdown().await;
         server.await.unwrap();
     }
