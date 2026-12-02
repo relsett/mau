@@ -16,10 +16,19 @@ static OMP: Mutex<Option<(Instant, Vec<AgentModel>)>> = Mutex::new(None);
 /// A listing of Oh My Pi's catalog is running: one at a time.
 static LISTING: AtomicBool = AtomicBool::new(false);
 
-/// Every agent's models; Oh My Pi's waited for at most `wait` when they are not kept.
-pub async fn list(wait: Duration) -> Vec<AgentModel> {
+/// Every agent's models; Oh My Pi's waited for at most `wait` when they are not kept. Codex
+/// Desktop runs the same Codex models under its own agent id.
+pub async fn list(wait: Duration, with_codex_app: bool) -> Vec<AgentModel> {
     let mut out = claude();
-    out.extend(codex());
+    let codex = codex();
+    if with_codex_app {
+        out.extend(codex.iter().map(|m| AgentModel {
+            agent: "codex-app".into(),
+            id: m.id.clone(),
+            name: m.name.clone(),
+        }));
+    }
+    out.extend(codex);
     out.extend(omp(wait).await);
     out
 }

@@ -1498,4 +1498,19 @@ final class MauPhoneTour: XCTestCase {
         back()
         tidy(name: ProcessInfo.processInfo.environment["SANDBOX_SUB"] ?? "mau-sandbox")
     }
+
+    // MARK: E2. A sandbox Codex Desktop thread
+
+    func testE2_sandboxCodexApp() {
+        guard startSandbox(agent: "Codex app", title: "sandbox", first: "Reply with exactly: codex app hello") else { return }
+        _ = waitFor("codex app hello", 120, "codex-app-first")
+        send("Run `sleep 15` in the shell, then reply with exactly: codex app slept")
+        sleep(5); shot("codex-app-working")
+        let stop = element("stop")
+        if wait(stop, 10) { stop.tap(); sleep(3); shot("codex-app-stopped") } else { note("Codex app: no Stop while working") }
+        send("Reply with exactly: codex app again")
+        _ = waitFor("codex app again", 90, "codex-app-again")
+        back()
+        tidy(name: ProcessInfo.processInfo.environment["SANDBOX_SUB"] ?? "mau-sandbox")
+    }
 }
