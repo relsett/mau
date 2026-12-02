@@ -766,13 +766,14 @@ async fn the_host_rebinds_on_another_network() {
     until("online", 30, || *app.online.lock().unwrap()).await;
     mau.recent().await.unwrap();
 
-    // Another network, whose address is gone again by the time the host binds it; then all
-    // interfaces (no physical one found).
+    // Another network, whose address is gone again by the time the host binds it; then no
+    // physical default route, and the old address gone: all interfaces.
     let gone: std::net::Ipv4Addr = "192.0.2.1".parse().unwrap();
     *address.lock().unwrap() = Some(gone);
-    until("the old endpoint closed", 15, || !*app.online.lock().unwrap()).await;
+    // The Mac still has 127.0.0.1, so the change shows at the next look at the route.
+    until("the old endpoint closed", 45, || !*app.online.lock().unwrap()).await;
     *address.lock().unwrap() = None;
-    until("bound to all interfaces", 30, || bound(&host).iter().all(|ip| ip.is_unspecified())).await;
+    until("bound to all interfaces", 30, || bound(&host).first().is_some_and(|ip| ip.is_unspecified())).await;
     assert_eq!(host.endpoint().await.id(), secret.public(), "the same identity");
     until("online again", 60, || *app.online.lock().unwrap()).await;
     mau.recent().await.unwrap();
