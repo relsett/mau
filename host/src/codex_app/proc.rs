@@ -36,10 +36,11 @@ const ENV_URL: &str = "CODEX_APP_SERVER_WS_URL";
 const DESKTOP_ORIGINATOR: &str = "\"originator\":\"Codex Desktop\"";
 /// A Desktop thread whose rollout changed this recently is taken to be working.
 const BUSY_WINDOW: Duration = Duration::from_secs(120);
-/// Never two relaunches of the app closer than this, whatever the server does.
+/// Rollouts older than this are not looked into for a turn left open.
+const OPEN_TURN_WINDOW: Duration = Duration::from_secs(12 * 3600);
+/// Never two relaunches of the app closer than this, across host restarts too (the time is
+/// the mtime of `relaunched` in the private directory).
 const RELAUNCH_GAP: Duration = Duration::from_secs(600);
-
-static LAST_RELAUNCH: std::sync::Mutex<Option<tokio::time::Instant>> = std::sync::Mutex::new(None);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct SavedState {
@@ -193,7 +194,11 @@ impl Process {
         if let Some(saved) = saved.as_ref()
             && owned_server(saved.server_pid, saved.port).await
         {
-            if saved.bundle_version == version && healthy(saved.port).await {
+            // A busy server can miss one probe; the app is connected to it, so ask again.
+            if saved.bundle_version == version
+                && wait_healthy(saved.port, Duration::from_secs(3)).await
+            {
+                set_launch_url(saved.port).await?;
                 self.install_current(Current {
                     port: saved.port,
                     version,
@@ -201,7 +206,6 @@ impl Process {
                     pid: saved.server_pid,
                     adopted: true,
                 })?;
-                set_launch_url(saved.port).await?;
                 return Ok(());
             }
             // Ours, but from an older bundle (or sick): it must not stay as an orphan.
@@ -232,11 +236,16 @@ impl Process {
                 );
             }
             if tokio::time::Instant::now() >= deadline {
-                let _ = child.start_kill();
-                let _ = child.wait().await;
+                stop_child(child).await;
                 bail!("the bundled app-server did not become ready on port {port}");
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        // This must precede every app launch or relaunch. A server the app cannot be pointed
+        // at is not kept: the supervisor sees no server and tries again.
+        if let Err(e) = set_launch_url(port).await {
+            stop_child(child).await;
+            return Err(e);
         }
         *self.child.lock().await = Some(child);
         self.install_current(Current {
@@ -246,8 +255,6 @@ impl Process {
             pid,
             adopted: false,
         })?;
-        // This must precede every app launch or relaunch.
-        set_launch_url(port).await?;
         Ok(())
     }
 
@@ -258,9 +265,8 @@ impl Process {
     }
 
     async fn kill_child(&self) {
-        if let Some(mut child) = self.child.lock().await.take() {
-            let _ = child.start_kill();
-            let _ = child.wait().await;
+        if let Some(child) = self.child.lock().await.take() {
+            stop_child(child).await;
         }
     }
 
@@ -321,7 +327,7 @@ impl Process {
         unset_launch_url().await;
         let _ = std::fs::remove_file(self.dir.join("state.json"));
         if connected {
-            relaunch_app().await;
+            relaunch_app(&self.dir).await;
         }
         lock(&self.lock).take();
     }
@@ -345,7 +351,7 @@ pub(crate) async fn uninstall() {
     unset_launch_url().await;
     let _ = std::fs::remove_file(dir.join("state.json"));
     if connected {
-        relaunch_app().await;
+        relaunch_app(&dir).await;
     }
 }
 
@@ -464,6 +470,35 @@ async fn healthy(port: u16) -> bool {
     true
 }
 
+async fn wait_healthy(port: u16, timeout: Duration) -> bool {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        if healthy(port).await {
+            return true;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+}
+
+/// SIGTERM first, so the server ends its turns' processes and writes what it has; SIGKILL
+/// only if it is still there after three seconds.
+async fn stop_child(mut child: Child) {
+    if let Some(pid) = child.id() {
+        terminate_pid(pid);
+        if tokio::time::timeout(Duration::from_secs(3), child.wait())
+            .await
+            .is_ok()
+        {
+            return;
+        }
+    }
+    let _ = child.start_kill();
+    let _ = child.wait().await;
+}
+
 fn port_free(port: u16) -> bool {
     std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
 }
@@ -497,7 +532,6 @@ async fn unset_launch_url() {
 /// touches the app beyond `ensure_app`'s rules.
 async fn supervise(process: Weak<Process>) {
     let mut failures = 0u32;
-    let mut first = true;
     let mut version_checked = tokio::time::Instant::now();
     loop {
         let Some(p) = process.upgrade() else { return };
@@ -525,8 +559,13 @@ async fn supervise(process: Weak<Process>) {
                 Some(version) => Ok(version),
                 None => bundle_version().await,
             };
-            let saved = if first { p.read_state() } else { None };
-            first = false;
+            // Whenever no server runs, the saved one may still be there to adopt (a failed
+            // first attempt must not leave it as an orphan).
+            let saved = if current.is_none() {
+                p.read_state()
+            } else {
+                None
+            };
             let result = match version {
                 Ok(version) => {
                     if current.is_some() {
@@ -597,7 +636,10 @@ async fn ensure_app(process: Weak<Process>) {
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
-    if lock(&LAST_RELAUNCH).is_some_and(|last| last.elapsed() < RELAUNCH_GAP) {
+    let Some(dir) = process.upgrade().map(|p| p.dir.clone()) else {
+        return;
+    };
+    if relaunched_recently(&dir) {
         eprintln!("codex-app: Codex Desktop is on another server until it is opened again");
         return;
     }
@@ -611,11 +653,19 @@ async fn ensure_app(process: Weak<Process>) {
         return;
     }
     eprintln!("codex-app: relaunching Codex Desktop to connect it");
-    relaunch_app().await;
+    relaunch_app(&dir).await;
 }
 
-async fn relaunch_app() {
-    *lock(&LAST_RELAUNCH) = Some(tokio::time::Instant::now());
+fn relaunched_recently(dir: &Path) -> bool {
+    std::fs::metadata(dir.join("relaunched"))
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|time| SystemTime::now().duration_since(time).ok())
+        .is_some_and(|age| age < RELAUNCH_GAP)
+}
+
+async fn relaunch_app(dir: &Path) {
+    let _ = crate::paths::write_private(&dir.join("relaunched"), b"");
     if quit_app().await {
         let _ = Command::new("open").args(["-a", APP]).status().await;
     } else {
@@ -672,42 +722,74 @@ fn client_pids(lsof: &str, port: u16) -> Vec<u32> {
     pids
 }
 
-/// Whether one of Codex Desktop's own threads wrote its rollout within `BUSY_WINDOW`: a turn
-/// on the app's private server would die with a relaunch.
+/// Whether one of Codex Desktop's own threads is working: a turn on the app's private server
+/// would die with a relaunch. Working means its rollout changed within `BUSY_WINDOW`, or its
+/// last turn started and never ended (waiting for an approval, or a long silent command).
 async fn desktop_busy() -> bool {
     let sessions = crate::paths::codex_home().join("sessions");
-    tokio::task::spawn_blocking(move || recent_desktop_rollout(&sessions, BUSY_WINDOW))
+    tokio::task::spawn_blocking(move || desktop_turn_open(&sessions, SystemTime::now()))
         .await
         .unwrap_or(true)
 }
 
-fn recent_desktop_rollout(dir: &Path, window: Duration) -> bool {
+fn desktop_turn_open(dir: &Path, now: SystemTime) -> bool {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return false;
     };
-    let now = SystemTime::now();
     for entry in entries.flatten() {
         let path = entry.path();
         let Ok(meta) = entry.metadata() else { continue };
-        let fresh = meta
-            .modified()
-            .ok()
-            .and_then(|m| now.duration_since(m).ok())
-            .is_some_and(|age| age <= window);
         if meta.is_dir() {
             // A folder's time changes only when entries are added, not when they are
             // written to: every day folder is looked into.
-            if recent_desktop_rollout(&path, window) {
+            if desktop_turn_open(&path, now) {
                 return true;
             }
-        } else if fresh
-            && path.extension().is_some_and(|e| e == "jsonl")
-            && first_line_has(&path, DESKTOP_ORIGINATOR)
+            continue;
+        }
+        let Some(age) = meta
+            .modified()
+            .ok()
+            .and_then(|m| now.duration_since(m).ok())
+        else {
+            continue;
+        };
+        if age > OPEN_TURN_WINDOW
+            || path.extension().is_none_or(|e| e != "jsonl")
+            || !first_line_has(&path, DESKTOP_ORIGINATOR)
         {
+            continue;
+        }
+        if age <= BUSY_WINDOW || last_turn_open(&path) {
             return true;
         }
     }
     false
+}
+
+/// The end of a rollout: a `task_started` after the last `task_complete` or `turn_aborted`.
+fn last_turn_open(path: &Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let _ = file.seek(SeekFrom::Start(len.saturating_sub(256 * 1024)));
+    let mut tail = Vec::new();
+    if file.read_to_end(&mut tail).is_err() {
+        return false;
+    }
+    let tail = String::from_utf8_lossy(&tail);
+    let started = tail.rfind("{\"type\":\"task_started\"");
+    let ended = ["{\"type\":\"task_complete\"", "{\"type\":\"turn_aborted\""]
+        .iter()
+        .filter_map(|marker| tail.rfind(marker))
+        .max();
+    match (started, ended) {
+        (Some(started), Some(ended)) => started > ended,
+        (Some(_), None) => true,
+        _ => false,
+    }
 }
 
 fn first_line_has(path: &Path, needle: &str) -> bool {
@@ -726,7 +808,13 @@ fn first_line_has(path: &Path, needle: &str) -> bool {
 }
 
 async fn app_pids() -> Vec<u32> {
-    let Ok(output) = Command::new("pgrep").args(["-f", APP_MAIN]).output().await else {
+    // This user's app only: another account's ChatGPT is not ours to quit or wait for.
+    let uid = crate::uid().to_string();
+    let Ok(output) = Command::new("pgrep")
+        .args(["-U", &uid, "-f", APP_MAIN])
+        .output()
+        .await
+    else {
         return Vec::new();
     };
     String::from_utf8_lossy(&output.stdout)
@@ -849,34 +937,78 @@ mod tests {
     }
 
     #[test]
-    fn busy_means_a_fresh_desktop_rollout() {
+    fn busy_means_a_fresh_or_open_desktop_turn() {
         let dir = std::env::temp_dir().join(format!("mau-busy-{}", std::process::id()));
         let day = dir.join("2026/12/02");
         std::fs::create_dir_all(&day).unwrap();
+        // Times are taken after the files are written: an mtime past `now` counts as nothing.
+        let now = || SystemTime::now() + Duration::from_secs(1);
+        let later = || SystemTime::now() + BUSY_WINDOW + Duration::from_secs(60);
+        let meta = |originator: &str| {
+            format!(
+                "{{\"type\":\"session_meta\",\"payload\":{{\"originator\":\"{originator}\"}}}}\n"
+            )
+        };
+        let event = |kind: &str| {
+            format!("{{\"type\":\"event_msg\",\"payload\":{{\"type\":\"{kind}\"}}}}\n")
+        };
         let tui = day.join("rollout-a.jsonl");
-        std::fs::write(
-            &tui,
-            "{\"type\":\"session_meta\",\"payload\":{\"originator\":\"codex-tui\"}}\n",
-        )
-        .unwrap();
+        std::fs::write(&tui, meta("codex-tui") + &event("task_started")).unwrap();
         assert!(
-            !recent_desktop_rollout(&dir, Duration::from_secs(120)),
+            !desktop_turn_open(&dir, now()),
             "a CLI thread does not hold the app"
         );
+
         let desktop = day.join("rollout-b.jsonl");
-        std::fs::write(&desktop, "{\"type\":\"session_meta\",\"payload\":{\"originator\":\"Codex Desktop\"}}\n{\"x\":1}\n").unwrap();
-        assert!(recent_desktop_rollout(&dir, Duration::from_secs(120)));
+        std::fs::write(
+            &desktop,
+            meta("Codex Desktop") + &event("task_started") + &event("task_complete"),
+        )
+        .unwrap();
+        assert!(desktop_turn_open(&dir, now()), "just written");
         assert!(
-            !recent_desktop_rollout(&dir, Duration::ZERO),
-            "an old rollout is quiet"
+            !desktop_turn_open(&dir, later()),
+            "quiet and its turn ended"
         );
+        assert!(!desktop_turn_open(
+            &dir,
+            now() + OPEN_TURN_WINDOW + Duration::from_secs(60)
+        ));
+
+        // Waiting for an approval writes nothing, but its turn never ended.
+        std::fs::write(
+            &desktop,
+            meta("Codex Desktop")
+                + &event("task_started")
+                + &event("task_complete")
+                + &event("task_started"),
+        )
+        .unwrap();
+        assert!(desktop_turn_open(&dir, later()));
+        std::fs::write(
+            &desktop,
+            meta("Codex Desktop") + &event("task_started") + &event("turn_aborted"),
+        )
+        .unwrap();
+        assert!(!desktop_turn_open(&dir, later()), "a stopped turn ended");
+
         // Only the first line counts: a message quoting the originator is not a Desktop thread.
         std::fs::write(
             &desktop,
-            "{\"originator\":\"codex-tui\"}\n\"originator\":\"Codex Desktop\"\n",
+            meta("codex-tui") + "\"originator\":\"Codex Desktop\"\n",
         )
         .unwrap();
-        assert!(!recent_desktop_rollout(&dir, Duration::from_secs(120)));
+        assert!(!desktop_turn_open(&dir, now()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_relaunch_is_remembered_across_hosts() {
+        let dir = std::env::temp_dir().join(format!("mau-relaunch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!relaunched_recently(&dir));
+        crate::paths::write_private(&dir.join("relaunched"), b"").unwrap();
+        assert!(relaunched_recently(&dir));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
