@@ -21,6 +21,19 @@ for 30 s moves there, and new apps look for it there. What is left:
 - Code: `core/src/client.rs` (`run`, `candidates`), `host/src/main.rs` (`keep_on_ours`),
   `host/src/relay.rs` (`Fallback`).
 
+### A VPN with a kill switch started after the host cuts it off
+The host binds UDP to the physical interface's address so a TUN VPN (Clash) does not carry it.
+When a full-tunnel VPN puts its default route on `utun`, the host keeps that address while the
+Mac has it (`to_bind`): binding all interfaces would put it in the tunnel. A VPN that also drops
+everything outside the tunnel (a pf kill switch: Mullvad, ProtonVPN, corporate lockdown) then
+leaves the endpoint without its relay, and `keep_on_ours` does not help: its fresh look at the
+first relay binds all interfaces, goes through the tunnel and gets in. Phones cannot reach the
+Mac until the VPN goes off or the host restarts. Not seen; found in review of the rebind (PR #42),
+and the host behaved the same before it. A fix: with the address kept for want of a physical
+default route, an endpoint silent for `down_for` while a fresh look gets in rebinds to all
+interfaces.
+- Code: `host/src/main.rs` (`to_bind`, `watch_address`, `keep_on_ours`).
+
 ### Our second relay does not check the relay license
 The first relay will ask the push server about each device (iroh-relay `access.http` to
 127.0.0.1:3351 on its own server, not enforced yet); the second, on another server, cannot reach

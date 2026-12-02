@@ -561,6 +561,9 @@ const ADDRESS_CHECK: Duration = Duration::from_secs(2);
 /// How often it also looks at the default route while it does (a process or two each time).
 const ROUTE_CHECK: Duration = Duration::from_secs(30);
 
+/// How often it looks at the route while bound to all interfaces: that works meanwhile.
+const ROUTE_CHECK_ANY: Duration = Duration::from_secs(10);
+
 /// How long the host waits before it tries again to listen.
 const LISTEN_RETRY: Duration = Duration::from_secs(5);
 
@@ -709,7 +712,8 @@ pub async fn start_on(secret: SecretKey, bind: BindIp, backends: sessions::Backe
 /// Watches the address the host binds: on another network (the Mac moved from one Wi-Fi to
 /// another, or lost it), the endpoint is rebuilt on the same relay, bound to the new one. A
 /// socket bound to an address the Mac no longer has is dead. While the Mac has it, the route is
-/// looked at only every `ROUTE_CHECK`, not to start processes every two seconds.
+/// looked at only every `ROUTE_CHECK` (bound to all interfaces, `ROUTE_CHECK_ANY`), not to start
+/// processes every two seconds.
 async fn watch_address(shared: Shared, stopped: std::sync::Arc<std::sync::atomic::AtomicBool>) {
     let mut watch = AddressWatch::default();
     let mut route_checked = tokio::time::Instant::now();
@@ -717,7 +721,12 @@ async fn watch_address(shared: Shared, stopped: std::sync::Arc<std::sync::atomic
         tokio::time::sleep(ADDRESS_CHECK).await;
         let bound = *shared.address.borrow();
         // A new address seen once is looked at again at the next tick.
-        if !watch.pending() && bound.is_some_and(is_ours) && route_checked.elapsed() < ROUTE_CHECK {
+        let every = match bound {
+            None => ROUTE_CHECK_ANY,
+            Some(ip) if is_ours(ip) => ROUTE_CHECK,
+            Some(_) => Duration::ZERO,
+        };
+        if !watch.pending() && route_checked.elapsed() < every {
             continue;
         }
         route_checked = tokio::time::Instant::now();
