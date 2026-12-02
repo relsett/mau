@@ -194,20 +194,32 @@ relay: run a relay of your own (see below) and pick it on the host with `mau rel
 the app (Settings → Relays), as in [Your own relay](#your-own-relay). A host built without the token
 says so when it starts on our relay.
 
-For local testing, `MAU_RELAY_URL` replaces our relay at run time on both sides (for example,
-a relay started with `iroh-relay --dev`), and `MAU_RELAY_FALLBACK_URL` our second one (none
-when only `MAU_RELAY_URL` is set; empty: none).
+For local testing, `MAU_RELAY_URL` replaces our relays at run time on both sides (for example,
+a relay started with `iroh-relay --dev`), and `MAU_RELAY_FALLBACK_URL` adds a second one after
+it (only with `MAU_RELAY_URL`); no list is fetched then.
 
-Ours is two relays with the same token, `relay.driftstatic.com` and `relay-ru.driftstatic.com`
-(`RELAY_URL`, `RELAY_FALLBACK_URL` in `core/src/lib.rs`), one to the person: a pairing code
-names neither, and the app lists them as one. The host listens on the first; when the first
-has kept it out for 30 s, a fresh look at the first finds no answer either and the second lets
-it in, it moves there with the same identity, looks
-at the first every minute and goes back once it answers twice in a row (`relay::Fallback` in
-`host/src/relay.rs`). It never leaves for the second when the first turns it away (a wrong
-token, the relay license), nor when you picked a relay of your own. Phones look for a host on
-ours on both, two tries each, and keep looking first where they last found it. Apps from before
-look only on the first, so they reach a host only while it is there.
+Ours are a list our servers hand out, so a relay is added, moved or taken out without a new
+app or host (`core/src/relays.rs`). Each of our relays serves it at `/mau-push/v1/relays` (the
+push server on the first, Caddy on the others), signed with a key kept off the repository
+(`push/relays`, its public half `LIST_KEY`); phones and hosts fetch it at start and every six
+hours (wall-clock time; sooner when a phone cannot find its host) from each of our relays in
+turn, through the same pinned addresses as the relays themselves, keep the newest good one, and fall back to the list built in:
+`relay.driftstatic.com` and `relay-ru.driftstatic.com` (`RELAY_URL`, `RELAY_FALLBACK_URL` in
+`core/src/lib.rs`), with the same token. A list with a bad signature, or no newer than the one
+in use, is ignored. To the person ours are one relay: a pairing code names none, and the app
+lists them as one, "Mau relay". The host listens on the first; when the relay it is on has kept
+it out for 30 s, a fresh look there finds no answer either and the next of ours lets it in, it
+moves there with the same identity; away from the first it looks at the first every minute and
+goes back once it answers twice in a row (`relay::Fallback` and `keep_on_ours` in
+`host/src/relay.rs` and `host/src/main.rs`). A relay that leaves the list is left for the first
+of the list that lets the host in. It never leaves a relay that turns it away (a wrong token,
+the relay license), nor a relay of your own. Phones look for a host on ours on all of them, two
+tries each, and keep looking first where they last found it. Apps from before look only on the
+first, so they reach a host only while it is there.
+
+To add a relay: run it (`relay/deploy`, or `relay/deploy-ru` on a shared server), give it a DNS
+name, add it to `relay/relays.json` (its address and pinned IPv4) and run `push/relays publish`
+(the `deploy` skill).
 
 ### The Mac host
 

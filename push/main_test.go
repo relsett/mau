@@ -17,6 +17,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -1193,5 +1194,38 @@ func TestReplaysDoNotUseTheBudget(t *testing.T) {
 	b2["token"] = strings.Repeat("d", 64)
 	if w := postAs(s, m, sendPath, b2); w.Code != http.StatusOK {
 		t.Fatalf("the Mac after replays: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestTheRelayListIsHandedOutAsItIs(t *testing.T) {
+	s, _, _ := setup(t)
+	get := func(method string) *httptest.ResponseRecorder {
+		return do(s, httptest.NewRequest(method, relaysPath, nil))
+	}
+	// None yet.
+	if w := get(http.MethodGet); w.Code != http.StatusNotFound {
+		t.Fatalf("no file: got %d", w.Code)
+	}
+	s.relaysFile = filepath.Join(t.TempDir(), "relays.json")
+	if w := get(http.MethodGet); w.Code != http.StatusNotFound {
+		t.Fatalf("missing file: got %d", w.Code)
+	}
+	doc := `{"list":"{\"issued\":1,\"relays\":[]}","sig":"00"}`
+	if err := os.WriteFile(s.relaysFile, []byte(doc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w := get(http.MethodGet)
+	if w.Code != http.StatusOK || w.Body.String() != doc || w.Header().Get("Content-Type") != "application/json" {
+		t.Fatalf("got %d %q", w.Code, w.Body.String())
+	}
+	// No one sends anything here, and nothing too big is handed out.
+	if w := get(http.MethodPost); w.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST: got %d", w.Code)
+	}
+	if err := os.WriteFile(s.relaysFile, []byte(strings.Repeat("x", maxRelaysFile+1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if w := get(http.MethodGet); w.Code != http.StatusNotFound {
+		t.Fatalf("too big: got %d", w.Code)
 	}
 }

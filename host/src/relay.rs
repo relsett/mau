@@ -1,37 +1,80 @@
 //! Which relay this host listens on: ours unless someone picked their own, from the phone
 //! (`Request::SetRelay`) or with `mau relay set`. Kept in `relay.json` in the config folder
-//! (with its token, so private to this user); no file means ours. Ours are two relays: the host
-//! listens on the first, and on the second while it cannot reach the first (`Fallback`).
+//! (with its token, so private to this user); no file means ours. Ours are a list our servers
+//! hand out (`mau_core::relays`): the host listens on the first, on the next that lets it in
+//! while it cannot reach that one, and goes back once it can (`Fallback`).
 
 use std::{
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result};
 use mau_core::{Reach, Relay};
 
-/// Our relays as this host uses them (tests put local ones in their place).
+/// Our relays as this host uses them: our list (`mau_core::our_relays`), which may change
+/// while it runs; tests put local ones in their place (`fixed`).
 #[derive(Clone, Debug)]
 pub struct Ours {
-    /// Where it listens.
-    pub first: Relay,
-    /// Where it listens while it cannot reach the first.
-    pub second: Option<Relay>,
+    /// A test's list, and every relay that was in it; none: ours.
+    fixed: Option<Arc<Mutex<(Vec<Relay>, Vec<Relay>)>>>,
     pub timing: Timing,
 }
 
+/// Whether `a` and `b` are the same relay (by address).
+pub fn same_relay(a: &Relay, b: &Relay) -> bool {
+    match (mau_core::relay_address(&a.url), mau_core::relay_address(&b.url)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
 impl Ours {
-    /// The ones this build knows (`mau_core::our_relays`).
-    pub fn built_in() -> Self {
-        Ours { first: mau_core::default_relay(), second: mau_core::fallback_relay(), timing: Timing::default() }
+    /// Our list, as it is at each look.
+    pub fn listed() -> Self {
+        Ours { fixed: None, timing: Timing::default() }
     }
 
-    /// Whether `relay` is one of them.
+    /// These, in this order, for a test (`set` changes them).
+    pub fn fixed(relays: Vec<Relay>, timing: Timing) -> Self {
+        Ours { fixed: Some(Arc::new(Mutex::new((relays.clone(), relays)))), timing }
+    }
+
+    /// A new list in place of a test's.
+    pub fn set(&self, relays: Vec<Relay>) {
+        if let Some(fixed) = &self.fixed {
+            let mut f = fixed.lock().unwrap();
+            f.1.extend(relays.iter().cloned());
+            f.0 = relays;
+        }
+    }
+
+    /// Our relays now, the first first.
+    pub fn list(&self) -> Vec<Relay> {
+        match &self.fixed {
+            Some(fixed) => fixed.lock().unwrap().0.clone(),
+            None => mau_core::our_relays(),
+        }
+    }
+
+    /// Where a host on ours listens when it can.
+    pub fn first(&self) -> Relay {
+        self.list().swap_remove(0)
+    }
+
+    /// Whether `relay` is in the list now.
+    pub fn is_listed(&self, relay: &Relay) -> bool {
+        self.list().iter().any(|r| same_relay(r, relay))
+    }
+
+    /// Whether `relay` is one of ours: in the list, or it was while the host ran (it is not
+    /// the person's own; the host leaves it for one in the list, `keep_on_ours`).
     pub fn contains(&self, relay: &Relay) -> bool {
-        let Ok(url) = mau_core::relay_address(&relay.url) else { return false };
-        let same = |r: &Relay| mau_core::relay_address(&r.url).is_ok_and(|u| u == url);
-        same(&self.first) || self.second.as_ref().is_some_and(same)
+        match &self.fixed {
+            Some(fixed) => fixed.lock().unwrap().1.iter().any(|r| same_relay(r, relay)),
+            None => mau_core::is_default_relay(relay),
+        }
     }
 
     /// Whether the host on `a` is in the same place on `b`: the same relay, or both ours.
@@ -40,13 +83,13 @@ impl Ours {
     }
 }
 
-/// When the host leaves our first relay for the second, and comes back.
+/// When the host leaves our relay for the next of ours, and comes back to the first.
 #[derive(Clone, Copy, Debug)]
 pub struct Timing {
-    /// How long the first may keep the host out before it looks at the second. Not by
+    /// How long its relay may keep the host out before it looks at the others. Not by
     /// latency: phones with apps from before look for it on the first only.
     pub down_for: Duration,
-    /// On the second, how often it looks whether the first lets it in again.
+    /// Away from the first, how often it looks whether the first lets it in again.
     pub check_back: Duration,
     /// Looks in a row that find the first reachable before it goes back.
     pub back_after: u32,
@@ -58,15 +101,15 @@ impl Default for Timing {
     }
 }
 
-/// Whether the host should be on our first relay or the second. A relay that turns the host
+/// Whether the host should stay on the relay of ours it is on. A relay that turns the host
 /// away (`Reach::Denied`: the token, the relay license) is reached: that is no reason to leave
-/// it for the other, which would let anyone the first refuses in.
+/// it for another, which would let anyone the first refuses in.
 #[derive(Debug)]
 pub struct Fallback {
     timing: Timing,
-    /// Since when the first has not let the host in.
+    /// Since when its relay has not let the host in.
     down_since: Option<Instant>,
-    /// On the second: when it next looks at the first.
+    /// Away from the first: when it next looks at the first.
     next_check: Option<Instant>,
     /// Looks in a row that found the first reachable.
     oks: u32,
@@ -77,12 +120,10 @@ impl Fallback {
         Fallback { timing, down_since: None, next_check: None, oks: 0 }
     }
 
-    /// On the first, which makes `state` of the host at `now`. True: it has been out of
-    /// reach for `down_for`, time to see whether the second lets the host in (and, if not,
+    /// Its relay makes `state` of the host at `now`. True: it has been out of reach for
+    /// `down_for`, time to see whether another of ours lets the host in (and, if none does,
     /// to wait as long again).
-    pub fn on_first(&mut self, now: Instant, state: Reach) -> bool {
-        self.next_check = None;
-        self.oks = 0;
+    pub fn out_of_reach(&mut self, now: Instant, state: Reach) -> bool {
         if state != Reach::NoAnswer {
             self.down_since = None;
             return false;
@@ -95,9 +136,8 @@ impl Fallback {
         false
     }
 
-    /// On the second: true when it is time to look at the first.
+    /// Away from the first: true when it is time to look at the first.
     pub fn check_due(&mut self, now: Instant) -> bool {
-        self.down_since = None;
         let due = *self.next_check.get_or_insert(now + self.timing.check_back);
         if now >= due {
             self.next_check = Some(now + self.timing.check_back);
@@ -120,10 +160,15 @@ impl Fallback {
         false
     }
 
-    /// A new endpoint (another network, or a move): on the first, it gets its full time.
-    /// The looks back from the second go on.
+    /// A new endpoint (another network, or a move): its relay gives it its full time. The
+    /// looks back at the first go on.
     pub fn new_endpoint(&mut self) {
         self.down_since = None;
+    }
+
+    /// On another relay: everything starts over (a new endpoint comes with it).
+    pub fn moved(&mut self) {
+        *self = Fallback::new(self.timing);
     }
 
     /// On a relay of the person's own: none of this applies.
@@ -175,25 +220,37 @@ pub fn save(config: &Path, relay: Option<&Relay>) -> Result<()> {
 /// Says so when this build has no token for our relay and `relay` is ours (not a local one
 /// that `MAU_RELAY_URL` puts in its place): phones cannot reach the host there.
 pub fn warn_if_tokenless(relay: &Relay) {
-    let url = mau_core::relay_address(&relay.url).ok();
-    let ours = [mau_core::RELAY_URL, mau_core::RELAY_FALLBACK_URL].iter().any(|u| mau_core::relay_address(u).ok() == url);
-    if ours && mau_core::our_token().is_none() {
+    let ours = mau_core::is_default_relay(relay) && std::env::var_os("MAU_RELAY_URL").is_none();
+    if ours && relay.token.is_none() && mau_core::our_token().is_none() {
         eprintln!("This build has no token for Mau's relay, so phones cannot reach the host there: pick a relay of your own with `mau relay set <address> [--token T]`.");
     }
 }
 
-/// `relay` written out for people: its address, or for ours both of theirs.
+/// `relay` written out for people: its address, or for ours each of theirs.
 pub fn describe(relay: &Relay) -> String {
     if !mau_core::is_default_relay(relay) {
         return relay.url.clone();
     }
-    match mau_core::fallback_relay() {
-        Some(second) => format!("Mau's own ({}, or {} while that is out of reach)", mau_core::default_relay().url, second.url),
-        None => format!("{} (Mau's own)", relay.url),
+    let ours: Vec<String> = mau_core::our_relays().into_iter().map(|r| r.url).collect();
+    match ours.as_slice() {
+        [first] => format!("{first} (Mau's own)"),
+        [first, rest @ ..] => format!("Mau's own ({first}, or {} while that is out of reach)", rest.join(", then ")),
+        [] => relay.url.clone(),
     }
 }
 
-/// The first of `relays` that lets the host in (each checked for up to `RELAY_CHECK`).
+/// The first of `relays` that lets the host in with `secret` (each looked at for up to
+/// `RELAY_CHECK`).
+pub async fn first_letting_in(relays: &[Relay], secret: &iroh::SecretKey) -> Option<Relay> {
+    for r in relays {
+        if mau_core::reach_relay(r, Some(secret.clone()), mau_core::RELAY_CHECK).await == Reach::In {
+            return Some(r.clone());
+        }
+    }
+    None
+}
+
+/// The first of `relays` that lets a stranger in (each checked for up to `RELAY_CHECK`).
 pub async fn first_reachable(relays: Vec<Relay>) -> Result<Relay> {
     let mut last = None;
     for r in relays {
@@ -244,15 +301,22 @@ mod tests {
 
     #[test]
     fn ours_are_one_place() {
-        let ours = Ours { first: relay("http://127.0.0.1:1/"), second: Some(relay("http://127.0.0.1:2/")), timing: Timing::default() };
+        let (one, two, three) = (relay("http://127.0.0.1:1/"), relay("http://127.0.0.1:2/"), relay("http://127.0.0.1:3/"));
+        let ours = Ours::fixed(vec![one.clone(), two.clone()], Timing::default());
         assert!(ours.contains(&relay("http://127.0.0.1:2")));
-        assert!(ours.same_place(&ours.first, ours.second.as_ref().unwrap()));
-        assert!(!ours.same_place(&ours.first, &relay("https://relay.example.com/")));
-        // The built-in pair: both ours, and kept as no file.
-        let built = Ours::built_in();
-        assert!(built.contains(&relay(mau_core::RELAY_FALLBACK_URL)));
+        assert!(ours.same_place(&ours.first(), &two));
+        assert!(!ours.same_place(&ours.first(), &relay("https://relay.example.com/")));
+        // A new list: one that left it is ours still (the host leaves it), but no longer listed.
+        ours.set(vec![three.clone(), one.clone()]);
+        assert_eq!(ours.first(), three);
+        assert!(ours.contains(&two) && !ours.is_listed(&two));
+        assert!(ours.same_place(&two, &three));
+        // Our list: each ours, and kept as no file.
+        let listed = Ours::listed();
+        assert!(listed.contains(&relay(mau_core::RELAY_FALLBACK_URL)));
+        assert_eq!(listed.list(), mau_core::our_relays());
         let d = dir("second");
-        save(&d, built.second.as_ref()).unwrap();
+        save(&d, Some(&listed.list()[1])).unwrap();
         assert!(!file(&d).exists());
         let _ = std::fs::remove_dir_all(d);
     }
@@ -263,21 +327,21 @@ mod tests {
         let mut f = Fallback::new(t);
         let start = Instant::now();
         let at = |s: u64| start + Duration::from_secs(s);
-        assert!(!f.on_first(at(0), Reach::In));
-        assert!(!f.on_first(at(1), Reach::NoAnswer));
-        assert!(!f.on_first(at(20), Reach::NoAnswer));
+        assert!(!f.out_of_reach(at(0), Reach::In));
+        assert!(!f.out_of_reach(at(1), Reach::NoAnswer));
+        assert!(!f.out_of_reach(at(20), Reach::NoAnswer));
         // Back in between: the wait starts over.
-        assert!(!f.on_first(at(25), Reach::In));
-        assert!(!f.on_first(at(26), Reach::NoAnswer));
-        assert!(!f.on_first(at(55), Reach::NoAnswer));
-        assert!(f.on_first(at(56), Reach::NoAnswer));
+        assert!(!f.out_of_reach(at(25), Reach::In));
+        assert!(!f.out_of_reach(at(26), Reach::NoAnswer));
+        assert!(!f.out_of_reach(at(55), Reach::NoAnswer));
+        assert!(f.out_of_reach(at(56), Reach::NoAnswer));
         // The second did not let it in either: as long again before the next look.
-        assert!(!f.on_first(at(60), Reach::NoAnswer));
-        assert!(f.on_first(at(86), Reach::NoAnswer));
+        assert!(!f.out_of_reach(at(60), Reach::NoAnswer));
+        assert!(f.out_of_reach(at(86), Reach::NoAnswer));
         // Turned away is not out of reach.
         let mut f = Fallback::new(t);
-        assert!(!f.on_first(at(0), Reach::Denied));
-        assert!(!f.on_first(at(100), Reach::Denied));
+        assert!(!f.out_of_reach(at(0), Reach::Denied));
+        assert!(!f.out_of_reach(at(100), Reach::Denied));
     }
 
     #[test]
@@ -300,17 +364,39 @@ mod tests {
     }
 
     #[test]
+    fn away_from_the_first_its_relay_gets_its_time_too() {
+        let t = Timing { down_for: Duration::from_secs(30), check_back: Duration::from_secs(60), back_after: 2 };
+        let mut f = Fallback::new(t);
+        let start = Instant::now();
+        let at = |s: u64| start + Duration::from_secs(s);
+        // On the second: the looks at the first and the second's own silence count apart.
+        assert!(!f.check_due(at(0)));
+        assert!(!f.out_of_reach(at(10), Reach::NoAnswer));
+        assert!(!f.out_of_reach(at(39), Reach::NoAnswer));
+        assert!(f.out_of_reach(at(40), Reach::NoAnswer), "out of reach for 30 s: look at the others");
+        assert!(f.check_due(at(60)), "the looks at the first go on");
+        assert!(!f.checked(Reach::In));
+        // On the third now: all starts over.
+        f.moved();
+        assert!(!f.check_due(at(61)));
+        assert!(!f.out_of_reach(at(61), Reach::NoAnswer));
+        assert!(!f.check_due(at(120)));
+        assert!(f.check_due(at(121)));
+        assert!(!f.checked(Reach::In), "the look before the move does not count");
+    }
+
+    #[test]
     fn a_new_endpoint_gets_its_full_time_on_the_first() {
         let t = Timing { down_for: Duration::from_secs(30), check_back: Duration::from_secs(60), back_after: 2 };
         let mut f = Fallback::new(t);
         let start = Instant::now();
         let at = |s: u64| start + Duration::from_secs(s);
         // The old endpoint's silence (a dead socket after a network change) does not count.
-        assert!(!f.on_first(at(0), Reach::NoAnswer));
+        assert!(!f.out_of_reach(at(0), Reach::NoAnswer));
         f.new_endpoint();
-        assert!(!f.on_first(at(20), Reach::NoAnswer));
-        assert!(!f.on_first(at(49), Reach::NoAnswer));
-        assert!(f.on_first(at(50), Reach::NoAnswer));
+        assert!(!f.out_of_reach(at(20), Reach::NoAnswer));
+        assert!(!f.out_of_reach(at(49), Reach::NoAnswer));
+        assert!(f.out_of_reach(at(50), Reach::NoAnswer));
         // On the second, the looks back go on across new endpoints.
         let mut f = Fallback::new(t);
         assert!(!f.check_due(at(0)));

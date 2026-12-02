@@ -1808,6 +1808,7 @@ dependencies = [
  "jni 0.22.4",
  "libc",
  "n0-future",
+ "reqwest",
  "serde",
  "serde_json",
  "tokio",
