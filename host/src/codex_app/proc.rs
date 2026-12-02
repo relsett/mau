@@ -1,8 +1,12 @@
 //! Owns the app-server bundled with Codex Desktop.
 //!
-//! The desktop app is a client of this server.  The server is therefore always ready
-//! before `launchctl` is changed or ChatGPT is opened.  No cloud remote-control method is
-//! used here: the only listener is on loopback.
+//! The desktop app is a client of this server: `launchctl setenv` points the app at it, and
+//! the app reads that when it starts. The server is ready before the variable is set. It runs
+//! in its own process group and outlives a host restart (launchd's `kickstart -k`, an update),
+//! so the app keeps its connection and the next host adopts the same server; `mau uninstall`
+//! stops it. The app is never opened by the host: a closed app connects when it is opened. A
+//! running app that is not connected is relaunched once, and only when none of its threads is
+//! working. No cloud remote-control method is used here: the only listener is on loopback.
 
 use std::{
     path::{Path, PathBuf},
@@ -10,23 +14,32 @@ use std::{
         Arc, Weak,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use tokio::{
-    io::{AsyncBufReadExt, BufReader},
     process::{Child, Command},
-    sync::{Mutex, watch},
+    sync::Mutex,
 };
 
 const APP: &str = "/Applications/ChatGPT.app";
+/// The app's main process: `pgrep -f` pattern, anchored so helpers and the CLI don't match.
+const APP_MAIN: &str = "^/Applications/ChatGPT.app/Contents/MacOS/ChatGPT( |$)";
 const CLI: &str =
     "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex";
 const NODE_REPL: &str = "/Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node_repl";
 const DEFAULT_PORT: u16 = 14555;
 const ENV_URL: &str = "CODEX_APP_SERVER_WS_URL";
+/// The rollouts of Codex Desktop's own threads say so in their first line.
+const DESKTOP_ORIGINATOR: &str = "\"originator\":\"Codex Desktop\"";
+/// A Desktop thread whose rollout changed this recently is taken to be working.
+const BUSY_WINDOW: Duration = Duration::from_secs(120);
+/// Never two relaunches of the app closer than this, whatever the server does.
+const RELAUNCH_GAP: Duration = Duration::from_secs(600);
+
+static LAST_RELAUNCH: std::sync::Mutex<Option<tokio::time::Instant>> = std::sync::Mutex::new(None);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct SavedState {
@@ -84,28 +97,24 @@ struct Current {
 
 pub(super) struct Process {
     dir: PathBuf,
+    /// Held while this host owns the server; only a full stop lets it go early.
+    #[cfg_attr(not(test), allow(dead_code))]
     lock: std::sync::Mutex<Option<FileLock>>,
     current: std::sync::Mutex<Option<Current>>,
     child: Mutex<Option<Child>>,
     lifecycle: Mutex<()>,
-    app_connection: watch::Sender<(u64, bool)>,
     stopping: AtomicBool,
 }
 
 impl Process {
-    /// Starts (or adopts the previous still-owned) bundled server. A missing app or an
-    /// already-owned state directory hides this backend, as the other optional holders do.
-    pub(super) async fn start() -> Result<Option<Arc<Self>>> {
+    /// Takes ownership of the bundled server and brings it up in the background, so the host
+    /// serves the phone at once. No Codex Desktop on this Mac: `None`, nothing runs.
+    pub(super) fn start() -> Result<Option<Arc<Self>>> {
         if !cfg!(target_os = "macos") || std::env::var_os("MAU_NO_CODEX_APP").is_some() {
             return Ok(None);
         }
-        Self::start_inner().await.map(Some)
-    }
-
-    async fn start_inner() -> Result<Arc<Self>> {
-        let version = bundle_version()?;
         if !Path::new(CLI).is_file() || !Path::new(NODE_REPL).is_file() {
-            bail!("the bundled Codex CLI is not installed");
+            return Ok(None);
         }
         let dir = crate::paths::config_dir().join("codex-app");
         private_dir(&dir)?;
@@ -121,27 +130,21 @@ impl Process {
             current: std::sync::Mutex::new(None),
             child: Mutex::new(None),
             lifecycle: Mutex::new(()),
-            app_connection: watch::channel((0, false)).0,
             stopping: AtomicBool::new(false),
         });
-        let saved = process.read_state();
-        process.bring_up(version, saved, true).await?;
         tokio::spawn(supervise(Arc::downgrade(&process)));
-        tokio::spawn(ensure_app(Arc::downgrade(&process)));
-        Ok(process)
+        Ok(Some(process))
     }
 
-    pub(super) fn url(&self) -> String {
-        let port = lock(&self.current)
+    /// The server's URL once it is up; `None` while it starts.
+    pub(super) fn url(&self) -> Option<String> {
+        lock(&self.current)
             .as_ref()
-            .map_or(DEFAULT_PORT, |c| c.port);
-        format!("ws://127.0.0.1:{port}")
+            .map(|c| format!("ws://127.0.0.1:{}", c.port))
     }
 
     fn read_state(&self) -> Option<SavedState> {
-        std::fs::read(self.dir.join("state.json"))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        read_state(&self.dir)
     }
 
     fn write_state(&self, current: &Current) -> Result<()> {
@@ -154,114 +157,103 @@ impl Process {
         crate::paths::write_private(&self.dir.join("state.json"), &serde_json::to_vec(&state)?)
     }
 
-    /// Starts a new server generation, or on initial start adopts only the exact server
-    /// recorded in our private state file. Health alone is never enough to adopt a port.
+    /// Starts a new server generation in place of `previous`, or on the first start adopts
+    /// the exact server recorded in our private state file. Health alone never adopts a port.
+    /// The new server takes the old port when it is free, so a connected app reconnects to it
+    /// by itself.
     async fn bring_up(
-        self: &Arc<Self>,
+        &self,
         version: String,
         saved: Option<SavedState>,
-        allow_adopt: bool,
+        previous: Option<Current>,
     ) -> Result<()> {
         let _lifecycle = self.lifecycle.lock().await;
         if self.stopping.load(Ordering::SeqCst) {
             bail!("app-server is shutting down");
         }
+        self.kill_child().await;
+        if let Some(previous) = previous.as_ref().filter(|p| p.adopted) {
+            terminate_pid(previous.pid);
+        }
         let preferred = std::env::var("MAU_CODEX_APP_PORT")
             .ok()
             .and_then(|p| p.parse::<u16>().ok())
             .filter(|p| *p != 0)
+            .or_else(|| previous.as_ref().map(|p| p.port))
             .or_else(|| saved.as_ref().map(|s| s.port))
             .unwrap_or(DEFAULT_PORT);
-        let old_generation = saved.as_ref().map_or(0, |s| s.generation);
+        let generation = previous
+            .as_ref()
+            .map(|p| p.generation)
+            .into_iter()
+            .chain(saved.as_ref().map(|s| s.generation))
+            .max()
+            .unwrap_or(0);
 
-        for offset in 0..32u16 {
-            let port = preferred
-                .checked_add(offset)
-                .context("no loopback port available")?;
-            if healthy(port).await {
-                if let Some(saved) = saved
-                    .as_ref()
-                    .filter(|s| allow_adopt && offset == 0 && s.port == port)
-                {
-                    let owned = owned_server(saved.server_pid, port).await;
-                    if owned && saved.bundle_version == version {
-                        let current = Current {
-                            port,
-                            version: version.clone(),
-                            generation: old_generation.max(1),
-                            pid: saved.server_pid,
-                            adopted: true,
-                        };
-                        self.install_current(current).await?;
-                        set_launch_url(port).await?;
-                        return Ok(());
-                    }
-                    if owned && saved.bundle_version != version {
-                        // The saved server is ours, but its old bundle must not remain an
-                        // orphan when the upgraded server moves to another loopback port.
-                        terminate_pid(saved.server_pid);
-                    }
-                }
-                continue;
+        if let Some(saved) = saved.as_ref()
+            && owned_server(saved.server_pid, saved.port).await
+        {
+            if saved.bundle_version == version && healthy(saved.port).await {
+                self.install_current(Current {
+                    port: saved.port,
+                    version,
+                    generation: generation.max(1),
+                    pid: saved.server_pid,
+                    adopted: true,
+                })?;
+                set_launch_url(saved.port).await?;
+                return Ok(());
             }
-
-            match spawn_server(port).await {
-                Ok(mut child) => {
-                    let pid = child.id().context("spawned app-server has no pid")?;
-                    if let Some(stderr) = child.stderr.take() {
-                        tokio::spawn(read_server_stderr(Arc::downgrade(self), stderr));
-                    }
-                    *self.child.lock().await = Some(child);
-                    if !wait_ready(port, Duration::from_secs(12)).await {
-                        self.kill_child().await;
-                        continue;
-                    }
-                    let current = Current {
-                        port,
-                        version: version.clone(),
-                        generation: old_generation + 1,
-                        pid,
-                        adopted: false,
-                    };
-                    self.install_current(current).await?;
-                    // This must precede every app launch or relaunch.
-                    set_launch_url(port).await?;
-                    return Ok(());
-                }
-                Err(_) => continue,
-            }
+            // Ours, but from an older bundle (or sick): it must not stay as an orphan.
+            terminate_pid(saved.server_pid);
+            wait_port_free(saved.port, Duration::from_secs(5)).await;
         }
-        bail!("no healthy loopback port for the bundled app-server")
-    }
+        if let Some(previous) = previous.as_ref() {
+            wait_port_free(previous.port, Duration::from_secs(5)).await;
+        }
 
-    async fn install_current(&self, current: Current) -> Result<()> {
-        self.write_state(&current)?;
-        self.app_connection
-            .send_replace((current.generation, false));
-        *lock(&self.current) = Some(current);
+        let port = (0..8u16)
+            .filter_map(|offset| preferred.checked_add(offset))
+            .find(|port| port_free(*port))
+            .context("no free loopback port for the bundled app-server")?;
+        let mut child = spawn_server(port, &self.dir)?;
+        let pid = child.id().context("spawned app-server has no pid")?;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        loop {
+            if healthy(port).await {
+                break;
+            }
+            // A server that exits at once (a flag this bundle no longer takes) is not retried
+            // on other ports: the supervisor backs off and tries again later.
+            if child.try_wait()?.is_some() {
+                bail!(
+                    "the bundled app-server exited at start (log: {})",
+                    self.dir.join("server.log").display()
+                );
+            }
+            if tokio::time::Instant::now() >= deadline {
+                let _ = child.start_kill();
+                let _ = child.wait().await;
+                bail!("the bundled app-server did not become ready on port {port}");
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        *self.child.lock().await = Some(child);
+        self.install_current(Current {
+            port,
+            version,
+            generation: generation + 1,
+            pid,
+            adopted: false,
+        })?;
+        // This must precede every app launch or relaunch.
+        set_launch_url(port).await?;
         Ok(())
     }
 
-    async fn restart(self: &Arc<Self>, version: String) -> Result<()> {
-        let old = lock(&self.current).clone();
-        self.kill_child().await;
-        if let Some(current) = old.as_ref().filter(|current| current.adopted) {
-            terminate_pid(current.pid);
-        }
-        let generation = old.as_ref().map_or(0, |c| c.generation);
-        let port = old.as_ref().map(|c| c.port);
-        self.bring_up(
-            version,
-            Some(SavedState {
-                port: port.unwrap_or(DEFAULT_PORT),
-                bundle_version: String::new(),
-                server_pid: 0,
-                generation,
-            }),
-            false,
-        )
-        .await?;
-        tokio::spawn(ensure_app(Arc::downgrade(self)));
+    fn install_current(&self, current: Current) -> Result<()> {
+        self.write_state(&current)?;
+        *lock(&self.current) = Some(current);
         Ok(())
     }
 
@@ -269,6 +261,14 @@ impl Process {
         if let Some(mut child) = self.child.lock().await.take() {
             let _ = child.start_kill();
             let _ = child.wait().await;
+        }
+    }
+
+    async fn server_exited(&self, current: &Current) -> bool {
+        let mut child = self.child.lock().await;
+        match child.as_mut() {
+            Some(child) => child.try_wait().ok().flatten().is_some(),
+            None => !process_alive(current.pid),
         }
     }
 
@@ -286,7 +286,6 @@ impl Process {
             })),
             child: Mutex::new(None),
             lifecycle: Mutex::new(()),
-            app_connection: watch::channel((1, false)).0,
             stopping: AtomicBool::new(false),
         })
     }
@@ -298,49 +297,55 @@ impl Process {
         }
     }
 
-    fn mark_desktop_connected(&self) {
-        let generation = lock(&self.current).as_ref().map_or(0, |c| c.generation);
-        if generation != 0 {
-            self.app_connection.send_replace((generation, true));
-        }
+    /// The host stops (or restarts): the server keeps running for the app and the next host.
+    pub(super) fn detach(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
     }
 
-    fn desktop_connected(&self) -> bool {
-        let generation = lock(&self.current).as_ref().map_or(0, |c| c.generation);
-        *self.app_connection.borrow() == (generation, true)
-    }
-
-    pub(super) fn shutdown_background(&self) {
-        if !self.stopping.swap(true, Ordering::SeqCst) {
-            if let Ok(mut child) = self.child.try_lock() {
-                if let Some(child) = child.as_mut() {
-                    let _ = child.start_kill();
-                }
-            }
-        }
-    }
-
+    /// Stops the server and sends the app back to its own (tests).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) async fn shutdown(&self) {
         if self.stopping.swap(true, Ordering::SeqCst) {
             return;
         }
         let _lifecycle = self.lifecycle.lock().await;
+        let current = lock(&self.current).take();
+        let connected = match current.as_ref() {
+            Some(current) => desktop_connected(current.port).await,
+            None => false,
+        };
         self.kill_child().await;
-        if let Some(current) = lock(&self.current).take()
-            && current.adopted
-        {
+        if let Some(current) = current.as_ref().filter(|c| c.adopted) {
             terminate_pid(current.pid);
         }
-        let _ = Command::new("launchctl")
-            .args(["unsetenv", ENV_URL])
-            .status()
-            .await;
+        unset_launch_url().await;
         let _ = std::fs::remove_file(self.dir.join("state.json"));
-        if cfg!(target_os = "macos") && app_running().await {
-            quit_app().await;
-            let _ = Command::new("open").args(["-a", APP]).status().await;
+        if connected {
+            relaunch_app().await;
         }
         lock(&self.lock).take();
+    }
+}
+
+/// `mau uninstall`: the host is already stopped; stop the server it left for the app, take
+/// the app's variable away and send a connected app back to its own server.
+pub(crate) async fn uninstall() {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let dir = crate::paths::config_dir().join("codex-app");
+    let saved = read_state(&dir);
+    let mut connected = false;
+    if let Some(saved) = saved.as_ref()
+        && owned_server(saved.server_pid, saved.port).await
+    {
+        connected = desktop_connected(saved.port).await;
+        terminate_pid(saved.server_pid);
+    }
+    unset_launch_url().await;
+    let _ = std::fs::remove_file(dir.join("state.json"));
+    if connected {
+        relaunch_app().await;
     }
 }
 
@@ -348,6 +353,12 @@ fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn read_state(dir: &Path) -> Option<SavedState> {
+    std::fs::read(dir.join("state.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
 }
 
 fn private_dir(path: &Path) -> Result<()> {
@@ -363,8 +374,8 @@ fn set_private(path: &Path, mode: u32) -> Result<()> {
     Ok(())
 }
 
-fn bundle_version() -> Result<String> {
-    let output = std::process::Command::new("plutil")
+async fn bundle_version() -> Result<String> {
+    let output = Command::new("plutil")
         .args([
             "-extract",
             "CFBundleVersion",
@@ -372,6 +383,7 @@ fn bundle_version() -> Result<String> {
             &format!("{APP}/Contents/Info.plist"),
         ])
         .output()
+        .await
         .context("cannot read the Codex Desktop bundle version")?;
     anyhow::ensure!(
         output.status.success(),
@@ -407,7 +419,17 @@ fn server_args(port: u16, codex_home: &Path) -> Vec<String> {
     ]
 }
 
-async fn spawn_server(port: u16) -> Result<Child> {
+/// The server's own process group keeps it out of launchd's cleanup of the host's group, and
+/// its log goes to a private file rather than a pipe that would break when the host exits.
+/// The log is never relayed: at other log levels it can carry message text.
+fn spawn_server(port: u16, dir: &Path) -> Result<Child> {
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(dir.join("server.log"))
+        .context("cannot open the app-server log")?;
+    set_private(&dir.join("server.log"), 0o600)?;
     Command::new(CLI)
         .args(server_args(port, &crate::paths::codex_home()))
         .env(
@@ -416,27 +438,11 @@ async fn spawn_server(port: u16) -> Result<Child> {
         )
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true)
+        .stderr(log)
+        .process_group(0)
+        .kill_on_drop(false)
         .spawn()
         .with_context(|| format!("cannot start bundled app-server on port {port}"))
-}
-
-async fn read_server_stderr(process: Weak<Process>, stderr: impl tokio::io::AsyncRead + Unpin) {
-    let mut lines = BufReader::new(stderr).lines();
-    while let Ok(Some(line)) = lines.next_line().await {
-        let desktop = line.contains("client_name=\"Codex Desktop\"")
-            || line.contains("client_name=Codex Desktop")
-            || (line.contains("Codex Desktop") && line.contains("initialize"));
-        if desktop {
-            if let Some(process) = process.upgrade() {
-                process.mark_desktop_connected();
-            }
-            eprintln!("codex-app: Codex Desktop connected");
-        }
-        // Do not relay arbitrary server lines: at non-default log levels they can contain
-        // authorization data, message text or complete JSON-RPC params.
-    }
 }
 
 async fn healthy(port: u16) -> bool {
@@ -458,15 +464,15 @@ async fn healthy(port: u16) -> bool {
     true
 }
 
-async fn wait_ready(port: u16, timeout: Duration) -> bool {
+fn port_free(port: u16) -> bool {
+    std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
+}
+
+async fn wait_port_free(port: u16, timeout: Duration) {
     let deadline = tokio::time::Instant::now() + timeout;
-    while tokio::time::Instant::now() < deadline {
-        if healthy(port).await {
-            return true;
-        }
+    while !port_free(port) && tokio::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    false
 }
 
 async fn set_launch_url(port: u16) -> Result<()> {
@@ -479,62 +485,81 @@ async fn set_launch_url(port: u16) -> Result<()> {
     Ok(())
 }
 
-async fn supervise(process: Weak<Process>) {
-    let mut backoff = Duration::from_millis(500);
-    let mut ticks = 0u64;
-    loop {
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        let Some(process) = process.upgrade() else {
-            return;
-        };
-        if process.stopping.load(Ordering::SeqCst) {
-            return;
-        }
-        ticks += 1;
-        let mut restart_version = None;
-        if ticks % 5 == 0 {
-            let expected = lock(&process.current).as_ref().map(|c| c.version.clone());
-            if let Ok(actual) = bundle_version() {
-                if expected.as_deref() != Some(actual.as_str()) {
-                    restart_version = Some(actual);
-                }
-            }
-        }
+async fn unset_launch_url() {
+    let _ = Command::new("launchctl")
+        .args(["unsetenv", ENV_URL])
+        .status()
+        .await;
+}
 
-        let exited = {
-            let mut child = process.child.lock().await;
-            match child.as_mut() {
-                Some(child) => child.try_wait().ok().flatten().is_some(),
-                None => lock(&process.current)
-                    .as_ref()
-                    .is_some_and(|c| !process_alive(c.pid)),
-            }
-        };
-        if restart_version.is_none() && !exited {
-            backoff = Duration::from_millis(500);
-            continue;
-        }
-        eprintln!("codex-app: restarting the bundled app-server");
-        let version = restart_version.unwrap_or_else(|| {
-            lock(&process.current)
-                .as_ref()
-                .map(|c| c.version.clone())
-                .unwrap_or_default()
-        });
-        if version.is_empty() {
+/// Brings the server up (adopting the one a previous host left), then restarts it when it
+/// exits or the app's bundle changes. Failures back off up to five minutes, and none of this
+/// touches the app beyond `ensure_app`'s rules.
+async fn supervise(process: Weak<Process>) {
+    let mut failures = 0u32;
+    let mut first = true;
+    let mut version_checked = tokio::time::Instant::now();
+    loop {
+        let Some(p) = process.upgrade() else { return };
+        if p.stopping.load(Ordering::SeqCst) {
             return;
         }
-        loop {
-            match process.restart(version.clone()).await {
-                Ok(()) => break,
-                Err(_) if !process.stopping.load(Ordering::SeqCst) => {
-                    tokio::time::sleep(jitter(backoff)).await;
-                    backoff = (backoff * 2).min(Duration::from_secs(10));
+        let current = lock(&p.current).clone();
+        let mut new_version = None;
+        let needed = match current.as_ref() {
+            None => true,
+            Some(current) => {
+                if version_checked.elapsed() >= Duration::from_secs(5) {
+                    version_checked = tokio::time::Instant::now();
+                    if let Ok(actual) = bundle_version().await
+                        && actual != current.version
+                    {
+                        new_version = Some(actual);
+                    }
                 }
-                Err(_) => return,
+                new_version.is_some() || p.server_exited(current).await
+            }
+        };
+        if needed {
+            let version = match new_version {
+                Some(version) => Ok(version),
+                None => bundle_version().await,
+            };
+            let saved = if first { p.read_state() } else { None };
+            first = false;
+            let result = match version {
+                Ok(version) => {
+                    if current.is_some() {
+                        eprintln!("codex-app: restarting the bundled app-server");
+                    }
+                    p.bring_up(version, saved, current).await
+                }
+                Err(e) => Err(e),
+            };
+            match result {
+                Ok(()) => {
+                    failures = 0;
+                    tokio::spawn(ensure_app(process.clone()));
+                }
+                Err(e) => {
+                    failures += 1;
+                    if !p.stopping.load(Ordering::SeqCst) {
+                        eprintln!("codex-app: unavailable: {e:#}");
+                    }
+                }
             }
         }
+        drop(p);
+        tokio::time::sleep(retry_delay(failures)).await;
     }
+}
+
+/// One second between checks; after failures, 2, 4, 8 … seconds up to five minutes.
+fn retry_delay(failures: u32) -> Duration {
+    if failures == 0 {
+        return Duration::from_secs(1);
+    }
+    jitter(Duration::from_secs(1 << failures.min(9)).min(Duration::from_secs(300)))
 }
 
 fn jitter(delay: Duration) -> Duration {
@@ -546,103 +571,193 @@ fn jitter(delay: Duration) -> Duration {
     delay.mul_f64(percent as f64 / 100.0)
 }
 
+/// After a server comes up: a closed app is left closed (it connects when opened); a running
+/// app usually reconnects to the same port by itself. One that stays on another server is
+/// relaunched once its own threads are quiet, and never twice within `RELAUNCH_GAP`.
 async fn ensure_app(process: Weak<Process>) {
-    let Some(process) = process.upgrade() else {
+    let Some((generation, port)) = process.upgrade().and_then(|p| {
+        lock(&p.current)
+            .as_ref()
+            .map(|current| (current.generation, current.port))
+    }) else {
         return;
     };
-    let (generation, adopted) = lock(&process.current)
-        .as_ref()
-        .map_or((0, false), |current| (current.generation, current.adopted));
-    if generation == 0 {
+    let stale = || {
+        process.upgrade().is_none_or(|p| {
+            p.stopping.load(Ordering::SeqCst)
+                || lock(&p.current).as_ref().map(|c| c.generation) != Some(generation)
+        })
+    };
+    if app_pids().await.is_empty() {
         return;
     }
-    if app_running().await && (adopted || process.desktop_connected()) {
-        return;
-    }
-
-    // One launch/relaunch per fresh server generation. An app with an old live connection
-    // usually reconnects by itself before the first check completes. A running app adopted
-    // with its server is never forced to relaunch without connection evidence. If this CLI
-    // build does not log client_name, the shared catalog remains available without a restart.
-    for attempt in 0..1 {
-        if process.stopping.load(Ordering::SeqCst)
-            || lock(&process.current).as_ref().map_or(0, |c| c.generation) != generation
-        {
+    for _ in 0..20 {
+        if stale() || desktop_connected(port).await {
             return;
         }
-        if app_running().await {
-            if adopted {
-                return;
-            }
-            if attempt == 0 && generation > 1 {
-                let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-                while tokio::time::Instant::now() < deadline && !process.desktop_connected() {
-                    tokio::time::sleep(Duration::from_millis(200)).await;
-                }
-                if process.desktop_connected() {
-                    return;
-                }
-            }
-            quit_app().await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    if lock(&LAST_RELAUNCH).is_some_and(|last| last.elapsed() < RELAUNCH_GAP) {
+        eprintln!("codex-app: Codex Desktop is on another server until it is opened again");
+        return;
+    }
+    while desktop_busy().await {
+        if stale() {
+            return;
         }
+        tokio::time::sleep(Duration::from_secs(30)).await;
+    }
+    if stale() || app_pids().await.is_empty() || desktop_connected(port).await {
+        return;
+    }
+    eprintln!("codex-app: relaunching Codex Desktop to connect it");
+    relaunch_app().await;
+}
+
+async fn relaunch_app() {
+    *lock(&LAST_RELAUNCH) = Some(tokio::time::Instant::now());
+    if quit_app().await {
         let _ = Command::new("open").args(["-a", APP]).status().await;
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
-        while tokio::time::Instant::now() < deadline {
-            if process.desktop_connected() {
-                return;
-            }
-            if process.stopping.load(Ordering::SeqCst) {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(250)).await;
-        }
+    } else {
+        eprintln!("codex-app: Codex Desktop did not quit; it connects when it is opened again");
     }
 }
 
-async fn app_running() -> bool {
-    Command::new("pgrep")
-        .args(["-f", "/Applications/ChatGPT.app/Contents/MacOS/"])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .await
-        .map(|s| s.success())
-        .unwrap_or(false)
-}
-
-async fn quit_app() {
-    let graceful = Command::new("osascript")
-        .args(["-e", "quit app \"ChatGPT\""])
-        .status()
-        .await
-        .map(|s| s.success())
-        .unwrap_or(false);
-    if graceful {
-        for _ in 0..10 {
-            if !app_running().await {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
-    }
-    if let Ok(output) = Command::new("pgrep")
-        .args(["-f", "/Applications/ChatGPT.app/Contents/MacOS/"])
+/// Codex Desktop's established connections to `port`, found by the client's executable: the
+/// server's log level does not matter.
+async fn desktop_connected(port: u16) -> bool {
+    let Ok(output) = Command::new("lsof")
+        .args([
+            "-nP",
+            &format!("-iTCP@127.0.0.1:{port}"),
+            "-sTCP:ESTABLISHED",
+            "-Fpn",
+        ])
         .output()
         .await
-    {
-        for pid in String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .filter_map(|line| line.trim().parse::<u32>().ok())
+    else {
+        return false;
+    };
+    for pid in client_pids(&String::from_utf8_lossy(&output.stdout), port) {
+        let Ok(ps) = Command::new("ps")
+            .args(["-o", "comm=", "-p", &pid.to_string()])
+            .output()
+            .await
+        else {
+            continue;
+        };
+        if String::from_utf8_lossy(&ps.stdout).starts_with(&format!("{APP}/")) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The pids in `lsof -Fpn` output with a connection whose far end is `port`.
+fn client_pids(lsof: &str, port: u16) -> Vec<u32> {
+    let suffix = format!("->127.0.0.1:{port}");
+    let mut pid = None;
+    let mut pids = Vec::new();
+    for line in lsof.lines() {
+        if let Some(p) = line.strip_prefix('p') {
+            pid = p.parse::<u32>().ok();
+        } else if let Some(name) = line.strip_prefix('n')
+            && name.ends_with(&suffix)
+            && let Some(pid) = pid
+            && !pids.contains(&pid)
         {
-            terminate_pid(pid);
+            pids.push(pid);
         }
     }
-    for _ in 0..10 {
-        if !app_running().await {
-            return;
+    pids
+}
+
+/// Whether one of Codex Desktop's own threads wrote its rollout within `BUSY_WINDOW`: a turn
+/// on the app's private server would die with a relaunch.
+async fn desktop_busy() -> bool {
+    let sessions = crate::paths::codex_home().join("sessions");
+    tokio::task::spawn_blocking(move || recent_desktop_rollout(&sessions, BUSY_WINDOW))
+        .await
+        .unwrap_or(true)
+}
+
+fn recent_desktop_rollout(dir: &Path, window: Duration) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    let now = SystemTime::now();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else { continue };
+        let fresh = meta
+            .modified()
+            .ok()
+            .and_then(|m| now.duration_since(m).ok())
+            .is_some_and(|age| age <= window);
+        if meta.is_dir() {
+            // A folder's time changes only when entries are added, not when they are
+            // written to: every day folder is looked into.
+            if recent_desktop_rollout(&path, window) {
+                return true;
+            }
+        } else if fresh
+            && path.extension().is_some_and(|e| e == "jsonl")
+            && first_line_has(&path, DESKTOP_ORIGINATOR)
+        {
+            return true;
         }
-        tokio::time::sleep(Duration::from_millis(200)).await;
     }
+    false
+}
+
+fn first_line_has(path: &Path, needle: &str) -> bool {
+    use std::io::Read;
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut head = Vec::with_capacity(8192);
+    if file.take(8192).read_to_end(&mut head).is_err() {
+        return false;
+    }
+    let head = String::from_utf8_lossy(&head);
+    head.lines()
+        .next()
+        .is_some_and(|line| line.contains(needle))
+}
+
+async fn app_pids() -> Vec<u32> {
+    let Ok(output) = Command::new("pgrep").args(["-f", APP_MAIN]).output().await else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| line.trim().parse::<u32>().ok())
+        .collect()
+}
+
+/// Asks the app to quit; if it refuses (it can answer AppleScript with "cancelled"), a
+/// SIGTERM to its main process only, which quits Electron the same way.
+async fn quit_app() -> bool {
+    async fn gone(seconds: u32) -> bool {
+        for _ in 0..seconds * 2 {
+            if app_pids().await.is_empty() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        false
+    }
+    let _ = Command::new("osascript")
+        .args(["-e", "quit app \"ChatGPT\""])
+        .output()
+        .await;
+    if gone(15).await {
+        return true;
+    }
+    for pid in app_pids().await {
+        terminate_pid(pid);
+    }
+    gone(10).await
 }
 
 async fn owned_server(pid: u32, port: u16) -> bool {
@@ -711,11 +826,57 @@ mod tests {
     }
 
     #[test]
-    fn reconnect_backoff_jitter_stays_bounded() {
-        for _ in 0..100 {
-            let delay = jitter(Duration::from_secs(10));
-            assert!(delay >= Duration::from_secs(8));
-            assert!(delay <= Duration::from_millis(12_001));
+    fn retries_back_off_to_five_minutes() {
+        assert_eq!(retry_delay(0), Duration::from_secs(1));
+        for failures in 1..40 {
+            let delay = retry_delay(failures);
+            assert!(
+                delay >= Duration::from_millis(1600),
+                "{failures}: {delay:?}"
+            );
+            assert!(delay <= Duration::from_secs(360), "{failures}: {delay:?}");
         }
+        assert!(retry_delay(30) >= Duration::from_secs(240));
+    }
+
+    #[test]
+    fn clients_of_the_port_only() {
+        let lsof = "p100\nn127.0.0.1:61138->127.0.0.1:14556\np200\nn127.0.0.1:14556->127.0.0.1:61138\n\
+                    p300\nn127.0.0.1:50000->127.0.0.1:14557\np400\nn127.0.0.1:50001->127.0.0.1:14556\n\
+                    n127.0.0.1:50002->127.0.0.1:14556\n";
+        assert_eq!(client_pids(lsof, 14556), vec![100, 400]);
+        assert!(client_pids("", 14556).is_empty());
+    }
+
+    #[test]
+    fn busy_means_a_fresh_desktop_rollout() {
+        let dir = std::env::temp_dir().join(format!("mau-busy-{}", std::process::id()));
+        let day = dir.join("2026/12/02");
+        std::fs::create_dir_all(&day).unwrap();
+        let tui = day.join("rollout-a.jsonl");
+        std::fs::write(
+            &tui,
+            "{\"type\":\"session_meta\",\"payload\":{\"originator\":\"codex-tui\"}}\n",
+        )
+        .unwrap();
+        assert!(
+            !recent_desktop_rollout(&dir, Duration::from_secs(120)),
+            "a CLI thread does not hold the app"
+        );
+        let desktop = day.join("rollout-b.jsonl");
+        std::fs::write(&desktop, "{\"type\":\"session_meta\",\"payload\":{\"originator\":\"Codex Desktop\"}}\n{\"x\":1}\n").unwrap();
+        assert!(recent_desktop_rollout(&dir, Duration::from_secs(120)));
+        assert!(
+            !recent_desktop_rollout(&dir, Duration::ZERO),
+            "an old rollout is quiet"
+        );
+        // Only the first line counts: a message quoting the originator is not a Desktop thread.
+        std::fs::write(
+            &desktop,
+            "{\"originator\":\"codex-tui\"}\n\"originator\":\"Codex Desktop\"\n",
+        )
+        .unwrap();
+        assert!(!recent_desktop_rollout(&dir, Duration::from_secs(120)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

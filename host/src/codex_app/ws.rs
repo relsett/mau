@@ -117,6 +117,7 @@ impl Ws {
         *self.ready.borrow()
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) async fn wait_ready(&self, timeout: Duration) -> Result<u64> {
         if let Some(epoch) = self.current_epoch() {
             return Ok(epoch);
@@ -179,24 +180,6 @@ impl Ws {
         Ok(())
     }
 
-    pub(super) fn respond_error(
-        &self,
-        epoch: u64,
-        id: Value,
-        code: i64,
-        message: &str,
-    ) -> Result<()> {
-        anyhow::ensure!(
-            self.current_epoch() == Some(epoch),
-            "the Codex request belongs to a disconnected socket"
-        );
-        self.outgoing.send(Outgoing {
-            epoch,
-            frame: json!({"jsonrpc":"2.0", "id":id, "error":{"code":code, "message":message}}),
-        })?;
-        Ok(())
-    }
-
     pub(super) fn is_stopping(&self) -> bool {
         self.stopping.load(Ordering::SeqCst)
     }
@@ -239,7 +222,16 @@ async fn run(ws: Arc<Ws>, mut outgoing: mpsc::UnboundedReceiver<Outgoing>) {
     let mut backoff = Duration::from_millis(500);
     while !ws.stopping.load(Ordering::SeqCst) {
         let process = ws.process.as_ref().and_then(Weak::upgrade);
-        let process_url = process.as_ref().map(|process| process.url());
+        let process_url = match process.as_ref().map(|process| process.url()) {
+            // The server is still starting (or restarting): never another port meanwhile.
+            Some(None) => {
+                drop(process);
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                continue;
+            }
+            Some(url) => url,
+            None => None,
+        };
         let url = process_url.as_deref().unwrap_or(&ws.url);
         match connect_async(url).await {
             Ok((socket, _)) => {
@@ -349,6 +341,11 @@ async fn connected(
     outgoing: &mut mpsc::UnboundedReceiver<Outgoing>,
 ) -> Result<()> {
     loop {
+        // `notify_waiters` reaches only a select that is waiting: a shutdown that came while
+        // this loop handled a frame is seen here.
+        if ws.stopping.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         tokio::select! {
             _ = ws.stop.notified() => return Ok(()),
             outgoing = outgoing.recv() => {
@@ -535,7 +532,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(30)).await;
         });
         let process = Process::start_test(first_address.port());
-        let (ws, mut events) = Ws::start_with_process(&process, process.url());
+        let (ws, mut events) = Ws::start_with_process(&process, process.url().unwrap());
         let first = ws.wait_ready(Duration::from_secs(2)).await.unwrap();
         process.set_test_port(second_address.port());
         replace.notify_one();

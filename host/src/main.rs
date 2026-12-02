@@ -74,7 +74,7 @@ async fn main() -> Result<()> {
             Ok(())
         }
         [cmd] if cmd == "install" => install(),
-        [cmd] if cmd == "uninstall" => uninstall(),
+        [cmd] if cmd == "uninstall" => uninstall().await,
         [cmd] if cmd == "list" => list().await,
         [cmd] if cmd == "test-push" => test_push().await,
         [cmd, id] if cmd == "chat" => chat(id).await,
@@ -414,7 +414,7 @@ impl Host {
         self.stopped.store(true, std::sync::atomic::Ordering::Relaxed);
         self.router.lock().await.shutdown().await?;
         if let Some(app) = &self.codex_app {
-            app.shutdown().await;
+            app.detach();
         }
         Ok(())
     }
@@ -843,7 +843,7 @@ async fn serve() -> Result<()> {
     }
     // MAU_TMUX_SOCKET / MAU_NO_HERDR: a host that sees only a private tmux server (tests).
     let mut backends = local_backends();
-    backends.codex_app = match codex_app::CodexApp::start().await {
+    backends.codex_app = match codex_app::CodexApp::start() {
         Ok(app) => app,
         Err(e) => {
             eprintln!("codex-app: unavailable: {e:#}");
@@ -992,8 +992,9 @@ fn link_mau(exe: &std::path::Path, home: &str) {
     }
 }
 
-fn uninstall() -> Result<()> {
+async fn uninstall() -> Result<()> {
     service::uninstall()?;
+    codex_app::uninstall().await;
     eprintln!("Mau no longer runs at login.");
     for (agent, name) in [(hooks::Agent::Claude, "Claude Code"), (hooks::Agent::Codex, "Codex")] {
         if let Err(e) = hooks::uninstall(agent) {
