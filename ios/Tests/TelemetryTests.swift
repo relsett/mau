@@ -113,6 +113,7 @@ final class TelemetryTests: XCTestCase {
         XCTAssertEqual(Telemetry.Reason(URLError(.notConnectedToInternet)), .network)
         XCTAssertEqual(Telemetry.Reason(VoiceError.message("Anything the user said")), .voice)
         XCTAssertEqual(Telemetry.Agent("claude"), .claude)
+        XCTAssertEqual(Telemetry.Agent("codex-app"), .codex)
         XCTAssertEqual(Telemetry.Agent("my-private-agent"), .other)
         XCTAssertEqual(Telemetry.Mode("plan"), .plan)
         XCTAssertEqual(Telemetry.Mode("something-new"), .other)
