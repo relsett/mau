@@ -619,18 +619,18 @@ final class MauDemoTests: XCTestCase {
         XCTAssertTrue(holderRow.waitForExistence(timeout: 5), "the new session is not under the Codex app holder")
         XCTAssertTrue(holderRow.label.contains("Codex"), "wrong holder row: \(holderRow.label)")
 
-        // The selection is remembered, but a backend without the capability safely returns to Codex.
+        // The selection is remembered, but a computer without Codex Desktop does not list it:
+        // the sheet falls back to the first agent the computer starts.
         app.terminate()
         app.launchEnvironment["MAU_DEMO_CODEX_APP"] = nil
         app.launch()
         XCTAssertTrue(plus.waitForExistence(timeout: 10))
         plus.tap()
-        let codex = app.buttons["Codex"]
-        XCTAssertTrue(codex.waitForExistence(timeout: 5))
+        let claude = app.buttons["Claude"]
+        XCTAssertTrue(claude.waitForExistence(timeout: 5))
         XCTAssertTrue(app.descendants(matching: .any)["model"].waitForExistence(timeout: 5))
-        XCTAssertTrue(codex.isSelected, "a missing Codex app backend did not return the selection to Codex")
+        XCTAssertTrue(claude.isSelected, "a missing Codex app did not fall back to the first agent")
         XCTAssertFalse(app.buttons["Codex app"].exists)
-        app.buttons["Claude"].tap()
     }
 
     /// The Herdr space for a new session is picked from a list and shows on its row.
