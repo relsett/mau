@@ -21,7 +21,7 @@ use tokio::sync::{Notify, watch};
 
 use crate::{
     MauError, RELAY_CHECK, Result, applog, bind, default_relay, is_default_relay, our_relays, parse_ticket, relay_address,
-    proto::{self, AgentModel, AgentUsage, ChatItem, Choice, Completion, Dir, Event, FormAnswer, Meta, ModelInfo, PastSession, QuestionForm, Relay, RemoteFile, Reply, Request, SessionInfo, Space, Status, ToolState, Heard},
+    proto::{self, AgentModel, AgentUsage, Capabilities, ChatItem, Choice, Completion, Dir, Event, FormAnswer, Meta, ModelInfo, PastSession, QuestionForm, Relay, RemoteFile, Reply, Request, SessionInfo, Space, Status, ToolState, Heard},
     spawn_direct_path_keeper,
 };
 
@@ -691,6 +691,14 @@ impl Mau {
     pub async fn agent_models(&self) -> Result<Vec<AgentModel>> {
         match self.ask(Request::AgentModels).await? {
             Reply::AgentModels { list } => Ok(list),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// The computer's agents, holders and their words.
+    pub async fn capabilities(&self) -> Result<Capabilities> {
+        match self.ask(Request::Capabilities).await? {
+            Reply::Capabilities { capabilities } => Ok(capabilities),
             other => Err(unexpected(other)),
         }
     }
