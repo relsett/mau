@@ -31,6 +31,10 @@ const prefix = "mau-relays-v1\n"
 // maxRelays is as many as core takes.
 const maxRelays = 16
 
+// builtIn is the relay apps and hosts from before the list know, the only one they use: a
+// list that does not start with it leaves them behind (sign warns).
+const builtIn = "https://relay.driftstatic.com/"
+
 // Relay is one of ours: its address, its pinned IPv4 (used when DNS gives none that works),
 // and its token when it is not the one built into the apps (the list is public: a token here
 // is no secret).
@@ -156,6 +160,9 @@ func sign(key ed25519.PrivateKey, text []byte) ([]byte, error) {
 	if err := check(list); err != nil {
 		return nil, err
 	}
+	if list.Relays[0].URL != builtIn {
+		fmt.Fprintf(os.Stderr, "warning: %s is not first: apps and hosts from before the list use only it, and a host from before on it loses the phones that follow the list\n", builtIn)
+	}
 	body, err := json.Marshal(list)
 	if err != nil {
 		return nil, err
@@ -185,8 +192,9 @@ func verify(pubHex string, doc []byte) (List, error) {
 	return list, check(list)
 }
 
-// check: what core takes. At least one relay and at most maxRelays, each an https address
-// with a host and no query, named once, its pin a public IPv4.
+// check: what core takes (core/src/relays.rs, verify). At least one relay and at most
+// maxRelays, each an https address with a host and no query, named once (by host, any case,
+// and port), its pin a dotted IPv4 address a public host may have.
 func check(list List) error {
 	if len(list.Relays) == 0 || len(list.Relays) > maxRelays {
 		return fmt.Errorf("a list has 1 to %d relays", maxRelays)
@@ -197,19 +205,30 @@ func check(list List) error {
 		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
 			return fmt.Errorf("%q: a relay address is https://host[:port]/", r.URL)
 		}
-		if !strings.HasSuffix(r.URL, "/") {
-			return fmt.Errorf("%q: end it with / (as core writes it)", r.URL)
+		if !strings.HasSuffix(r.URL, "/") || r.URL != strings.ToLower(r.URL) || u.Port() == "443" {
+			return fmt.Errorf("%q: write it as core does: lower case, no :443, ending in /", r.URL)
 		}
-		if seen[r.URL] {
+		if seen[u.Host+u.Path] {
 			return fmt.Errorf("%q: listed twice", r.URL)
 		}
-		seen[r.URL] = true
-		if r.IP != "" {
-			ip := net.ParseIP(r.IP).To4()
-			if ip == nil || ip.IsPrivate() || ip.IsLoopback() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() {
-				return fmt.Errorf("%q: the pin %q is not a public IPv4 address", r.URL, r.IP)
-			}
+		seen[u.Host+u.Path] = true
+		if r.IP != "" && !publicIPv4(r.IP) {
+			return fmt.Errorf("%q: the pin %q is not a public IPv4 address", r.URL, r.IP)
 		}
 	}
 	return nil
+}
+
+// publicIPv4: four dotted numbers, none of the ranges core's plausible_v4 refuses (private,
+// loopback, link-local, unspecified, CGNAT 100.64/10, the 198.18/15 VPNs use for fake IPs).
+func publicIPv4(s string) bool {
+	if strings.Count(s, ".") != 3 || strings.ContainsAny(s, ":") {
+		return false
+	}
+	ip := net.ParseIP(s).To4()
+	if ip == nil {
+		return false
+	}
+	return !(ip.IsPrivate() || ip.IsLoopback() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() ||
+		ip[0] == 100 && ip[1]&0xc0 == 64 || ip[0] == 198 && ip[1]&0xfe == 18)
 }

@@ -81,6 +81,11 @@ func TestOnlyWhatCoreTakesIsSigned(t *testing.T) {
 		`{"relays":[{"url":"https://relay.example.com/","ip":"10.0.0.1"}]}`,
 		`{"relays":[{"url":"https://relay.example.com/","ip":"2001:db8::1"}]}`,
 		`{"relays":[{"url":"https://relay.example.com/"},{"url":"https://relay.example.com/"}]}`,
+		`{"relays":[{"url":"https://Relay.example.com/"}]}`,
+		`{"relays":[{"url":"https://relay.example.com:443/"}]}`,
+		`{"relays":[{"url":"https://relay.example.com/","ip":"100.64.0.1"}]}`,
+		`{"relays":[{"url":"https://relay.example.com/","ip":"198.18.0.5"}]}`,
+		`{"relays":[{"url":"https://relay.example.com/","ip":"::ffff:203.0.113.7"}]}`,
 		`not json`,
 	}
 	for _, text := range bad {

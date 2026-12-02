@@ -15,7 +15,7 @@ user for the server (the relay and push server need it; the host release does no
 | Changed | Deploy | Who runs it |
 |---|---|---|
 | `relay/` | `relay/deploy` (the second: `relay/deploy-ru`) | every phone and Mac |
-| `relay/relays.json` (our relays) | `push/relays publish` | every phone and Mac, at their next fetch (6 h at most) |
+| `relay/relays.json` (our relays) | `push/relays publish` | every phone and Mac, at their next fetch (every 6 h while awake) |
 | `push/` | `push/deploy` (`DRY_RUN=1` first) | every Mac's alerts |
 | `host/` | `UPLOAD=1 scripts/release-host` (version bumped first) | everyone who runs the install line |
 | `android/`, `core/` | the same release: it carries `mau.apk` (host version and `versionCode` bumped first) | Android users who download it again |
@@ -67,9 +67,12 @@ sites, with its own `MAU_RELAY_DOMAIN`), give it a DNS name (in `~/home-vpn`, `d
 `dns/apply`), check it lets a client in (`mau relay set https://<it>/ --token -` on a test host,
 then `mau relay reset`), add it to `relay/relays.json` in a pull request, then
 `push/relays publish` once it is merged. Order is preference: the host listens on the first and falls
-back down the list. To take one out, publish the list without it: hosts on it move to the
-first of the list, phones stop looking there once the host is elsewhere; keep it running until
-then (a day is plenty).
+back down the list. Keep `https://relay.driftstatic.com/` first while apps or hosts from before
+the list are about: they use only it (`push/relays` warns otherwise). To take one out, publish
+the list without it: hosts on it move to the first of the list that lets them in, phones look
+there no more once the host is elsewhere (and a phone that cannot find its host fetches the
+list again); keep it running a few days, as a host on a Mac asleep or offline fetches the list
+only when it is back.
 
 The host's download is the GitHub release `host-v<version>` of this repository (`version` in
 `host/Cargo.toml`), marked latest, with the archives, their `.sha256` and `.sig`, and

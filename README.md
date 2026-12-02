@@ -194,16 +194,16 @@ relay: run a relay of your own (see below) and pick it on the host with `mau rel
 the app (Settings → Relays), as in [Your own relay](#your-own-relay). A host built without the token
 says so when it starts on our relay.
 
-For local testing, `MAU_RELAY_URL` replaces our relay at run time on both sides (for example,
-a relay started with `iroh-relay --dev`), and `MAU_RELAY_FALLBACK_URL` our second one (none
-when only `MAU_RELAY_URL` is set; empty: none).
+For local testing, `MAU_RELAY_URL` replaces our relays at run time on both sides (for example,
+a relay started with `iroh-relay --dev`), and `MAU_RELAY_FALLBACK_URL` adds a second one after
+it (only with `MAU_RELAY_URL`); no list is fetched then.
 
 Ours are a list our servers hand out, so a relay is added, moved or taken out without a new
 app or host (`core/src/relays.rs`). Each of our relays serves it at `/mau-push/v1/relays` (the
 push server on the first, Caddy on the others), signed with a key kept off the repository
 (`push/relays`, its public half `LIST_KEY`); phones and hosts fetch it at start and every six
-hours from each of our relays in turn, through the same pinned addresses as the relays
-themselves, keep the newest good one, and fall back to the list built in:
+hours (wall-clock time; sooner when a phone cannot find its host) from each of our relays in
+turn, through the same pinned addresses as the relays themselves, keep the newest good one, and fall back to the list built in:
 `relay.driftstatic.com` and `relay-ru.driftstatic.com` (`RELAY_URL`, `RELAY_FALLBACK_URL` in
 `core/src/lib.rs`), with the same token. A list with a bad signature, or no newer than the one
 in use, is ignored. To the person ours are one relay: a pairing code names none, and the app
