@@ -1,5 +1,5 @@
 [Unit]
-Description=Mau APNs push relay
+Description=Mau push relay (APNs, FCM)
 After=network-online.target
 Wants=network-online.target
 
