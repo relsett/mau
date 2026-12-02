@@ -660,6 +660,8 @@ class AppModel(
     val path: StateFlow<List<String>> = _path
     /** The session on screen. */
     val visible: String? get() = _path.value.lastOrNull()
+    /** The session whose screen is the one on top, with nothing over it (Files, Settings…); null otherwise. Read by the messaging service too. */
+    @Volatile var onTop: String? = null
     /** Sessions to open, asked for from outside the screens (a test's MAU_DEMO_OPEN): the screens open them and set it back to null. */
     val toOpen = MutableStateFlow<List<String>?>(null)
     /** A session to open by itself over the list (a notification tapped), as `toOpen`. */
@@ -745,7 +747,7 @@ class AppModel(
     private fun watchLink(c: Connection, host: String?) {
         c.onConnect = {
             for (id in watched) if (HostID.host(id) == host) startWatch(store(id))
-            if (host == null) pushesOnConnect()
+            pushesOnConnect()
         }
         c.onDown = {
             awake.remove(host)
@@ -999,7 +1001,7 @@ class AppModel(
     /** Whether notifications may show now (the permission, and Mau's switch in Settings). */
     private var notificationsAllowed: () -> Boolean = { false }
     private var pushToken: String? = null
-    /** The screen asks whether Mau may notify (Android 13+). Once, as iOS does: when the primary computer first connects. */
+    /** The screen asks whether Mau may notify (Android 13+). Once, as iOS does: when a computer first connects (on iOS, the primary; here any, so a phone left with only other computers is asked too). */
     val askNotifications = MutableStateFlow(false)
 
     private fun pushesOnConnect() {
@@ -1030,7 +1032,7 @@ class AppModel(
     /** A notification was tapped: its session opens over the list. `host`: the computer whose key opened it. */
     fun openFromNotification(host: String, session: String) {
         val id = notificationTarget(host, session) ?: return
-        if (visible != id) toOpenAlone.value = id
+        if (onTop != id) toOpenAlone.value = id
     }
 
     /** The id here of session `session` of computer `host` (16 hex); null for a computer no longer paired. */

@@ -24,7 +24,7 @@ class MauApplication : Application() {
     /** Whether `alert`'s session is on screen now: then it says nothing (iOS's willPresent). */
     fun onScreen(alert: Alert): Boolean {
         val m = model ?: return false
-        return inFront && m.notificationTarget(alert.host, alert.session)?.let { it == m.visible } == true
+        return inFront && m.notificationTarget(alert.host, alert.session)?.let { it == m.onTop } == true
     }
 
     /** The model the screen uses now, if it was started with `launch` (tests read it, never make one). */

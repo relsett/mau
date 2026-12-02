@@ -2,6 +2,8 @@ package main
 
 import (
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -14,6 +16,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -148,28 +152,14 @@ func TestFCMSend(t *testing.T) {
 	if fake.auths[0] != "Bearer ya29.access-1" {
 		t.Errorf("authorization %q", fake.auths[0])
 	}
-	// Only the sealed part and the category go to Google: no title, text, session or thread.
+	// Only the sealed part goes to Google: no title, text, category, session or thread.
 	want := map[string]any{"message": map[string]any{
 		"token":   fcmToken,
-		"data":    map[string]any{"e": sealedPart, "category": "mau.reply"},
+		"data":    map[string]any{"e": sealedPart},
 		"android": map[string]any{"priority": "high"},
 	}}
 	if g, w := mustJSON(decode[map[string]any](t, fake.sends[0])), mustJSON(want); g != w {
 		t.Errorf("message\n got %s\nwant %s", g, w)
-	}
-}
-
-// A category that is not one of Mau's does not go out: it could carry anything.
-func TestFCMCategoryAllowlist(t *testing.T) {
-	s, fake, _ := setupFCM(t)
-	b := fcmBody()
-	b["category"] = "Drop the users table?"
-	if w := postAs(s, newMac(t), sendPath, b); w.Code != http.StatusOK {
-		t.Fatalf("got %d %s", w.Code, w.Body)
-	}
-	data := decode[map[string]any](t, fake.sends[0])["message"].(map[string]any)["data"]
-	if mustJSON(data) != mustJSON(map[string]any{"e": sealedPart}) {
-		t.Errorf("data %v", data)
 	}
 }
 
@@ -220,6 +210,7 @@ func TestFCMGoneTokens(t *testing.T) {
 		{"unregistered", fakeAnswer{404, fcmErr(404, "NOT_FOUND", `{"@type":"type.googleapis.com/google.firebase.fcm.v1.FcmError","errorCode":"UNREGISTERED"}`)}, 410, "UNREGISTERED"},
 		{"another project", fakeAnswer{403, fcmErr(403, "PERMISSION_DENIED", `{"@type":"type.googleapis.com/google.firebase.fcm.v1.FcmError","errorCode":"SENDER_ID_MISMATCH"}`)}, 410, "SENDER_ID_MISMATCH"},
 		{"bad token", fakeAnswer{400, fcmErr(400, "INVALID_ARGUMENT", `{"@type":"type.googleapis.com/google.firebase.fcm.v1.FcmError","errorCode":"INVALID_ARGUMENT"},{"@type":"type.googleapis.com/google.rpc.BadRequest","fieldViolations":[{"field":"message.token","description":"Invalid registration token"}]}`)}, 410, "INVALID_TOKEN"},
+		{"bad token, no field named", fakeAnswer{400, `{"error":{"code":400,"message":"The registration token is not a valid FCM registration token","status":"INVALID_ARGUMENT","details":[{"@type":"type.googleapis.com/google.firebase.fcm.v1.FcmError","errorCode":"INVALID_ARGUMENT"}]}}`}, 410, "INVALID_TOKEN"},
 		{"bad payload", fakeAnswer{400, fcmErr(400, "INVALID_ARGUMENT", `{"@type":"type.googleapis.com/google.firebase.fcm.v1.FcmError","errorCode":"INVALID_ARGUMENT"},{"@type":"type.googleapis.com/google.rpc.BadRequest","fieldViolations":[{"field":"message.data"}]}`)}, 502, "INVALID_ARGUMENT"},
 		{"quota", fakeAnswer{429, fcmErr(429, "RESOURCE_EXHAUSTED", `{"@type":"type.googleapis.com/google.firebase.fcm.v1.FcmError","errorCode":"QUOTA_EXCEEDED"}`)}, 502, "QUOTA_EXCEEDED"},
 		{"no such project", fakeAnswer{404, `{"error":{"code":404,"status":"NOT_FOUND"}}`}, 502, "NOT_FOUND"},
@@ -293,6 +284,23 @@ func TestFCMRateLimitPerDevice(t *testing.T) {
 	}
 	if len(fake.sends) != perTarget {
 		t.Errorf("FCM got %d", len(fake.sends))
+	}
+}
+
+// A key it cannot use leaves Android without alerts and the iPhones with theirs.
+func TestABadFCMKeyKeepsAPNs(t *testing.T) {
+	dir := t.TempDir()
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	der, _ := x509.MarshalPKCS8PrivateKey(key)
+	os.WriteFile(filepath.Join(dir, "apns.p8"), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0o600)
+	os.WriteFile(filepath.Join(dir, "fcm.json"), []byte(`{"type":"service_account","project_id":"p","client_email":"e","private_key":"broken"}`), 0o600)
+	for k, v := range map[string]string{"MAU_PUSH_TOKEN": secret, "MAU_APNS_KEY_ID": "KEYID12345", "MAU_APNS_KEY_FILE": filepath.Join(dir, "apns.p8"),
+		"MAU_PUSH_STATE": dir, "MAU_FCM_KEY_FILE": filepath.Join(dir, "fcm.json")} {
+		t.Setenv(k, v)
+	}
+	s, err := fromEnv()
+	if err != nil || s.fcm != nil {
+		t.Fatalf("fromEnv: %v, fcm %v", err, s != nil && s.fcm != nil)
 	}
 }
 

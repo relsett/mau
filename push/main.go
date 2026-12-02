@@ -228,8 +228,9 @@ func fromEnv() (*server, error) {
 	s.enforce = os.Getenv("MAU_RELAY_ENFORCE") == "1"
 	// Android: a Firebase service account's JSON key. Without one, Android phones get nothing.
 	if path := os.Getenv("MAU_FCM_KEY_FILE"); path != "" {
+		// A key it cannot use leaves Android without alerts, not the iPhones too.
 		if s.fcm, err = loadFCM(path, &http.Client{Timeout: 15 * time.Second}); err != nil {
-			return nil, err
+			log.Printf("fcm off: %v", err)
 		}
 	}
 	if s.state, err = loadState(filepath.Join(dir, "state.json")); err != nil {

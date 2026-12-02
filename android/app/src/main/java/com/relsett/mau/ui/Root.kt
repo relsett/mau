@@ -234,6 +234,7 @@ private fun SessionsOnScreen(model: AppModel, nav: NavHostController) {
     val stack by nav.currentBackStack.collectAsState()
     LaunchedEffect(stack) {
         model.showing(stack.filter { it.destination.route == Routes.SESSION }.mapNotNull { it.arguments?.getString("id") })
+        model.onTop = stack.lastOrNull()?.takeIf { it.destination.route == Routes.SESSION }?.arguments?.getString("id")
     }
     val toOpen by model.toOpen.collectAsState()
     LaunchedEffect(toOpen) {

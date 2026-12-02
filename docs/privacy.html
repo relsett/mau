@@ -104,7 +104,9 @@ signs with) with the times it was first and last seen, and the Live Activity cha
 a Mac not seen for 180 days is forgotten.</p>
 <p>On Android the push server passes notifications to Google’s Firebase Cloud Messaging instead.
 It sends Google only the sealed part and the phone’s push token (one Google issues for this app):
-no title, text or session. Your phone opens it.</p>
+no title, text or session. Your phone opens it. To get that token, the app itself registers
+with Google’s Firebase (an installation ID for this app on this phone), once you allow
+notifications.</p>
 <p>If you don’t allow notifications, nothing is sent through the push server.</p>
 
 <h2>Anonymous usage statistics</h2>

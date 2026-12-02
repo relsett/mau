@@ -49,6 +49,8 @@ class MainActivity : ComponentActivity() {
     /** A notification tapped: its session (only from this app's own notifications, see `Notifications.OPEN`). */
     private fun openFromNotification(intent: Intent?) {
         if (intent?.component?.className != Notifications.OPEN) return
+        // Brought back from Recents, the task's first intent is that old notification's: not a tap.
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         val session = intent.getStringExtra(Notifications.EXTRA_SESSION) ?: return
         val host = intent.getStringExtra(Notifications.EXTRA_HOST) ?: return
         model.openFromNotification(host, session)
