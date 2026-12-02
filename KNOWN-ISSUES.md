@@ -303,9 +303,9 @@ runs it passed. Likely timing under load.
 - Seen: Mac 2026-12-01 (branch holder-tabs, which does not touch hooks).
 - Code: `host/src/hooks.rs`.
 
-### `complete::tests::one_listing_at_a_time` failed once in a full run
-`cargo test --workspace` failed it once (`host/src/complete.rs:279`: two lists made, not one);
-in three more runs it passed. Likely a race in `project_files`: a new entry (`at: None`) is put
+### `complete::tests::one_listing_at_a_time` fails now and then
+`cargo test --workspace` fails it about one run in fifteen (`host/src/complete.rs:279`: two lists
+made, not one; seen on this branch and, as rarely, to be expected on develop). Likely a race in `project_files`: a new entry (`at: None`) is put
 in `FILES` before its maker locks it, and another caller's `retain` can take it for a dead one
 and remove it in between, so that caller makes a second list. Harmless (one extra listing).
 - Seen: Mac 2026-12-02 (branch host-rebind, which does not touch it).
