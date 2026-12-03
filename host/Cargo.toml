@@ -23,7 +23,7 @@ aes-gcm = "0.10"
 base64 = "0.22"
 sha2 = "0.11"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
-qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 libc = "0.2"
 memchr = "2"
 # whisper.cpp, built from the source the crate carries: dictation transcribed on the computer.
