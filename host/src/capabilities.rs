@@ -20,7 +20,12 @@ const STARTS: &[&str] = &["claude", "codex", "omp"];
 /// Which of them this computer has, looked up again after this long (one is installed now and
 /// then, and the lookup starts a login shell).
 const INSTALLED_FRESH: Duration = Duration::from_secs(60);
-static INSTALLED: Mutex<Option<(Instant, Vec<String>)>> = Mutex::new(None);
+/// The lookup's answer and when it came; a failed one is kept too, so a shell that hangs does
+/// not hold up each New Session.
+static INSTALLED: Mutex<Option<(Instant, Option<Vec<String>>)>> = Mutex::new(None);
+/// Printed after the lookup: a shell that did not get that far (its startup ended it, or it has
+/// no `command -v`) says nothing about the agents.
+const DONE: &str = "mau-lookup-done";
 
 /// The holders (`SessionInfo::backend`) in the order of the list's tabs. The Codex app's is
 /// named here before this host has it, so its tab has a name the day it does.
@@ -102,21 +107,26 @@ async fn installed() -> Option<Vec<String>> {
     if let Some((at, list)) = INSTALLED.lock().unwrap().as_ref()
         && at.elapsed() < INSTALLED_FRESH
     {
-        return Some(list.clone());
+        return list.clone();
     }
     let shell = crate::launch::login_shell();
-    let lookup = format!("command -v {}", STARTS.join(" "));
+    let lookup = format!("command -v {}; echo {DONE}", STARTS.join(" "));
     let run = tokio::process::Command::new(shell).args(["-lic", &lookup]).stdin(std::process::Stdio::null()).kill_on_drop(true).output();
-    let out = tokio::time::timeout(Duration::from_secs(10), run).await.ok()?.ok()?;
-    let list = found(&String::from_utf8_lossy(&out.stdout));
+    let list = match tokio::time::timeout(Duration::from_secs(10), run).await {
+        Ok(Ok(out)) => found(&String::from_utf8_lossy(&out.stdout)),
+        _ => None,
+    };
     *INSTALLED.lock().unwrap() = Some((Instant::now(), list.clone()));
-    Some(list)
+    list
 }
 
 /// The agents in `command -v`'s answer: a path, an alias (`alias claude=…` in zsh, `alias
 /// claude='…'` in bash) or a function's bare name. Whatever else the shell's startup prints is
-/// left out.
-fn found(text: &str) -> Vec<String> {
+/// left out. `None` without the line that says the lookup ran to its end.
+fn found(text: &str) -> Option<Vec<String>> {
+    if !text.lines().any(|l| l.trim() == DONE) {
+        return None;
+    }
     let names: Vec<&str> = text
         .lines()
         .map(str::trim)
@@ -130,7 +140,7 @@ fn found(text: &str) -> Vec<String> {
             }
         })
         .collect();
-    STARTS.iter().filter(|a| names.contains(a)).map(|a| a.to_string()).collect()
+    Some(STARTS.iter().filter(|a| names.contains(a)).map(|a| a.to_string()).collect())
 }
 
 #[cfg(test)]
@@ -187,9 +197,11 @@ mod tests {
 
     #[test]
     fn what_command_v_finds() {
-        let text = "Agent pid 75217\n/opt/homebrew/bin/claude\nalias omp='bun x omp'\n/usr/local/bin/codexx\n";
-        assert_eq!(found(text), ["claude", "omp"]);
-        assert_eq!(found("alias claude=/Users/me/.claude/local/claude\ncodex\n"), ["claude", "codex"]);
-        assert_eq!(found(""), Vec::<String>::new());
+        let text = format!("Agent pid 75217\n/opt/homebrew/bin/claude\nalias omp='bun x omp'\n/usr/local/bin/codexx\n{DONE}\n");
+        assert_eq!(found(&text).unwrap(), ["claude", "omp"]);
+        assert_eq!(found(&format!("alias claude=/Users/me/.claude/local/claude\ncodex\n{DONE}")).unwrap(), ["claude", "codex"]);
+        assert_eq!(found(DONE).unwrap(), Vec::<String>::new(), "none here");
+        assert_eq!(found(""), None, "the shell never got to the lookup");
+        assert_eq!(found("/opt/homebrew/bin/claude\n"), None, "nor to its end");
     }
 }
