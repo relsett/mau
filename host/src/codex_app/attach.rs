@@ -103,16 +103,11 @@ impl ThreadData {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string();
-        let title = value
-            .get("preview")
-            .and_then(Value::as_str)
-            .and_then(clean_title)
-            .or_else(|| {
-                value
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .and_then(clean_title)
-            })
+        // The thread's name, as Codex Desktop shows it (its own or one the user gave);
+        // the first message only until Codex has named the thread.
+        let title = ["name", "preview"]
+            .into_iter()
+            .find_map(|key| value.get(key).and_then(Value::as_str).and_then(clean_title))
             .unwrap_or_else(|| folder(&cwd));
         let status_value = value.get("status");
         let catalog_status = catalog_status(status_value).unwrap_or(Status::Unknown);
@@ -1723,6 +1718,21 @@ mod tests {
             "originator":"codex_desktop",
             "source":"vscode"
         })
+    }
+
+    #[test]
+    fn title_is_the_name_codex_desktop_shows() {
+        let title = |value: Value| ThreadData::from_catalog(&value).unwrap().1.info.title;
+        let mut named = thread("t");
+        named["name"] = json!(" Fix the  login\nbug ");
+        assert_eq!(title(named), "Fix the login bug", "the name, not the first message");
+        let mut unnamed = thread("t");
+        unnamed["name"] = Value::Null;
+        assert_eq!(title(unnamed), "A useful thread", "the first message until Codex names it");
+        let mut empty = thread("t");
+        empty["name"] = json!("  ");
+        empty["preview"] = json!("");
+        assert_eq!(title(empty), "project", "then the folder");
     }
 
     fn active_thread(id: &str) -> Value {
