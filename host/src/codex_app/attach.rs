@@ -207,6 +207,10 @@ impl ThreadData {
     /// `held`: Mau is subscribed for a turn of its own, whose notifications are the truth.
     fn merge_catalog(&mut self, fresh: Self, held: bool) {
         self.info.activity_ms = self.info.activity_ms.max(fresh.info.activity_ms);
+        // A name set from Mau holds until the catalog has it; then a rename in Desktop wins.
+        if self.custom_name.as_ref() == Some(&fresh.info.title) {
+            self.custom_name = None;
+        }
         self.info.title = fresh.info.title;
         self.info.cwd = fresh.info.cwd;
         self.info.group = fresh.info.group;
@@ -1725,14 +1729,43 @@ mod tests {
         let title = |value: Value| ThreadData::from_catalog(&value).unwrap().1.info.title;
         let mut named = thread("t");
         named["name"] = json!(" Fix the  login\nbug ");
-        assert_eq!(title(named), "Fix the login bug", "the name, not the first message");
+        assert_eq!(
+            title(named),
+            "Fix the login bug",
+            "the name, not the first message"
+        );
         let mut unnamed = thread("t");
         unnamed["name"] = Value::Null;
-        assert_eq!(title(unnamed), "A useful thread", "the first message until Codex names it");
+        assert_eq!(
+            title(unnamed),
+            "A useful thread",
+            "the first message until Codex names it"
+        );
         let mut empty = thread("t");
         empty["name"] = json!("  ");
         empty["preview"] = json!("");
         assert_eq!(title(empty), "project", "then the folder");
+    }
+
+    #[test]
+    fn a_rename_in_desktop_wins_once_the_catalog_has_mau_s_name() {
+        let parse = |name: &str| {
+            let mut value = thread("t");
+            value["name"] = json!(name);
+            ThreadData::from_catalog(&value).unwrap().1
+        };
+        let mut data = parse("Old");
+        data.custom_name = Some("From Mau".into());
+        data.merge_catalog(parse("Old"), false);
+        assert_eq!(
+            data.custom_name.as_deref(),
+            Some("From Mau"),
+            "the catalog has not caught up yet"
+        );
+        data.merge_catalog(parse("From Mau"), false);
+        assert_eq!(data.custom_name, None);
+        data.merge_catalog(parse("From Desktop"), false);
+        assert_eq!(data.info.title, "From Desktop");
     }
 
     fn active_thread(id: &str) -> Value {
