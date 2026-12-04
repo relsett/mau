@@ -103,16 +103,11 @@ impl ThreadData {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string();
-        let title = value
-            .get("preview")
-            .and_then(Value::as_str)
-            .and_then(clean_title)
-            .or_else(|| {
-                value
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .and_then(clean_title)
-            })
+        // The thread's name, as Codex Desktop shows it (its own or one the user gave);
+        // the first message only until Codex has named the thread.
+        let title = ["name", "preview"]
+            .into_iter()
+            .find_map(|key| value.get(key).and_then(Value::as_str).and_then(clean_title))
             .unwrap_or_else(|| folder(&cwd));
         let status_value = value.get("status");
         let catalog_status = catalog_status(status_value).unwrap_or(Status::Unknown);
@@ -212,6 +207,10 @@ impl ThreadData {
     /// `held`: Mau is subscribed for a turn of its own, whose notifications are the truth.
     fn merge_catalog(&mut self, fresh: Self, held: bool) {
         self.info.activity_ms = self.info.activity_ms.max(fresh.info.activity_ms);
+        // A name set from Mau holds until the catalog has it; then a rename in Desktop wins.
+        if self.custom_name.as_ref() == Some(&fresh.info.title) {
+            self.custom_name = None;
+        }
         self.info.title = fresh.info.title;
         self.info.cwd = fresh.info.cwd;
         self.info.group = fresh.info.group;
@@ -1723,6 +1722,50 @@ mod tests {
             "originator":"codex_desktop",
             "source":"vscode"
         })
+    }
+
+    #[test]
+    fn title_is_the_name_codex_desktop_shows() {
+        let title = |value: Value| ThreadData::from_catalog(&value).unwrap().1.info.title;
+        let mut named = thread("t");
+        named["name"] = json!(" Fix the  login\nbug ");
+        assert_eq!(
+            title(named),
+            "Fix the login bug",
+            "the name, not the first message"
+        );
+        let mut unnamed = thread("t");
+        unnamed["name"] = Value::Null;
+        assert_eq!(
+            title(unnamed),
+            "A useful thread",
+            "the first message until Codex names it"
+        );
+        let mut empty = thread("t");
+        empty["name"] = json!("  ");
+        empty["preview"] = json!("");
+        assert_eq!(title(empty), "project", "then the folder");
+    }
+
+    #[test]
+    fn a_rename_in_desktop_wins_once_the_catalog_has_mau_s_name() {
+        let parse = |name: &str| {
+            let mut value = thread("t");
+            value["name"] = json!(name);
+            ThreadData::from_catalog(&value).unwrap().1
+        };
+        let mut data = parse("Old");
+        data.custom_name = Some("From Mau".into());
+        data.merge_catalog(parse("Old"), false);
+        assert_eq!(
+            data.custom_name.as_deref(),
+            Some("From Mau"),
+            "the catalog has not caught up yet"
+        );
+        data.merge_catalog(parse("From Mau"), false);
+        assert_eq!(data.custom_name, None);
+        data.merge_catalog(parse("From Desktop"), false);
+        assert_eq!(data.info.title, "From Desktop");
     }
 
     fn active_thread(id: &str) -> Value {
