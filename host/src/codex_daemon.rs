@@ -9,7 +9,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::Duration,
 };
 
@@ -21,6 +21,10 @@ use tokio_tungstenite::{WebSocketStream, client_async, tungstenite::Message};
 
 /// How long one look at the server may take, connection included.
 const LOOK_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long after its `codex` started a thread counts as the one it created (Codex makes it at
+/// once, or once you answer its first questions: the folder's trust).
+const CREATED_WITHIN_MS: i64 = 120_000;
 
 /// A thread the shared server has loaded.
 #[derive(Clone, Debug, PartialEq)]
@@ -68,8 +72,12 @@ type Socket = WebSocketStream<UnixStream>;
 
 /// The threads the shared server has loaded, sub-agents left out. One short connection.
 pub async fn loaded_threads() -> Result<Vec<Thread>> {
+    loaded_threads_at(&socket()).await
+}
+
+async fn loaded_threads_at(socket: &Path) -> Result<Vec<Thread>> {
     tokio::time::timeout(LOOK_TIMEOUT, async {
-        let stream = UnixStream::connect(socket()).await.context("Codex's shared server does not answer")?;
+        let stream = UnixStream::connect(socket).await.context("Codex's shared server does not answer")?;
         let (mut ws, _) = client_async("ws://localhost/", stream).await.context("Codex's shared server: handshake")?;
         let mut next = 0u64;
         let info = json!({"clientInfo": {"name": "mau-host", "title": "Mau", "version": env!("CARGO_PKG_VERSION")}});
@@ -153,10 +161,25 @@ fn uuid_v7_ms(id: &str) -> Option<i64> {
     i64::from_str_radix(&format!("{}{}", &id[..8], &id[9..13]), 16).ok()
 }
 
-/// The thread a `codex` command line names: `codex resume <id>`.
-pub fn resumed_thread(args: &[&str]) -> Option<String> {
-    let at = args.iter().position(|a| *a == "resume")?;
-    args[at + 1..].iter().find(|a| is_thread_id(a)).map(|a| a.to_string())
+/// Whether a `codex` command line resumes a thread, and the one it names (`codex resume <id>`;
+/// none for the picker or `--last`). Only `resume` as the subcommand counts, not in a prompt.
+pub fn resumes(args: &[&str]) -> (bool, Option<String>) {
+    // The arguments start after `codex` itself (or the script node runs for it).
+    let Some(exe) = args.iter().take(3).rposition(|a| {
+        let base = a.rsplit('/').next().unwrap_or(a);
+        base == "codex" || base == "codex.js"
+    }) else {
+        return (false, None);
+    };
+    // Flags before the subcommand, with their values: `-m gpt resume <id>`.
+    let mut at = exe + 1;
+    while at < args.len() && args[at].starts_with('-') {
+        at += if args[at].contains('=') || !args.get(at + 1).is_some_and(|v| !v.starts_with('-') && *v != "resume") { 1 } else { 2 };
+    }
+    if args.get(at) != Some(&"resume") {
+        return (false, None);
+    }
+    (true, args[at + 1..].iter().find(|a| is_thread_id(a)).map(|a| a.to_string()))
 }
 
 fn is_thread_id(s: &str) -> bool {
@@ -167,12 +190,11 @@ fn is_thread_id(s: &str) -> bool {
 /// 1. the thread its command line resumes;
 /// 2. the thread with its folder and the name its title shows, or whose first message its
 ///    screen shows;
-/// 3. in a folder, the thread each new `codex` created as it started: they come in the order
-///    the panes started (the oldest pane takes the first thread created after it started,
-///    the next one the next), even when they wait at Codex's first questions;
-/// 4. the one thread left in a folder for the one pane left there.
+/// 3. the thread a new `codex` created as it started: the only one in its folder made within
+///    two minutes of that, which no other pane started around then could have made.
 ///
-/// A pane that none of these settles gets nothing: no chat is better than another pane's.
+/// A pane that none of these settles gets nothing: no chat is better than another pane's. One
+/// that waits for its first message settles once its screen shows it.
 pub fn link(panes: &[Pane], threads: &[Thread]) -> HashMap<String, Thread> {
     let mut out: HashMap<String, Thread> = HashMap::new();
     let mut taken: HashSet<&str> = HashSet::new();
@@ -215,33 +237,21 @@ pub fn link(panes: &[Pane], threads: &[Thread]) -> HashMap<String, Thread> {
             out.insert(p.key.clone(), t.clone());
         }
     }
-    // 3. Created as it started, in the same order.
-    let mut rest: Vec<&Pane> = panes.iter().filter(|p| !out.contains_key(&p.key) && !p.resumed && p.started_ms > 0).collect();
-    rest.sort_by_key(|p| p.started_ms);
-    for p in rest {
-        let first = threads
-            .iter()
-            .filter(|t| !taken.contains(t.id.as_str()) && t.cwd == p.cwd && t.created_ms >= p.started_ms - 2000)
-            .min_by_key(|t| t.created_ms);
-        if let Some(t) = first {
-            taken.insert(t.id.as_str());
-            out.insert(p.key.clone(), t.clone());
-        }
-    }
-    // 4. One left for one.
-    for p in panes {
-        if out.contains_key(&p.key) {
-            continue;
-        }
-        let panes_left = panes.iter().filter(|q| q.cwd == p.cwd && !out.contains_key(&q.key)).count();
-        let left: Vec<&Thread> = threads.iter().filter(|t| t.cwd == p.cwd && !taken.contains(t.id.as_str())).collect();
-        if panes_left == 1
-            && let [t] = left[..]
+    // 3. Created as it started, when nothing else could have made it.
+    let made_by = |p: &Pane, t: &Thread| {
+        !p.resumed && p.started_ms > 0 && t.cwd == p.cwd && (p.started_ms - 2000..=p.started_ms + CREATED_WITHIN_MS).contains(&t.created_ms)
+    };
+    let rest: Vec<&Pane> = panes.iter().filter(|p| !out.contains_key(&p.key)).collect();
+    let mut settled = Vec::new();
+    for p in &rest {
+        let mine: Vec<&Thread> = threads.iter().filter(|t| !taken.contains(t.id.as_str()) && made_by(p, t)).collect();
+        if let [t] = mine[..]
+            && rest.iter().filter(|q| made_by(q, t)).count() == 1
         {
-            taken.insert(t.id.as_str());
-            out.insert(p.key.clone(), t.clone());
+            settled.push((p.key.clone(), t.clone()));
         }
     }
+    out.extend(settled);
     out
 }
 
@@ -383,7 +393,8 @@ mod tests {
 
     #[test]
     fn each_new_codex_takes_the_thread_it_created() {
-        // Nine panes in one folder at the friend's: the start times sort them out.
+        // Nine panes in one folder at the friend's, each thread made a second or two after its
+        // codex started: the start times sort them out.
         let panes = [pane("a", "/p", None, 1_000_000), pane("b", "/p", None, 2_000_000), pane("c", "/q", None, 1_500_000)];
         let threads = [
             thread("old", "/p", None, 500_000),
@@ -395,32 +406,33 @@ mod tests {
     }
 
     #[test]
-    fn threads_made_after_every_pane_started_go_in_order() {
-        // Three codex started 4 s apart wait at the folder's trust question; answered one after
-        // another, their threads are made within a second, after all of them started.
+    fn threads_made_while_both_panes_waited_are_not_guessed() {
+        // Seen live: two codex started 4 s apart waited at the folder's trust question, and the
+        // second one's thread was made first. Nothing tells them apart until a first message.
         let panes = [pane("s2", "/a", None, 21_000), pane("s1", "/a", None, 17_000), pane("s3", "/b", None, 25_000)];
-        let threads = [thread("t2", "/a", None, 35_037), thread("t1", "/a", None, 34_871), thread("t3", "/b", None, 36_045)];
-        assert_eq!(linked(&panes, &threads), vec![("s1".into(), "t1".into()), ("s2".into(), "t2".into()), ("s3".into(), "t3".into())]);
+        let threads = [thread("t2", "/a", None, 34_871), thread("t1", "/a", None, 35_037), thread("t3", "/b", None, 36_045)];
+        assert_eq!(linked(&panes, &threads), vec![("s3".into(), "t3".into())]);
     }
 
     #[test]
-    fn a_resumed_pane_does_not_take_a_new_one() {
-        // `codex resume` (from the picker) started first, a new codex later: the new thread is
-        // the new pane's, and the old one left is the resumed pane's.
+    fn a_resumed_pane_waits_for_its_name() {
+        // `codex resume` from the picker: an old thread, settled by the name on its title, never
+        // by being the one left; and it does not take a new pane's thread.
         let mut old = pane("old", "/p", None, 1_000_000);
         old.resumed = true;
         let threads = [thread("t-old", "/p", Some("Earlier work"), 10), thread("t-new", "/p", None, 2_001_000)];
-        assert_eq!(linked(&[old, pane("new", "/p", None, 2_000_000)], &threads), vec![("new".into(), "t-new".into()), ("old".into(), "t-old".into())]);
+        assert_eq!(linked(&[old.clone(), pane("new", "/p", None, 2_000_000)], &threads), vec![("new".into(), "t-new".into())]);
+        old.title = Some("Earlier work | p".into());
+        assert_eq!(linked(&[old], &threads), vec![("old".into(), "t-old".into())]);
     }
 
     #[test]
-    fn the_last_pane_in_a_folder_takes_the_last_thread() {
-        // Resumed from the picker: the thread is older than the process.
+    fn a_thread_left_over_is_nobody_s() {
+        // A closed pane's thread the server keeps, an old one after /resume, `codex exec`'s:
+        // a new pane that has said nothing yet takes none of them.
         let panes = [pane("a", "/p", None, 9_000_000)];
-        assert_eq!(linked(&panes, &[thread("t", "/p", None, 10)]), vec![("a".into(), "t".into())]);
-        // Two of each, nothing to tell them apart: neither is guessed.
-        let panes = [pane("a", "/p", None, 9_000_000), pane("b", "/p", None, 9_500_000)];
-        assert!(link(&panes, &[thread("t1", "/p", None, 10), thread("t2", "/p", None, 20)]).is_empty());
+        assert!(link(&panes, &[thread("t", "/p", None, 10)]).is_empty());
+        assert!(link(&panes, &[thread("t", "/p", None, 9_000_000 + CREATED_WITHIN_MS + 1)]).is_empty(), "made long after it started");
     }
 
     #[test]
@@ -431,10 +443,13 @@ mod tests {
     #[test]
     fn command_lines() {
         let id = "01a2518b-bb63-7861-8370-b74fbe68db0a";
-        assert_eq!(resumed_thread(&["codex", "resume", id]).as_deref(), Some(id));
-        assert_eq!(resumed_thread(&["codex", "resume", "--yolo", id]).as_deref(), Some(id));
-        assert_eq!(resumed_thread(&["codex", "resume", "--last"]), None);
-        assert_eq!(resumed_thread(&["codex", id]), None);
+        assert_eq!(resumes(&["codex", "resume", id]), (true, Some(id.into())));
+        assert_eq!(resumes(&["/opt/bin/codex", "resume", "--yolo", id]), (true, Some(id.into())));
+        assert_eq!(resumes(&["codex", "-m", "gpt-6", "resume", id]), (true, Some(id.into())));
+        assert_eq!(resumes(&["node", "/lib/codex/bin/codex.js", "--yolo", "resume", "--last"]), (true, None));
+        assert_eq!(resumes(&["codex", id]), (false, None));
+        assert!(resumes(&["codex", "resume", "the", "refactor"]).0, "the subcommand");
+        assert_eq!(resumes(&["codex", "please", "resume", "the", "refactor"]), (false, None), "a word of the prompt");
     }
 
     #[test]
@@ -488,11 +503,8 @@ mod tests {
                 ws.send(Message::text(json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string())).await.unwrap();
             }
         });
-        // SAFETY: tests that read this variable run only here.
-        unsafe { std::env::set_var("MAU_CODEX_DAEMON_SOCKET", &path) };
-        let threads = loaded_threads().await.unwrap();
+        let threads = loaded_threads_at(&path).await.unwrap();
         assert_eq!(threads, vec![thread("t1", "/p", Some("Reply ok"), 5000)]);
-        unsafe { std::env::remove_var("MAU_CODEX_DAEMON_SOCKET") };
         let _ = std::fs::remove_file(&path);
     }
 }

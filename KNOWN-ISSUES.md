@@ -99,9 +99,11 @@ the synthetic tap (iOS 26 glass has eaten them before), not the app.
 
 ### After /new in a Codex pane on Codex's shared server, the old chat shows until the first message
 A `codex` working through Codex's shared server cannot say which thread it shows; the host matches
-panes to the server's threads by name, first message, folder and start order
-(`codex_daemon::link`). After `/new` the new thread has none of these until its first message,
-so until then the pane keeps its previous chat; the first message (on its screen) moves it.
+panes to the server's threads by command line, name, first message and the time its `codex`
+started (`codex_daemon::link`). After `/new` the new thread has none of these until its first
+message, while the old one still counts as made when the pane started, so until then the pane
+keeps its previous chat; the first message (on its screen) moves it. Two `codex` started in one
+folder that both waited at its trust question have no chat until each shows its first message.
 - Seen: Codex 0.174 with the daemon, 2026-12-07.
 - Code: `host/src/codex_daemon.rs` (`link`).
 
