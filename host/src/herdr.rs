@@ -144,6 +144,12 @@ impl Herdr {
             .unwrap_or_default())
     }
 
+    /// The pid of the shell a pane runs (its agent is a child of it).
+    pub async fn shell_pid(&self, pane: &str) -> Result<u32> {
+        let v = self.call("pane.process_info", json!({"pane_id": pane})).await?;
+        v.pointer("/process_info/shell_pid").and_then(Value::as_u64).map(|p| p as u32).ok_or_else(|| anyhow!("herdr pane.process_info: no shell"))
+    }
+
     pub async fn read(&self, pane: &str, lines: u32, ansi: bool) -> Result<String> {
         let source = if ansi { "recent_unwrapped" } else { "visible" };
         let v = self
