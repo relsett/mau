@@ -25,6 +25,8 @@ use super::{
 };
 
 const CATALOG_PAGE: usize = 50;
+/// How many pages the catalog reads at most to find `CATALOG_PAGE` of the app's own threads.
+const CATALOG_MAX_PAGES: usize = 4;
 /// A Working that no notification ended gives way to an idle catalog after this long.
 const STALE_WORKING_MS: i64 = 15_000;
 
@@ -97,6 +99,11 @@ struct ThreadData {
 
 impl ThreadData {
     fn from_catalog(value: &Value) -> Option<(String, Self)> {
+        // A terminal's `codex` working through Codex's shared server writes to the same index,
+        // marked "vscode" too: its threads belong to its pane in tmux or Herdr.
+        if from_terminal(value) {
+            return None;
+        }
         let id = value.get("id")?.as_str()?.to_string();
         let cwd = value
             .get("cwd")
@@ -498,12 +505,30 @@ impl CodexApp {
     /// most recent page, from the server's index: no rollout is scanned, so this stays cheap
     /// at any history size. Live changes in between come from notifications.
     async fn refresh_catalog_pages(&self) -> Result<()> {
-        let page = self.ws.request("thread/list", catalog_params()).await?;
-        let values = page
-            .get("data")
-            .and_then(Value::as_array)
-            .context("thread/list has no data page")?
-            .clone();
+        // Threads started in a terminal share the index and are left out (see `from_catalog`):
+        // a few more pages keep them from pushing the app's own threads off the list.
+        let mut values = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..CATALOG_MAX_PAGES {
+            let mut params = catalog_params();
+            if let Some(cursor) = &cursor {
+                params["cursor"] = json!(cursor);
+            }
+            let page = self.ws.request("thread/list", params).await?;
+            let data = page
+                .get("data")
+                .and_then(Value::as_array)
+                .context("thread/list has no data page")?;
+            values.extend(data.iter().cloned());
+            cursor = page
+                .get("nextCursor")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let own = values.iter().filter(|v| !from_terminal(v)).count();
+            if cursor.is_none() || own >= CATALOG_PAGE {
+                break;
+            }
+        }
         let mut state = lock(&self.shared.state);
         let mut fresh = HashSet::new();
         for value in values {
@@ -1590,6 +1615,14 @@ fn folder(cwd: &str) -> String {
         .unwrap_or_else(|| cwd.to_string())
 }
 
+/// A thread the Codex CLI started in a terminal, by the originator Codex records for it.
+fn from_terminal(thread: &Value) -> bool {
+    thread
+        .get("originator")
+        .and_then(Value::as_str)
+        .is_some_and(|o| matches!(o, "codex-tui" | "codex_cli_rs" | "codex_exec" | "codex-exec"))
+}
+
 fn timestamp_ms(timestamp: i64) -> i64 {
     if timestamp != 0 && timestamp.abs() < 1_000_000_000_000 {
         timestamp.saturating_mul(1000)
@@ -1722,6 +1755,22 @@ mod tests {
             "originator":"codex_desktop",
             "source":"vscode"
         })
+    }
+
+    #[test]
+    fn threads_from_a_terminal_stay_with_their_pane() {
+        let mut tui = thread("t");
+        tui["originator"] = json!("codex-tui");
+        assert!(ThreadData::from_catalog(&tui).is_none());
+        let mut desktop = thread("d");
+        desktop["originator"] = json!("Codex Desktop");
+        assert!(ThreadData::from_catalog(&desktop).is_some());
+        let mut unknown = thread("u");
+        unknown["originator"] = Value::Null;
+        assert!(
+            ThreadData::from_catalog(&unknown).is_some(),
+            "an older server says nothing"
+        );
     }
 
     #[test]
@@ -1871,13 +1920,19 @@ mod tests {
             assert_eq!(first["params"], catalog_params());
             assert_eq!(first["params"]["sourceKinds"], json!(["vscode"]));
             assert_eq!(first["params"]["useStateDbOnly"], true);
-            // One page: a next cursor is not followed.
+            // Short of the app's own threads (a terminal's one does not count): the next page is
+            // read too, and no further than its end.
+            let mut tui = thread("tui");
+            tui["originator"] = json!("codex-tui");
             result(
                 &mut socket,
                 &first,
-                json!({"data":[thread("t")], "nextCursor":"page-2"}),
+                json!({"data":[thread("t"), tui], "nextCursor":"page-2"}),
             )
             .await;
+            let second = request(&mut socket, "thread/list").await;
+            assert_eq!(second["params"]["cursor"], "page-2");
+            result(&mut socket, &second, json!({"data":[], "nextCursor":null})).await;
 
             let amendment =
                 json!({"acceptWithExecpolicyAmendment":{"execpolicy_amendment":["touch","x"]}});
