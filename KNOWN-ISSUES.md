@@ -97,6 +97,14 @@ the synthetic tap (iOS 26 glass has eaten them before), not the app.
 - Seen: phone tour 2026-12-01 (run41), screenshot `rename` then `renamed` with the alert up.
 - Code: `ios/UITests/MauPhoneTour.swift` (`tidy`).
 
+### After /new in a Codex pane on Codex's shared server, the old chat shows until the first message
+A `codex` working through Codex's shared server cannot say which thread it shows; the host matches
+panes to the server's threads by name, first message, folder and start order
+(`codex_daemon::link`). After `/new` the new thread has none of these until its first message,
+so until then the pane keeps its previous chat; the first message (on its screen) moves it.
+- Seen: Codex 0.174 with the daemon, 2026-12-07.
+- Code: `host/src/codex_daemon.rs` (`link`).
+
 ### Codex Desktop's app-server listens without a token
 The server Mau starts for Codex Desktop is a WebSocket on 127.0.0.1 without authentication, so another local process (another account on the Mac too) can connect and run Codex as this user. The server supports `--ws-auth capability-token`, but Codex Desktop sends no token on its local connection, and it cannot use a Unix socket: it connects through its own SOCKS proxy, which fails on `ws+unix://` ("Received invalid Socks5 initial handshake"). Tried against Codex Desktop 158.0.8127.89 on 2026-12-02.
 - Code: `host/src/codex_app/proc.rs` (`server_args`).

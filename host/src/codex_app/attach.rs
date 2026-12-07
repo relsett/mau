@@ -97,6 +97,15 @@ struct ThreadData {
 
 impl ThreadData {
     fn from_catalog(value: &Value) -> Option<(String, Self)> {
+        // A terminal's `codex` working through Codex's shared server writes to the same index,
+        // marked "vscode" too: its threads belong to its pane in tmux or Herdr.
+        if value
+            .get("originator")
+            .and_then(Value::as_str)
+            .is_some_and(terminal_originator)
+        {
+            return None;
+        }
         let id = value.get("id")?.as_str()?.to_string();
         let cwd = value
             .get("cwd")
@@ -1590,6 +1599,14 @@ fn folder(cwd: &str) -> String {
         .unwrap_or_else(|| cwd.to_string())
 }
 
+/// The originators of threads that the Codex CLI started in a terminal, as Codex records them.
+fn terminal_originator(originator: &str) -> bool {
+    matches!(
+        originator,
+        "codex-tui" | "codex_cli_rs" | "codex_exec" | "codex-exec"
+    )
+}
+
 fn timestamp_ms(timestamp: i64) -> i64 {
     if timestamp != 0 && timestamp.abs() < 1_000_000_000_000 {
         timestamp.saturating_mul(1000)
@@ -1722,6 +1739,22 @@ mod tests {
             "originator":"codex_desktop",
             "source":"vscode"
         })
+    }
+
+    #[test]
+    fn threads_from_a_terminal_stay_with_their_pane() {
+        let mut tui = thread("t");
+        tui["originator"] = json!("codex-tui");
+        assert!(ThreadData::from_catalog(&tui).is_none());
+        let mut desktop = thread("d");
+        desktop["originator"] = json!("Codex Desktop");
+        assert!(ThreadData::from_catalog(&desktop).is_some());
+        let mut unknown = thread("u");
+        unknown["originator"] = Value::Null;
+        assert!(
+            ThreadData::from_catalog(&unknown).is_some(),
+            "an older server says nothing"
+        );
     }
 
     #[test]
