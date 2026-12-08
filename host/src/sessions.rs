@@ -284,6 +284,9 @@ impl Registry {
         if let Some(herdr) = &self.backends.herdr {
             self.scan_herdr(herdr, active, ids, &mut found).await;
         }
+        if crate::codex_daemon::running() {
+            self.link_daemon_threads(&mut found, &procs, ids).await;
+        }
         if let Some(app) = &self.backends.codex_app {
             found.extend(
                 app.threads()
@@ -297,6 +300,81 @@ impl Registry {
         out
     }
 
+    /// Codex in panes whose `codex` is a client of Codex's shared server: the server holds the
+    /// rollout, so the pane gets the thread it is matched to among the server's (see
+    /// `codex_daemon::link`). Herdr's word on these panes is not taken: Codex runs their hooks
+    /// in the server, with the surroundings of whichever pane started it.
+    async fn link_daemon_threads(&self, found: &mut [(Session, bool)], procs: &[Proc], ids: &mut IdCache) {
+        let prev = self.list.borrow().clone();
+        let mut clients: Vec<(usize, u32)> = Vec::new();
+        for (i, (s, _)) in found.iter_mut().enumerate() {
+            if Kind::of(&s.info.agent) != Some(Kind::Codex) {
+                continue;
+            }
+            let shell = match (&s.backend, &self.backends.herdr) {
+                (Backend::Tmux, _) => s.info.instance.as_deref().and_then(|p| p.parse().ok()),
+                (Backend::Herdr, Some(herdr)) => ids.herdr_shell(herdr, &s.pane).await,
+                _ => None,
+            };
+            let Some((_, pid)) = shell.and_then(|shell| agent_in(procs, shell)) else {
+                // Its process unknown for now (Herdr busy): what the last scan found, not Herdr's word.
+                s.transcript = prev.iter().find(|p| p.info.id == s.info.id).and_then(|p| p.transcript.clone());
+                continue;
+            };
+            if let Some(thread) = ids.codex_thread(pid, procs).await {
+                // Its own rollout: not the server's client, and surer than what Herdr says.
+                if let Some(path) = ids.codex_file(&thread).await {
+                    s.transcript = Some((path, Kind::Codex));
+                }
+                continue;
+            }
+            s.transcript = None;
+            clients.push((i, pid));
+        }
+        if clients.is_empty() {
+            return;
+        }
+        let (threads, generation) = ids.daemon_threads().await;
+        let keys: Vec<(String, u32)> = clients.iter().map(|(i, pid)| (found[*i].0.info.id.clone(), *pid)).collect();
+        // Matched again only when the server has said something new or the panes changed: the
+        // screens and start times are read for that alone.
+        let fresh = ids.daemon_links.0 == generation && keys.iter().all(|(k, pid)| ids.daemon_links.1.get(k).is_some_and(|(p, _)| p == pid));
+        if !fresh {
+            let started = crate::codex_daemon::started_ms(&clients.iter().map(|(_, pid)| *pid).collect::<Vec<_>>()).await;
+            let mut panes = Vec::with_capacity(clients.len());
+            for (i, pid) in &clients {
+                let s = &found[*i].0;
+                let args: Vec<&str> = procs.iter().find(|p| p.pid == *pid).map(|p| p.args.split_whitespace().collect()).unwrap_or_default();
+                let (resumed, resume) = crate::codex_daemon::resumes(&args);
+                // A pane its command line settles needs no screen.
+                let screen = if resume.is_some() { String::new() } else { self.backends.screen(s, 60).await.unwrap_or_default() };
+                panes.push(crate::codex_daemon::Pane {
+                    key: s.info.id.clone(),
+                    cwd: s.info.cwd.clone(),
+                    title: Some(s.info.title.clone()).filter(|t| *t != folder(&s.info.cwd)),
+                    started_ms: started.get(pid).copied().unwrap_or(0),
+                    resume,
+                    resumed,
+                    screen,
+                });
+            }
+            let mut links = crate::codex_daemon::link(&panes, &threads);
+            let map = keys.iter().map(|(k, pid)| (k.clone(), (*pid, links.remove(k)))).collect();
+            ids.daemon_links = (generation, map);
+        }
+        for (i, _) in &clients {
+            let s = &mut found[*i].0;
+            match ids.daemon_links.1.get(&s.info.id).and_then(|(_, t)| t.clone()) {
+                Some(t) => s.transcript = Some((t.path, Kind::Codex)),
+                None => {
+                    if ids.said.insert(format!("unlinked:{}", s.info.id)) {
+                        eprintln!("codex: no thread of Codex's shared server matches {} yet", s.info.id);
+                    }
+                }
+            }
+        }
+    }
+
     /// The agents running in tmux panes, their state read off the screen; returns their pids.
     async fn scan_tmux(&self, panes: Vec<crate::tmux::Pane>, procs: &[Proc], active: bool, ids: &mut IdCache, found: &mut Vec<(Session, bool)>) -> Vec<u32> {
         let mut pids = Vec::new();
@@ -305,7 +383,7 @@ impl Registry {
             pids.push(pid);
             let screen_text = self.backends.tmux.screen(&pane.id).await.unwrap_or_default();
             let reading = screen::read(&screen::parse(&screen_text), &pane.title);
-            let transcript = ids.transcript_for_pid(&agent, pid, &pane.cwd).await;
+            let transcript = ids.transcript_for_pid(&agent, pid, &pane.cwd, procs).await;
             let in_front = pane.visible && active;
             let session = Session {
                 info: SessionInfo {
@@ -744,6 +822,15 @@ pub struct IdCache {
     claude_by_pid: HashMap<u32, String>,
     claude_checked: Option<Instant>,
     codex_by_pid: HashMap<u32, (Option<String>, Instant)>,
+    /// What Codex's shared server last said it has loaded (see `daemon_threads`).
+    daemon: Arc<std::sync::Mutex<DaemonLook>>,
+    /// The panes matched to the server's threads at the look of that generation: session id →
+    /// (its codex's pid, the thread).
+    daemon_links: (u64, HashMap<String, (u32, Option<crate::codex_daemon::Thread>)>),
+    /// Herdr pane → its shell's pid.
+    herdr_shells: HashMap<String, (Option<u32>, Instant)>,
+    /// What the log has said once already.
+    said: HashSet<String>,
     files: HashMap<String, (Option<PathBuf>, Instant)>,
     /// Up to when each session's replies were seen on the Mac.
     seen: HashMap<String, i64>,
@@ -757,7 +844,9 @@ impl IdCache {
         if self.seen.len() > 200 {
             self.seen.retain(|id, _| live.iter().any(|s| s.info.id == *id));
         }
-        self.codex_by_pid.retain(|pid, _| pids.contains(pid));
+        // Herdr's agents are not among `pids`: their lookups go by age.
+        self.codex_by_pid.retain(|pid, (_, t)| pids.contains(pid) || t.elapsed() < Duration::from_secs(30));
+        self.herdr_shells.retain(|pane, _| live.iter().any(|s| s.backend == Backend::Herdr && s.pane == *pane));
         // Lookups stay a minute (a pane between two scans), the ones in use for good.
         self.files.retain(|_, (p, t)| p.as_ref().is_some_and(|p| paths.contains(p)) || t.elapsed() < Duration::from_secs(60));
     }
@@ -772,7 +861,7 @@ impl IdCache {
         *e
     }
 
-    async fn transcript_for_pid(&mut self, agent: &str, pid: u32, cwd: &str) -> Option<(PathBuf, Kind)> {
+    async fn transcript_for_pid(&mut self, agent: &str, pid: u32, cwd: &str, procs: &[Proc]) -> Option<(PathBuf, Kind)> {
         match Kind::of(agent)? {
             Kind::Claude => {
                 let quick = std::env::var_os("MAU_CLAUDE_AGENTS_DIR").is_some();
@@ -784,16 +873,77 @@ impl IdCache {
                 self.claude_file(&session, cwd).await.map(|p| (p, Kind::Claude))
             }
             Kind::Codex => {
-                let fresh = self.codex_by_pid.get(&pid).is_some_and(|(_, t)| t.elapsed() < Duration::from_secs(10));
-                if !fresh {
-                    let thread = codex_thread_of(pid).await;
-                    self.codex_by_pid.insert(pid, (thread, Instant::now()));
-                }
-                let thread = self.codex_by_pid.get(&pid)?.0.clone()?;
+                let thread = self.codex_thread(pid, procs).await?;
                 self.codex_file(&thread).await.map(|p| (p, Kind::Codex))
             }
             Kind::Omp => self.omp_file(&format!("pid:{pid}"), cwd, "").await.map(|p| (p, Kind::Omp)),
         }
+    }
+
+    /// The Codex thread whose rollout the process (or a child of it) holds open, looked at
+    /// every 10 s. `None` for a client of Codex's shared server too: the server holds it.
+    async fn codex_thread(&mut self, pid: u32, procs: &[Proc]) -> Option<String> {
+        let fresh = self.codex_by_pid.get(&pid).is_some_and(|(_, t)| t.elapsed() < Duration::from_secs(10));
+        if !fresh {
+            let thread = codex_thread_of(&codex_processes(procs, pid)).await;
+            self.codex_by_pid.insert(pid, (thread, Instant::now()));
+        }
+        self.codex_by_pid.get(&pid)?.0.clone()
+    }
+
+    /// The threads Codex's shared server has loaded, and the generation of that look. Looked at
+    /// again every 3 s (10 s after a failed look) in the background, so a slow server never holds
+    /// up the scan; only the very first look is waited for.
+    async fn daemon_threads(&mut self) -> (Vec<crate::codex_daemon::Thread>, u64) {
+        let (due, first) = {
+            let mut look = self.daemon.lock().unwrap();
+            let wait = if look.failed { Duration::from_secs(10) } else { Duration::from_secs(3) };
+            let due = !look.busy && look.at.is_none_or(|t| t.elapsed() >= wait);
+            if due {
+                look.busy = true;
+            }
+            (due, look.at.is_none())
+        };
+        if due {
+            let look = self.daemon.clone();
+            let task = async move {
+                let result = crate::codex_daemon::loaded_threads().await;
+                let mut look = look.lock().unwrap();
+                look.failed = result.is_err();
+                match result {
+                    Ok(threads) => look.threads = threads,
+                    Err(e) => {
+                        look.threads.clear();
+                        if look.said.insert(format!("{e:#}")) {
+                            eprintln!("codex: {e:#}");
+                        }
+                    }
+                }
+                look.at = Some(Instant::now());
+                look.generation += 1;
+                look.busy = false;
+            };
+            if first {
+                task.await;
+            } else {
+                tokio::spawn(task);
+            }
+        }
+        let look = self.daemon.lock().unwrap();
+        (look.threads.clone(), look.generation)
+    }
+
+    /// The shell of a Herdr pane, looked up once a minute (it lives as long as the pane).
+    async fn herdr_shell(&mut self, herdr: &Herdr, pane: &str) -> Option<u32> {
+        if let Some((pid, t)) = self.herdr_shells.get(pane)
+            && t.elapsed() < Duration::from_secs(60)
+        {
+            return *pid;
+        }
+        // A failed lookup (Herdr busy) is tried again at the next scan.
+        let pid = herdr.shell_pid(pane).await.ok()?;
+        self.herdr_shells.insert(pane.to_string(), (Some(pid), Instant::now()));
+        Some(pid)
     }
 
     /// Per pane, looked up again every 2 s: a new session's file shows up after its first
@@ -865,10 +1015,46 @@ async fn claude_agents() -> HashMap<u32, String> {
         .collect()
 }
 
-/// The thread a Codex TUI process works on: the oldest rollout file it holds open
+/// The thread a Codex TUI works on: the oldest rollout file its processes hold open
 /// (sub-agents' rollouts are created later).
-async fn codex_thread_of(pid: u32) -> Option<String> {
-    thread_of_open_files(open_files(pid).await)
+async fn codex_thread_of(pids: &[u32]) -> Option<String> {
+    let mut open = Vec::new();
+    for pid in pids {
+        open.extend(open_files(*pid).await);
+    }
+    thread_of_open_files(open)
+}
+
+/// The agent's process and the `codex` it runs, if it is a wrapper (an npm-installed `codex` is
+/// node running the real one). Not its other children: a command reading rollouts, or the
+/// shared server a `codex` started, would name another thread.
+fn codex_processes(procs: &[Proc], pid: u32) -> Vec<u32> {
+    let mut out = vec![pid];
+    let mut at = 0;
+    while at < out.len() && out.len() < 4 {
+        let parent = out[at];
+        out.extend(
+            procs
+                .iter()
+                .filter(|p| p.ppid == parent && p.pid != parent && !p.args.contains(" app-server"))
+                .filter(|p| p.args.split_whitespace().next().is_some_and(|exe| exe.rsplit('/').next() == Some("codex")))
+                .map(|p| p.pid),
+        );
+        at += 1;
+    }
+    out
+}
+
+/// What Codex's shared server last said, shared with the look running in the background.
+#[derive(Default)]
+struct DaemonLook {
+    threads: Vec<crate::codex_daemon::Thread>,
+    at: Option<Instant>,
+    busy: bool,
+    failed: bool,
+    generation: u64,
+    /// Errors the log has shown once already.
+    said: HashSet<String>,
 }
 
 /// The files a process holds open: lsof on the Mac, /proc on Linux (lsof is often missing there).
