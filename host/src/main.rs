@@ -14,6 +14,7 @@ mod agent;
 mod agent_models;
 mod capabilities;
 mod codex_app;
+mod codex_daemon;
 mod complete;
 mod files;
 mod herdr;
@@ -919,7 +920,11 @@ async fn list() -> Result<()> {
             ago(i.last_message_ms),
             ago(i.last_reply_ms),
             ago(i.seen_ms),
-            s.transcript.as_ref().map_or("-".into(), |(p, _)| p.file_name().unwrap().to_string_lossy().chars().take(12).collect::<String>()),
+            // The end of the name: Codex's rollouts all begin alike, then come the time and the thread.
+            s.transcript.as_ref().map_or("-".into(), |(p, _)| {
+                let stem: Vec<char> = p.file_stem().unwrap_or_default().to_string_lossy().chars().collect();
+                stem[stem.len().saturating_sub(12)..].iter().collect::<String>()
+            }),
             i.title,
             sessions::folder(&i.cwd)
         );
