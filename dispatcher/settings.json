@@ -1,0 +1,19 @@
+{
+  "enabledMcpjsonServers": ["mau"],
+  "permissions": {
+    "allow": [
+      "mcp__mau__sessions",
+      "mcp__mau__read",
+      "mcp__mau__spaces",
+      "mcp__mau__folders",
+      "mcp__mau__send",
+      "mcp__mau__answer",
+      "mcp__mau__stop",
+      "mcp__mau__new",
+      "mcp__mau__rename",
+      "Read(./problems.md)",
+      "Edit(./problems.md)",
+      "Write(./problems.md)"
+    ]
+  }
+}

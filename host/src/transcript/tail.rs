@@ -193,6 +193,11 @@ impl Tail {
         self.stamp
     }
 
+    /// Every item so far, clipped.
+    pub fn items(&self) -> &[ChatItem] {
+        &self.items
+    }
+
     pub fn len(&self) -> usize {
         self.items.len()
     }
