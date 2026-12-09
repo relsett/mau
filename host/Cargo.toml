@@ -19,7 +19,7 @@ futures-util = { workspace = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
-aes-gcm = "0.10"
+aes-gcm = "0.11"
 base64 = "0.22"
 sha2 = "0.11"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
