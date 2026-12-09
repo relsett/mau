@@ -771,7 +771,7 @@ private fun LinkLine(connection: Connection) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(stringResource(R.string.no_connection), style = MaterialTheme.typography.bodyMedium, color = p.secondary)
-            TextButton({ connection.wake() }, Modifier.testTag("try-again")) { Text(stringResource(R.string.try_again)) }
+            TextButton({ connection.retry() }, Modifier.testTag("try-again")) { Text(stringResource(R.string.try_again)) }
         }
     }
 }
