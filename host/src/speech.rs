@@ -151,14 +151,12 @@ pub fn samples(wav: &[u8]) -> Result<Vec<f32>> {
     bail!("a WAV without audio")
 }
 
-/// The language a take is read in, from Whisper's odds for each language id (`None`: the take is
-/// too short to guess, `choose` keeps the phone's). With several phone languages, the likeliest of
-/// those only (a take in Russian with an accent is not read as Ukrainian; on a tie, the more
+/// The language a take is read in, from Whisper's odds for each language id. With several phone
+/// languages, the likeliest of those only (a take in Russian with an accent is not read as Ukrainian; on a tie, the more
 /// preferred one). With one, that one unless another clearly wins: a phone set to one language is
 /// often spoken to in another, but a weak guess (silence, a word, an accent) stays with the phone's,
 /// whose made-up phrases on silence the host knows. With none, the likeliest of all.
-fn choose(known: &[(&str, i32)], odds: Option<&[f32]>) -> Option<i32> {
-    let Some(odds) = odds else { return known.first().map(|(_, id)| *id) };
+fn choose(known: &[(&str, i32)], odds: &[f32]) -> Option<i32> {
     let odds_of = |id: i32| odds.get(id as usize).copied().unwrap_or(0.0);
     let best = (0..odds.len() as i32).max_by(|a, b| odds_of(*a).total_cmp(&odds_of(*b)));
     match known {
@@ -174,9 +172,6 @@ fn choose(known: &[(&str, i32)], odds: Option<&[f32]>) -> Option<i32> {
 
 /// How sure Whisper must be of another language than the phone's only one to read the take in it.
 const CLEARLY: f32 = 0.6;
-/// Takes shorter than this are read in the phone's language without a guess (a word or two says
-/// too little, and the guess costs an encoder pass).
-const GUESS_AFTER: usize = 3 * RATE;
 
 /// A language code as Whisper's look: two or three small letters (whisper.cpp is not asked about
 /// anything else, which could make it panic).
@@ -319,16 +314,13 @@ mod whisper {
             let window = audio_ctx(take.len());
             let known: Vec<(&str, i32)> = languages.iter().filter(|l| plausible(l)).filter_map(|l| Some((l.as_str(), whisper_rs::get_lang_id(l)?))).collect();
             // Whisper's guess from the take's first 10 s: whisper.cpp guesses over a window of
-            // 30 s, which on a CPU took 6 of the 7.6 s a 10 s take needs. A short take from a
-            // phone with languages skips it.
-            let odds = if known.is_empty() || take.len() >= GUESS_AFTER {
-                window_for_guess(&mut state, audio_ctx(take.len().min(GUESS_FROM)))?;
-                state.pcm_to_mel(&take, threads)?;
-                Some(state.lang_detect(0, threads)?.1)
-            } else {
-                None
-            };
-            let language = choose(&known, odds.as_deref()).and_then(whisper_rs::get_lang_str);
+            // 30 s, which on a CPU took 6 of the 7.6 s a 10 s take needs. Short takes are guessed
+            // too: forced into the phone's first language, a Russian "Да, давай" on a phone set to
+            // English and Russian came out translated ("Yeah, go.").
+            window_for_guess(&mut state, audio_ctx(take.len().min(GUESS_FROM)))?;
+            state.pcm_to_mel(&take, threads)?;
+            let odds = state.lang_detect(0, threads)?.1;
+            let language = choose(&known, &odds).and_then(whisper_rs::get_lang_str);
             let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
             params.set_n_threads(threads as i32);
             params.set_audio_ctx(window);
@@ -371,14 +363,14 @@ mod tests {
     fn one_phone_language_still_hears_another() {
         // Made-up ids for the test (Whisper's own differ): 0 en, 1 ru, 2 uk.
         let mine = [("en", 0)];
-        assert_eq!(choose(&mine, Some(&[0.1, 0.8, 0.1])), Some(1), "clearly another: read in it");
-        assert_eq!(choose(&mine, Some(&[0.15, 0.5, 0.35])), Some(0), "a weak guess stays with the phone's");
-        assert_eq!(choose(&mine, Some(&[0.25, 0.7, 0.05])), Some(0), "the phone's still likely: kept");
-        assert_eq!(choose(&mine, None), Some(0), "too short to guess");
-        assert_eq!(choose(&[], Some(&[0.1, 0.8, 0.1])), Some(1), "no phone language: the likeliest");
-        assert_eq!(choose(&[], None), None);
-        assert_eq!(choose(&[("en", 0), ("uk", 2)], Some(&[0.1, 0.8, 0.1])), Some(0), "several: only among them, the first on a tie");
-        assert_eq!(choose(&[("en", 0), ("uk", 2)], Some(&[0.2, 0.5, 0.3])), Some(2));
+        assert_eq!(choose(&mine, &[0.1, 0.8, 0.1]), Some(1), "clearly another: read in it");
+        assert_eq!(choose(&mine, &[0.15, 0.5, 0.35]), Some(0), "a weak guess stays with the phone's");
+        assert_eq!(choose(&mine, &[0.25, 0.7, 0.05]), Some(0), "the phone's still likely: kept");
+        assert_eq!(choose(&[], &[0.1, 0.8, 0.1]), Some(1), "no phone language: the likeliest");
+        assert_eq!(choose(&[], &[]), None);
+        assert_eq!(choose(&[("en", 0), ("uk", 2)], &[0.1, 0.8, 0.1]), Some(0), "several: only among them, the first on a tie");
+        assert_eq!(choose(&[("en", 0), ("uk", 2)], &[0.2, 0.5, 0.3]), Some(2));
+        assert_eq!(choose(&[("en", 0), ("ru", 1)], &[0.3, 0.6, 0.1]), Some(1), "the second phone language when it is likelier");
     }
 
 

@@ -57,12 +57,17 @@ class DemoTest {
         }
     }
 
-    /** The computer stops answering: after its few seconds the line says so, with Try again. */
+    /**
+     * The computer stops answering: after its few seconds the line says so, with Try again; Try
+     * again connects anew, so the line says Connecting… until it is lost once more.
+     */
     @Test fun noConnection() {
         Ui.launch("MAU_DEMO" to "1", "MAU_DEMO_LOST" to "1").use {
             compose.waitFor("connecting")
             compose.waitFor("offline", ms = 20_000)
-            compose.waitFor("try-again")
+            compose.tag("try-again").performClick()
+            compose.waitFor("connecting")
+            compose.waitFor("offline", ms = 20_000)
         }
     }
 }
