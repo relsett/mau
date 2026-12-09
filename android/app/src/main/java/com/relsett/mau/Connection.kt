@@ -321,6 +321,25 @@ class Connection(
         return away
     }
 
+    /**
+     * Try again, pressed: a new connect at once, not only a nudge. A wake is heard only between
+     * connects, so one hanging on a dead path would keep the button doing nothing for its whole
+     * timeout; a network change ends it and dials afresh. The line says "Connecting…" again until
+     * the computer answers, fails, or stays silent long enough to be lost once more.
+     */
+    fun retry() {
+        if (waitingForKey) {
+            _ticket.value?.let { connect(it) }
+            return
+        }
+        Trace.event("link $baseAccount: try again")
+        lostTimer?.cancel()
+        lostTimer = null
+        _lost.value = false
+        setState(ConnState.Connecting)
+        if (!pretending) mau?.setNetwork(null)
+    }
+
     fun didEnterBackground(now: Long = System.currentTimeMillis()) {
         backgroundAt = now
     }
