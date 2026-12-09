@@ -278,10 +278,7 @@ async fn read(server: &Server, id: &str, n: usize) -> Result<Value> {
             server
                 .reg
                 .transcripts
-                .read(path, *kind, false, move |t| {
-                    let items: Vec<&ChatItem> = t.items().iter().filter(|i| i.role != Role::Note && !i.text.trim().is_empty()).collect();
-                    items[items.len().saturating_sub(n)..].iter().map(|i| message(i)).collect()
-                })
+                .read(path, *kind, false, move |t| conversation(t.items(), n))
                 .await
         }
         None => vec![],
@@ -289,6 +286,32 @@ async fn read(server: &Server, id: &str, n: usize) -> Result<Value> {
     let mut v = describe(&s, (None, None), form(server, &s).await, sessions::now_ms());
     v["messages"] = json!(items);
     Ok(v)
+}
+
+/// The last `n` messages, each run of tool calls between them as one ("3 steps, the last: …").
+fn conversation(items: &[ChatItem], n: usize) -> Vec<Value> {
+    let mut out: Vec<Value> = vec![];
+    let mut steps: Vec<&ChatItem> = vec![];
+    let flush = |steps: &mut Vec<&ChatItem>, out: &mut Vec<Value>| {
+        if let Some(last) = steps.last() {
+            let text = match steps.len() {
+                1 => clip(&last.text, LIST_CLIP),
+                k => format!("{k} steps, the last: {}", clip(&last.text, LIST_CLIP)),
+            };
+            out.push(json!({ "from": "tool", "text": text }));
+        }
+        steps.clear();
+    };
+    for i in items.iter().filter(|i| i.role != Role::Note && !i.text.trim().is_empty()) {
+        if i.role == Role::Tool {
+            steps.push(i);
+        } else {
+            flush(&mut steps, &mut out);
+            out.push(message(i));
+        }
+    }
+    flush(&mut steps, &mut out);
+    out.split_off(out.len().saturating_sub(n))
 }
 
 fn message(i: &ChatItem) -> Value {
@@ -334,6 +357,14 @@ mod tests {
     fn last_said_skips_tools_and_empty_messages() {
         let items = [item(Role::User, "fix it"), item(Role::Assistant, "done"), item(Role::Tool, "Bash ls"), item(Role::Assistant, " ")];
         assert_eq!(last_said(&items), (Some("fix it".into()), Some("done".into())));
+    }
+
+    #[test]
+    fn tool_calls_between_messages_fold_into_one() {
+        let items = [item(Role::User, "go"), item(Role::Tool, "Read a"), item(Role::Note, "out"), item(Role::Tool, "Bash b"), item(Role::Assistant, "done"), item(Role::Tool, "Edit c")];
+        let texts: Vec<String> = conversation(&items, 10).iter().map(|m| format!("{}: {}", m["from"].as_str().unwrap(), m["text"].as_str().unwrap())).collect();
+        assert_eq!(texts, ["you: go", "tool: 2 steps, the last: Bash b", "agent: done", "tool: Edit c"]);
+        assert_eq!(conversation(&items, 2).len(), 2);
     }
 
     #[test]
