@@ -158,7 +158,7 @@ fn sessions_text(v: &Value, space: Option<&str>) -> String {
             }
             if let Some(f) = s["form"].as_array() {
                 for q in f {
-                    let opts: Vec<String> = q["options"].as_array().map(|o| o.iter().enumerate().map(|(i, o)| format!("{i}) {}", o.as_str().unwrap_or_default())).collect()).unwrap_or_default();
+                    let opts: Vec<String> = q["options"].as_array().map(|o| o.iter().enumerate().map(|(i, o)| format!("{}) {}", i + 1, o.as_str().unwrap_or_default())).collect()).unwrap_or_default();
                     out += &format!("  form: {} — {}\n", q["question"].as_str().unwrap_or_default(), opts.join("  "));
                 }
             }
@@ -191,8 +191,15 @@ fn request(name: &str, args: Value) -> Result<Value> {
     Ok(Value::Object(req))
 }
 
+/// How long a request may take: starting a session waits for the agent to show.
+const HOST_WAIT: std::time::Duration = std::time::Duration::from_secs(180);
+
 /// One request to the running host.
 async fn ask_host(socket: &Path, req: &Value) -> Result<Value> {
+    tokio::time::timeout(HOST_WAIT, ask_host_now(socket, req)).await.map_err(|_| anyhow::anyhow!("The host did not answer in {} s", HOST_WAIT.as_secs()))?
+}
+
+async fn ask_host_now(socket: &Path, req: &Value) -> Result<Value> {
     let stream = UnixStream::connect(socket).await.with_context(|| format!("Mau's host is not running here (no {})", socket.display()))?;
     let (r, mut w) = stream.into_split();
     w.write_all(format!("{req}\n").as_bytes()).await?;
@@ -232,17 +239,18 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "send",
-            "Sends a message to a session as if typed there and submitted. An agent that is working gets it queued or as an interruption, the way its own input does.",
+            "Sends a message to a session as if typed there and submitted. An agent that is working gets it queued or as an interruption, the way its own input does. Text starting with \"!\" (a shell command in Claude) is refused.",
             json!({ "id": id, "text": { "type": "string" } }),
             &["id", "text"],
             false,
         ),
         tool(
             "answer",
-            "Answers the question a session waits on: `choice` is a choice's key; for a form, `answers` has one entry per question: `picks`, the 0-based options picked, and optional free `text`.",
+            "Answers the question a session waits on: `choice` is a choice's key; for a form, `answers` has one entry per question: `picks`, the numbers of the options picked (as listed, from 1), and optional free `text`. Give `question` as `sessions` or `read` showed it: the answer is refused if the session asks something else by now.",
             json!({
                 "id": id,
                 "choice": { "type": "string" },
+                "question": { "type": "string" },
                 "answers": { "type": "array", "items": { "type": "object", "properties": { "picks": { "type": "array", "items": { "type": "integer" } }, "text": { "type": "string" } }, "required": ["picks"] } },
             }),
             &["id"],
@@ -301,6 +309,9 @@ mod tests {
         );
         assert_eq!(sessions_text(&list, Some("cont")), "## content\n- tmux:%3 omp working 1h \"Parser\"\n");
         assert_eq!(sessions_text(&list, Some("crm")), "No space matches \"crm\".");
+        // Options are numbered as `answer` takes them, from 1.
+        let form = json!([{ "id": "x", "agent": "claude", "title": "t", "space": "s", "status": "waiting for you", "unread": false, "form": [{ "question": "Ship?", "multi": false, "options": ["Yes", "No"] }] }]);
+        assert!(sessions_text(&form, None).contains("  form: Ship? — 1) Yes  2) No\n"));
     }
 
     #[test]

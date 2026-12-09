@@ -46,10 +46,12 @@ pub enum Ask {
     Read { id: String, last: Option<usize> },
     /// A message, sent as if typed and submitted.
     Send { id: String, text: String },
-    /// An answer to the question the session waits on: a choice's key, or a form's answers.
+    /// An answer to the question the session waits on: a choice's key, or a form's answers
+    /// (picks 1-based). `question`, as it was shown: refused if the session asks another now.
     Answer {
         id: String,
         choice: Option<String>,
+        question: Option<String>,
         #[serde(default)]
         answers: Vec<proto::FormAnswer>,
     },
@@ -129,15 +131,18 @@ async fn run(server: &Server, ask: Ask) -> Result<Value> {
         Ask::Sessions => Value::Array(list(server).await),
         Ask::Read { id, last } => read(server, &id, last.unwrap_or(READ_DEFAULT).clamp(1, READ_MAX)).await?,
         Ask::Send { id, text } => {
+            // Claude runs "!…" as a shell command: an agent passing on what it read elsewhere
+            // must not get one run.
+            anyhow::ensure!(!text.trim_start().starts_with('!'), "A shell command is not sent from here");
             server.push.from_phone(&id);
             server::send_message(server, &id, &text, true).await?;
             json!("sent")
         }
-        Ask::Answer { id, choice, answers } => {
+        Ask::Answer { id, choice, question, answers } => {
             server.push.from_phone(&id);
             match choice {
                 _ if !answers.is_empty() => server::answer_form(server, &id, &answers).await?,
-                Some(key) => server::answer(server, &id, &key, None).await?,
+                Some(key) => server::answer(server, &id, &key, question.as_deref()).await?,
                 None => anyhow::bail!("Give a choice or the form's answers"),
             }
             json!("answered")
@@ -337,7 +342,7 @@ mod tests {
         let a: Ask = serde_json::from_str(r#"{"op":"read","id":"x"}"#).unwrap();
         assert_eq!(a, Ask::Read { id: "x".into(), last: None });
         let a: Ask = serde_json::from_str(r#"{"op":"answer","id":"x","choice":"1"}"#).unwrap();
-        assert_eq!(a, Ask::Answer { id: "x".into(), choice: Some("1".into()), answers: vec![] });
+        assert_eq!(a, Ask::Answer { id: "x".into(), choice: Some("1".into()), question: None, answers: vec![] });
         let a: Ask = serde_json::from_str(r#"{"op":"new","agent":"claude","folder":"~/p"}"#).unwrap();
         assert_eq!(a, Ask::New { agent: "claude".into(), folder: "~/p".into(), space: None, prompt: None });
         assert!(serde_json::from_str::<Ask>(r#"{"op":"leave"}"#).is_err());
