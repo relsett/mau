@@ -24,7 +24,7 @@ Limits are Apple's (characters).
 
 ## English
 
-**Subtitle (30):** Approve and answer from iPhone
+**Subtitle (30):** Approve and answer on the go
 
 **Promotional text (170):**
 Answer your coding agents from your phone without changing how you run them. Approve edits,
@@ -78,7 +78,7 @@ Mau is free software under the GNU AGPL: https://github.com/relsett/mau
 
 ## Русский
 
-**Подзаголовок (30):** Одобряйте и отвечайте с iPhone
+**Подзаголовок (30):** Одобряйте и отвечайте на ходу
 
 **Рекламный текст (170):**
 Управляйте своими агентами с телефона и запускайте их, как привыкли. Одобряйте правки,
@@ -250,5 +250,18 @@ plain exemption.
 >
 > The speech model for on-device dictation is copied from the paired computer, so in the demo
 > its download says it needs a computer.
+>
+> VPN: Mau has no VPN functionality. It does not use the NetworkExtension framework, creates no
+> VPN or tunnel interface, and does not route, filter or inspect the device's traffic. The app
+> opens one end-to-end encrypted connection (QUIC, through the open-source iroh library) to the
+> Mau host on the user's own Mac and exchanges only Mau's own messages over it; a relay forwards
+> that encrypted connection when a direct one is not possible, without being able to read it.
+> The app collects no user information through it, and nothing is shared with third parties.
+> The description mentions "VPN" only to say that the user does not need to set one up.
+>
+> Widgets: the app has no Home Screen or Lock Screen widgets. Its WidgetKit extension contains
+> only a Live Activity (ActivityConfiguration), shown on the Lock Screen and in the Dynamic Island
+> while the phone is paired with a computer running the Mau host and an agent session is working
+> or waiting for an answer; tapping it opens that session. There is nothing for the user to add.
 >
 > Source code: https://github.com/relsett/mau
