@@ -1,0 +1,14 @@
+#!/bin/bash -e
+# Sets up the dispatcher's folder (~/dispatcher unless given): its rules (dispatcher/CLAUDE.md),
+# Mau's tools over MCP (`mau mcp`) and what it may do without asking (all but closing a
+# session). Run again after the rules change; problems.md is kept. Then start Claude there.
+cd "$(dirname "$0")/.."
+DIR=${1:-$HOME/dispatcher}
+MAU=$(command -v mau || echo "$HOME/.local/bin/mau")
+[[ -x $MAU ]] || { echo "No mau command: install the host first (mau install)" >&2; exit 1; }
+mkdir -p "$DIR/.claude"
+cp dispatcher/CLAUDE.md "$DIR/CLAUDE.md"
+cp dispatcher/settings.json "$DIR/.claude/settings.json"
+printf '{\n  "mcpServers": {\n    "mau": { "command": "%s", "args": ["mcp"] }\n  }\n}\n' "$MAU" > "$DIR/.mcp.json"
+[[ -f $DIR/problems.md ]] || printf '# Problems\n' > "$DIR/problems.md"
+echo "$DIR is ready: start Claude in it (in Herdr, or New session in Mau)."

@@ -632,13 +632,13 @@ async fn recent(server: &Server) -> Vec<proto::PastSession> {
 }
 
 /// Folders sessions ran in lately, the live ones first.
-async fn folders(server: &Server) -> Vec<String> {
+pub(crate) async fn folders(server: &Server) -> Vec<String> {
     let live: Vec<(i64, String)> = server.reg.list.borrow().iter().map(|s| (s.info.activity_ms, s.info.cwd.clone())).collect();
     blocking(move || sessions::folders(live)).await.unwrap_or_default()
 }
 
 /// Herdr's spaces; none without Herdr.
-async fn spaces(server: &Server) -> Vec<proto::Space> {
+pub(crate) async fn spaces(server: &Server) -> Vec<proto::Space> {
     match &server.reg.backends.herdr {
         Some(h) if h.running().await => h.spaces().await,
         _ => vec![],
@@ -681,12 +681,12 @@ fn to_reply(r: Result<()>) -> Reply {
     reply_with(r, |()| Reply::Ok)
 }
 
-fn session(server: &Server, id: &str) -> Result<Session> {
+pub(crate) fn session(server: &Server, id: &str) -> Result<Session> {
     server.reg.get(id).ok_or_else(|| anyhow!("session {id} not found"))
 }
 
 /// Your message to the agent.
-async fn send_message(server: &Server, id: &str, text: &str, submit: bool) -> Result<()> {
+pub(crate) async fn send_message(server: &Server, id: &str, text: &str, submit: bool) -> Result<()> {
     let s = session(server, id)?;
     if s.backend == sessions::Backend::CodexApp {
         return server.reg.backends.send_text(&s, text, submit).await;
@@ -734,7 +734,7 @@ async fn clear_input(server: &Server, s: &Session) -> Result<()> {
 }
 
 /// The question form the session's transcript waits on (Claude's), as of now.
-async fn ask(server: &Server, s: &Session) -> Option<proto::QuestionForm> {
+pub(crate) async fn ask(server: &Server, s: &Session) -> Option<proto::QuestionForm> {
     if s.backend == sessions::Backend::CodexApp {
         return s.form.clone();
     }
@@ -766,14 +766,14 @@ async fn send_text(server: &Server, id: &str, text: &str, submit: bool) -> Resul
     server.reg.backends.send_text(&session(server, id)?, text, submit).await
 }
 
-async fn press(server: &Server, id: &str, key: &str) -> Result<()> {
+pub(crate) async fn press(server: &Server, id: &str, key: &str) -> Result<()> {
     server.reg.backends.key(&session(server, id)?, key).await
 }
 
 /// Presses `key` only while the agent still asks `question`: an answer tapped on an old
 /// notification must not land on a newer question. Checked against the screen as it is now,
 /// not as the last scan saw it.
-async fn answer(server: &Server, id: &str, key: &str, question: Option<&str>) -> Result<()> {
+pub(crate) async fn answer(server: &Server, id: &str, key: &str, question: Option<&str>) -> Result<()> {
     let s = session(server, id)?;
     anyhow::ensure!(s.info.status == Status::Blocked, "The agent no longer waits for an answer");
     if s.backend == sessions::Backend::CodexApp {
@@ -836,7 +836,7 @@ fn cursor_walk(n: usize, choices: &[Choice]) -> Result<(&'static str, usize)> {
 /// Drives Claude's question form the way you would: per question a digit picks an option
 /// (and moves on), digits toggle options of a multiple-choice question and → moves on, own
 /// text goes into "Type something"; then "1" on the review tab submits.
-async fn answer_form(server: &Server, id: &str, answers: &[proto::FormAnswer]) -> Result<()> {
+pub(crate) async fn answer_form(server: &Server, id: &str, answers: &[proto::FormAnswer]) -> Result<()> {
     let s = session(server, id)?;
     anyhow::ensure!(s.info.status == Status::Blocked, "The agent no longer waits for an answer");
     if s.backend == sessions::Backend::CodexApp {
@@ -1201,7 +1201,7 @@ fn agent_args(agent: &str, prompt: Option<String>, resume: Option<String>, model
     Ok(args)
 }
 
-async fn new_session(server: &Server, agent: &str, cwd: &str, prompt: Option<String>, resume: Option<String>, space: Option<String>, model: Option<String>, token: Option<String>) -> Result<String> {
+pub(crate) async fn new_session(server: &Server, agent: &str, cwd: &str, prompt: Option<String>, resume: Option<String>, space: Option<String>, model: Option<String>, token: Option<String>) -> Result<String> {
     anyhow::ensure!(sessions::KNOWN_AGENTS.contains(&agent), "unknown agent {agent}");
     anyhow::ensure!(std::path::Path::new(cwd).is_dir(), "no such folder: {cwd}");
     if agent == "codex-app" {
@@ -1278,7 +1278,7 @@ fn list_dir(path: &str) -> Result<mau_core::proto::Dir> {
 
 /// In Herdr the name is the tab's, so the desk and the phone say the same; "" gives it back
 /// to the agent's title.
-async fn rename(server: &Server, id: &str, title: &str) -> Result<()> {
+pub(crate) async fn rename(server: &Server, id: &str, title: &str) -> Result<()> {
     let s = session(server, id)?;
     if s.backend == sessions::Backend::CodexApp {
         let app = server.reg.backends.codex_app.as_ref().ok_or_else(|| anyhow!("Codex app is not connected"))?;

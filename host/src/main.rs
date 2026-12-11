@@ -16,11 +16,13 @@ mod capabilities;
 mod codex_app;
 mod codex_daemon;
 mod complete;
+mod control;
 mod files;
 mod herdr;
 mod hooks;
 mod launch;
 mod license;
+mod mcp;
 mod meta;
 mod models;
 mod pairing;
@@ -79,13 +81,14 @@ async fn main() -> Result<()> {
         [cmd] if cmd == "install" => install(),
         [cmd] if cmd == "uninstall" => uninstall().await,
         [cmd] if cmd == "list" => list().await,
+        [cmd] if cmd == "mcp" => mcp::serve(&control::socket(&paths::config_dir())).await,
         [cmd] if cmd == "test-push" => test_push().await,
         [cmd, id] if cmd == "chat" => chat(id).await,
         _ => anyhow::bail!(USAGE),
     }
 }
 
-const USAGE: &str = "usage: mau [claude|codex …] | pair | phones | forget ID|all | relay [set URL [--token [-]] | reset] | license | install | uninstall";
+const USAGE: &str = "usage: mau [claude|codex …] | pair | phones | forget ID|all | relay [set URL [--token [-]] | reset] | license | install | uninstall | mcp";
 const RELAY_USAGE: &str = "usage: mau relay [set URL [--token [-]] | reset]
   --token alone asks for the token (or reads it from stdin: `… --token - < file`), as does
   MAU_RELAY_TOKEN_INPUT in the environment; `--token T` works too, but shows T to `ps`.";
@@ -541,6 +544,8 @@ struct Shared {
     /// Our relays: the host on ours listens on the next while the first is out of reach.
     ours: relay::Ours,
     kept: server::Kept,
+    /// The server listening now, for the control socket (see `control`).
+    current: std::sync::Arc<tokio::sync::watch::Sender<Option<std::sync::Arc<server::Server>>>>,
 }
 
 impl Shared {
@@ -559,6 +564,7 @@ async fn listen(shared: &Shared, relay: Relay, ip: Option<std::net::Ipv4Addr>) -
     let alpns = vec![mau_core::proto::ALPN.to_vec()];
     let endpoint = mau_core::bind(Some(shared.secret.clone()), alpns, ip, &relay).await?;
     let server = server::Server::new(endpoint.clone(), shared.reg.clone(), shared.push.clone(), shared.pairing.clone(), relay, shared.relay.clone(), shared.ours.clone(), shared.config.clone(), shared.kept.clone());
+    shared.current.send_replace(Some(server.clone()));
     let handler = server::Handler(server);
     Ok(Router::builder(endpoint).accept(mau_core::proto::ALPN, handler).spawn())
 }
@@ -616,7 +622,9 @@ pub async fn start_on(secret: SecretKey, bind: BindIp, backends: sessions::Backe
         relay: std::sync::Arc::new(tokio::sync::watch::channel(first.clone()).0),
         ours,
         kept: Default::default(),
+        current: std::sync::Arc::new(tokio::sync::watch::channel(None).0),
     };
+    tokio::spawn(control::serve(control::socket(&config), shared.current.subscribe()));
     let router = std::sync::Arc::new(tokio::sync::Mutex::new(listen(&shared, first, ip).await?));
     let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     {
