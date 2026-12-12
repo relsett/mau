@@ -138,6 +138,8 @@
     <string name="edit">Изменить</string>
     <string name="delete">Удалить</string>
     <string name="your_answer">Свой ответ</string>
+    <string name="codex_unsent_answer">Проверьте неотправленный ответ в Codex.</string>
+    <string name="answer_unconfirmed">Ответ не подтверждён. Проверьте на компьютере.</string>
     <string name="answer">Ответить</string>
     <string name="next">Далее</string>
     <string name="ok">ОК</string>

@@ -80,6 +80,14 @@ fn timeout(method: &str) -> Duration {
     }
 }
 
+const CODEX_REPLY: &str = "<send_user_message_question_reply>";
+
+/// The last › is Codex's composer. Earlier ones can be messages in the chat.
+fn codex_answer_in_input(screen: &str) -> bool {
+    let input = screen.lines().rev().find_map(|line| line.trim_start().strip_prefix('›'));
+    input.is_some_and(|line| line.trim_start().starts_with(CODEX_REPLY))
+}
+
 impl Herdr {
     pub async fn call(&self, method: &str, params: Value) -> Result<Value> {
         let stream = tokio::time::timeout(Duration::from_secs(2), UnixStream::connect(&self.socket))
@@ -175,22 +183,36 @@ impl Herdr {
                 Err(e) => return Err(e),
             }
         }
+        self.paste(pane, text, submit.then_some(Duration::from_millis(60))).await
+    }
+
+    async fn paste(&self, pane: &str, text: &str, enter_after: Option<Duration>) -> Result<()> {
         if !text.is_empty() {
             self.call("pane.send_text", json!({"pane_id": pane, "text": text})).await?;
         }
-        if submit {
-            tokio::time::sleep(Duration::from_millis(60)).await;
-            self.call("pane.send_keys", json!({"pane_id": pane, "keys": ["Enter"]})).await?;
+        if let Some(wait) = enter_after {
+            tokio::time::sleep(wait).await;
+            self.key(pane, "Enter").await?;
         }
         Ok(())
     }
 
-    /// Types into the pane and presses Enter, whatever Herdr thinks of the agent: Codex with
-    /// an open question reads as blocked, yet what it waits for is a message.
+    /// Codex with an open question reads as blocked to Herdr, yet it waits for a message.
     pub async fn type_in(&self, pane: &str, text: &str) -> Result<()> {
-        self.call("pane.send_text", json!({"pane_id": pane, "text": text})).await?;
-        tokio::time::sleep(Duration::from_millis(60)).await;
-        self.call("pane.send_keys", json!({"pane_id": pane, "keys": ["Enter"]})).await.map(|_| ())
+        // A previous attempt can still be in the box. Neither append to it nor submit
+        // whatever else the user may have typed there.
+        const UNSENT: &str = "Check the unsent answer in Codex.";
+        anyhow::ensure!(!codex_answer_in_input(&self.read(pane, 80, false).await?), UNSENT);
+        // At 60 ms Codex 0.177 can still take Enter as a newline in the paste.
+        self.paste(pane, text, Some(Duration::from_millis(350))).await?;
+        // Let it redraw. Never press Enter a second time on the user's behalf.
+        if text.starts_with(CODEX_REPLY) {
+            tokio::time::sleep(Duration::from_millis(350)).await;
+            if let Ok(screen) = self.read(pane, 80, false).await {
+                anyhow::ensure!(!codex_answer_in_input(&screen), UNSENT);
+            }
+        }
+        Ok(())
     }
 
     /// Ctrl+U `times` over, in one call.
@@ -295,7 +317,7 @@ impl Herdr {
             Launch::Eaten { said, shell } => (said, shell),
         };
         let typed = match command_line(&shell, agent, args) {
-            Some(line) => self.type_in(pane_id, &line).await.is_ok(),
+            Some(line) => self.paste(pane_id, &line, Some(Duration::from_millis(60))).await.is_ok(),
             None => false,
         };
         if typed {
@@ -392,6 +414,10 @@ mod tests {
     enum Shell {
         /// It runs the agent.
         Runs,
+        /// A form answer already sits in the Codex composer.
+        Unsent,
+        /// Codex took Enter as a newline.
+        Newline,
         /// A question as it starts takes the first letter of the first command; then it runs.
         EatsFirst,
         /// It never runs the agent ("odex", then its own error).
@@ -449,7 +475,7 @@ mod tests {
                         calls.iter().filter(|(m, _)| m == "agent.start" || m == "pane.send_text").count()
                     };
                     let running = match shell {
-                        Shell::Runs => typed >= 1,
+                        Shell::Runs | Shell::Unsent | Shell::Newline => typed >= 1,
                         Shell::EatsFirst => typed >= 2,
                         Shell::Never | Shell::Old | Shell::Busy => false,
                     };
@@ -459,6 +485,11 @@ mod tests {
                         _ => 0,
                     };
                     let screen: String = (0..eaten).map(|_| "% odex -- hi\nzsh: command not found: odex\n").collect::<String>() + "% \n";
+                    let screen = if matches!(shell, Shell::Unsent) || (matches!(shell, Shell::Newline) && typed > 0) {
+                        "› <send_user_message_question_reply>[]</send_user_message_question_reply>"
+                    } else {
+                        &screen
+                    };
                     let reply = match method.as_str() {
                         "agent.list" => json!({"result": {"agents": [{"pane_id": "w1:p1", "workspace_id": "w1", "cwd": "/x"}]}}),
                         "tab.list" | "workspace.list" => json!({"result": {}}),
@@ -486,6 +517,32 @@ mod tests {
 
     fn hi() -> Vec<String> {
         vec!["--".into(), "hi".into()]
+    }
+
+    #[test]
+    fn only_a_reply_still_in_the_composer_blocks_another() {
+        let reply = "› <send_user_message_question_reply>[{}]</send_user_message_question_reply>";
+        assert!(codex_answer_in_input(&format!("{reply}\n  More text\n  ? for shortcuts")));
+        assert!(!codex_answer_in_input(&format!("{reply}\n• Working\n› Ask Codex to do anything")));
+    }
+
+    #[tokio::test]
+    async fn codex_gets_one_enter_after_the_paste() {
+        let reply = "<send_user_message_question_reply>[]</send_user_message_question_reply>";
+        for shell in [Shell::Runs, Shell::Newline] {
+            let f = fake(shell);
+            let result = f.herdr.type_in("w1:p1", reply).await;
+            assert_eq!(result.is_ok(), matches!(shell, Shell::Runs));
+            assert_eq!(f.params("pane.send_text"), [json!({"pane_id": "w1:p1", "text": reply})]);
+            assert_eq!(f.params("pane.send_keys"), [json!({"pane_id": "w1:p1", "keys": ["Enter"]})]);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unsent_reply_is_left_for_the_user() {
+        let f = fake(Shell::Unsent);
+        assert!(f.herdr.type_in("w1:p1", "Coffee").await.is_err());
+        assert_eq!((f.count("pane.send_text"), f.count("pane.send_keys")), (0, 0));
     }
 
     #[tokio::test]
