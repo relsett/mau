@@ -76,6 +76,7 @@ import com.relsett.mau.core.FormQuestion
 import com.relsett.mau.core.QuestionForm
 import com.relsett.mau.core.ToolState
 import com.relsett.mau.sayFor
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /**
@@ -210,7 +211,7 @@ fun FormCard(model: AppModel, store: SessionStore, form: QuestionForm) {
     var failed by remember(form) { mutableStateOf<String?>(null) }
     fun answered(i: Int) = picks.getOrNull(i)?.isNotEmpty() == true || texts.getOrNull(i)?.isNotBlank() == true
     fun next() {
-        if (!answered(page)) return
+        if (store.formSending || !answered(page)) return
         focus.clearFocus()
         if (page < count - 1) {
             page += 1
@@ -229,7 +230,9 @@ fun FormCard(model: AppModel, store: SessionStore, form: QuestionForm) {
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         scope.launch {
             try {
-                model.answerForm(answers, store)
+                if (!model.answerForm(form, answers, store)) failed = context.getString(R.string.answer_unconfirmed)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 failed = e.sayFor(context)
             }
@@ -277,6 +280,7 @@ fun FormCard(model: AppModel, store: SessionStore, form: QuestionForm) {
                             if (v.isNotEmpty()) picks[page] = emptyList()
                         },
                         Modifier.fillMaxWidth().testTag("form-text"),
+                        enabled = !store.formSending,
                         textStyle = ChatFont.text.copy(color = p.text),
                         cursorBrush = SolidColor(p.accent),
                         maxLines = 3,
@@ -295,7 +299,7 @@ fun FormCard(model: AppModel, store: SessionStore, form: QuestionForm) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (page > 0) {
                 val back = stringResource(R.string.back)
-                Box(Modifier.size(44.dp).clip(CircleShape).clickable { page -= 1 }.semantics { contentDescription = back }, contentAlignment = Alignment.Center) {
+                Box(Modifier.size(44.dp).clip(CircleShape).clickable(enabled = !store.formSending) { page -= 1 }.semantics { contentDescription = back }, contentAlignment = Alignment.Center) {
                     Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, null, tint = p.text)
                 }
             }

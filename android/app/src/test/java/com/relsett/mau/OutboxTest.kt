@@ -78,6 +78,23 @@ class OutboxTest {
         return AppModel(Connection(null, scope), SessionList(), fake, null, scope) to fake
     }
 
+    @Test fun onlyAChangedFormConfirmsAnAnswer() = runBlocking {
+        val s = SessionStore("demo:1", null)
+        val form = Demo.form(false)
+        val asking = SessionEvent.State(Status.BLOCKED, emptyList(), null, null, form)
+        s.apply(listOf(asking))
+        assertFalse(s.submitForm(form, waitMs = 20) {
+            s.apply(listOf(asking.copy(activity = "Working")))
+            assertTrue(s.formSending)
+            s.submitForm(form) { error("duplicate submission") }
+        })
+        assertFalse(s.formSending)
+        assertTrue(s.submitForm(form) {
+            s.apply(listOf(asking.copy(form = null, status = Status.WORKING)))
+        })
+        assertFalse(s.formSending)
+    }
+
     @Test fun sendCarriesTheTimeOfPressing() = runBlocking {
         val (model, fake) = model(this)
         val s = model.store("tmux:%1")

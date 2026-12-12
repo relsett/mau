@@ -1,5 +1,7 @@
 package com.relsett.mau
 
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
@@ -87,6 +89,28 @@ class ComposerTest {
             Ui.settle(*launch) { it.store("demo:1").let { s -> s.form == null && s.status == com.relsett.mau.core.Status.WORKING } }
             gone("form")
             compose.waitFor("working")
+        }
+    }
+
+    @Test fun unconfirmedAnswerKeepsThePick() {
+        val launch = arrayOf("MAU_DEMO" to "1", "MAU_DEMO_OPEN" to "demo:1", "MAU_DEMO_FORM" to "1")
+        Ui.launch(*launch).use {
+            compose.waitFor("form-question")
+            compose.tag("form-option-2").performClick()
+            compose.waitFor("form-option-3")
+            compose.tag("form-option-3").performClick()
+            // The computer takes the answer but the phone never hears the question go away.
+            Ui.model(*launch) { checkNotNull(it.store("demo:1").watcher).stop() }
+            compose.tag("form-next").performClick()
+            Ui.settle(*launch) { it.store("demo:1").formSending }
+            // The timeout runs on Compose's clock after the demo's real-time reply.
+            compose.waitUntil(5_000) {
+                compose.mainClock.advanceTimeBy(1_000)
+                Ui.model(*launch) { !it.store("demo:1").formSending }
+            }
+            compose.waitFor("form-error", Ui.string(R.string.answer_unconfirmed))
+            compose.tag("form-option-3").assertIsSelected()
+            compose.tag("form-next").assertIsEnabled()
         }
     }
 

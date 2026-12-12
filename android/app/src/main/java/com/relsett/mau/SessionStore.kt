@@ -17,6 +17,8 @@ import com.relsett.mau.core.ToolState
 import com.relsett.mau.core.WatcherInterface
 import com.relsett.mau.core.decodeChat
 import com.relsett.mau.core.encodeChat
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Calendar
 
 /**
@@ -63,8 +65,8 @@ class SessionStore(val id: String, val storage: MacStorage?) {
     var meta by mutableStateOf<Meta?>(null)
     /** The agent's question form while it waits for answers. */
     var form by mutableStateOf<QuestionForm?>(null)
-    /** The form's answers are on their way. */
-    var formSending by mutableStateOf(false)
+    private var pendingForm by mutableStateOf<CompletableDeferred<Unit>?>(null)
+    val formSending: Boolean get() = pendingForm != null
     /** Stop was tapped; cleared when the agent stops working. */
     var stopping by mutableStateOf(false)
     var gone by mutableStateOf(false)
@@ -165,6 +167,20 @@ class SessionStore(val id: String, val storage: MacStorage?) {
     /** The index a new item would get (the demo makes its own). */
     val nextIndex: ULong get() = items.lastOrNull()?.let { it.idx + 1u } ?: 0u
 
+    /** The computer can acknowledge keystrokes while the agent still shows the question.
+     * Wait for a different form or none, even if that news arrives before the acknowledgement. */
+    suspend fun submitForm(expected: QuestionForm, waitMs: Long = 10_000, send: suspend () -> Unit): Boolean {
+        if (form != expected || formSending) return true
+        val changed = CompletableDeferred<Unit>()
+        pendingForm = changed
+        try {
+            send()
+            return withTimeoutOrNull(waitMs) { changed.await() } != null
+        } finally {
+            if (pendingForm === changed) pendingForm = null
+        }
+    }
+
     fun apply(events: List<SessionEvent>) {
         if (events.isNotEmpty() && !fresh) fresh = true
         var chatChanged = false
@@ -180,7 +196,10 @@ class SessionStore(val id: String, val storage: MacStorage?) {
                 }
                 is SessionEvent.State -> {
                     if (event.status != Status.WORKING) stopping = false
-                    if (event.form != form) formSending = false
+                    if (event.form != form) {
+                        pendingForm?.complete(Unit)
+                        pendingForm = null
+                    }
                     form = event.form
                     status = event.status
                     choices = event.choices

@@ -135,6 +135,9 @@
     <string name="edit">Edit</string>
     <string name="delete">Delete</string>
     <string name="your_answer">Your answer</string>
+    <string name="answer_in_progress">An answer is already being sent.</string>
+    <string name="codex_unsent_answer">Check the unsent answer in Codex.</string>
+    <string name="answer_unconfirmed">Answer unconfirmed. Check the computer.</string>
     <string name="answer">Answer</string>
     <string name="next">Next</string>
     <string name="ok">OK</string>
