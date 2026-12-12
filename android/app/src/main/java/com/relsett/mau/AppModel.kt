@@ -11,6 +11,7 @@ import com.relsett.mau.core.Mau
 import com.relsett.mau.core.Dir
 import com.relsett.mau.core.MauException
 import com.relsett.mau.core.PastSession
+import com.relsett.mau.core.QuestionForm
 import com.relsett.mau.core.Relay
 import com.relsett.mau.core.SessionInfo
 import com.relsett.mau.core.Space
@@ -967,16 +968,9 @@ class AppModel(
         }
     }
 
-    /** Fills in the agent's question form on the computer. Throws what went wrong, for the form to say. */
-    suspend fun answerForm(answers: List<com.relsett.mau.core.FormAnswer>, s: SessionStore) {
-        s.formSending = true
-        try {
-            offMain { backend.answerForm(answers, s.id) }
-        } catch (e: Exception) {
-            s.formSending = false
-            throw e
-        }
-    }
+    /** False when the computer took the answers but the question stayed open. */
+    suspend fun answerForm(form: QuestionForm, answers: List<com.relsett.mau.core.FormAnswer>, s: SessionStore): Boolean =
+        s.submitForm(form) { offMain { backend.answerForm(answers, s.id) } }
 
     /** Claude takes your queued messages now instead of when its turn ends: what it runs moves to the background. */
     fun sendNow(s: SessionStore) {
