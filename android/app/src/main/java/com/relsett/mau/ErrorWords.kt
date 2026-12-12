@@ -13,6 +13,7 @@ fun Throwable.sayFor(context: Context): String = when (this) {
     is MauException.TimedOut -> context.getString(R.string.error_timed_out)
     is MauException.Outdated -> context.getString(R.string.error_outdated)
     is MauException.Rejected -> when (text) {
+        "An answer is already being sent." -> context.getString(R.string.answer_in_progress)
         "Check the unsent answer in Codex." -> context.getString(R.string.codex_unsent_answer)
         else -> MacRefusal.keptOut(text)?.let { context.getString(R.string.error_folder_blocked, it) } ?: text
     }

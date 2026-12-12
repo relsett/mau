@@ -200,11 +200,11 @@ Questions read off the screen (or hooks) show as a card with the agent's options
 - Tests: screen.rs `claude_permission_dialog*`, `codex_approval`, `trust_dialog_is_a_question`, `numbered_list_without_cursor_is_not_a_question`, `choice_keys`; hooks.rs `the_phone_answers_a_permission_prompt_through_its_waiting_hook`, `decisions_claude_reads`, `hooks_decide_unless_codex_shows_a_prompt`; server.rs `the_cursor_walks_only_to_a_row_there_is`; UI `test3_choicesAnswer`, `MauPhoneTour.testN5_askedWhileAway`
 
 ### Question forms (Claude, Codex, Oh My Pi)
-Multi-question forms with single/multiple picks or own text, one question at a time. In Herdr the host gives Codex time to finish pasting an answer before Enter. If a form reply is still visible in the composer before or after sending, the host asks you to check it on the computer and leaves it alone.
+Multi-question forms with single/multiple picks or own text, one question at a time. In Herdr the host accepts one answer at a time per pane and gives Codex time to finish pasting an answer before Enter. If a form reply is still visible in the composer before or after sending, the host asks you to check it on the computer and leaves it alone.
 - Code: `ios/App/FormCard.swift`, `host/src/agent.rs` (form answering per agent), `host/src/herdr.rs` (`type_in`), `host/src/transcript/{claude,codex,omp}.rs`
 - Protocol: `Event::State.form`, `QuestionForm`, `AnswerForm`
 - Flag: `MAU_DEMO_FORM=1`
-- Tests: claude.rs `question_form_pending_until_answered`; codex.rs `codex_async_question`; herdr.rs `codex_gets_one_enter_after_the_paste`, `an_unsent_reply_is_left_for_the_user`; omp.rs `omp_ask_is_a_form_until_answered`; UI `test14_questionForm`, `MauPhoneTour.testO_answerForm`, `testF_form`, `testH_codexEditAndAsk`, `testI_omp`
+- Tests: claude.rs `question_form_pending_until_answered`; codex.rs `codex_async_question`; herdr.rs `codex_gets_one_enter_after_the_paste`, `an_unsent_reply_is_left_for_the_user`, `simultaneous_answers_cannot_share_a_paste`; omp.rs `omp_ask_is_a_form_until_answered`; UI `test14_questionForm`, `MauPhoneTour.testO_answerForm`, `testF_form`, `testH_codexEditAndAsk`, `testI_omp`
 
 ## New session
 
