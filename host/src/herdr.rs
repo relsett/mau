@@ -1,7 +1,7 @@
 //! Herdr backend over its socket API (newline-delimited JSON: {id, method, params} →
 //! {id, result} | {id, error}). Herdr already tracks agents, their state and session ids.
 
-use std::{path::PathBuf, time::Duration};
+use std::{collections::HashSet, path::PathBuf, sync::{Arc, Mutex}, time::Duration};
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
@@ -25,6 +25,7 @@ pub struct Herdr {
     pub socket: PathBuf,
     /// How long a started agent has to show up in front of its pane's shell.
     pub launch_wait: Duration,
+    answering: Arc<Mutex<HashSet<String>>>,
 }
 
 /// How a start typed into a pane's shell went.
@@ -66,7 +67,7 @@ impl Default for Herdr {
     fn default() -> Self {
         let home = std::env::var("HOME").unwrap_or_default();
         let socket = std::env::var("HERDR_SOCKET").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(home).join(".config/herdr/herdr.sock"));
-        Herdr { socket, launch_wait: Duration::from_secs(8) }
+        Herdr { socket, launch_wait: Duration::from_secs(8), answering: Default::default() }
     }
 }
 
@@ -84,8 +85,31 @@ const CODEX_REPLY: &str = "<send_user_message_question_reply>";
 
 /// The last › is Codex's composer. Earlier ones can be messages in the chat.
 fn codex_answer_in_input(screen: &str) -> bool {
-    let input = screen.lines().rev().find_map(|line| line.trim_start().strip_prefix('›'));
-    input.is_some_and(|line| line.trim_start().starts_with(CODEX_REPLY))
+    // A long reply wraps. Stop at the gap before the footer, which can quote the
+    // opening message of this thread, including the very same tag.
+    let mut input = String::new();
+    let mut reading = false;
+    for line in screen.lines().map(str::trim) {
+        if line.starts_with('›') {
+            input.clear();
+            reading = true;
+        } else if line.is_empty() {
+            reading = false;
+        }
+        if reading {
+            input.push_str(line);
+        }
+    }
+    input.contains(CODEX_REPLY)
+}
+
+/// Keep another request from pasting into the same pane before Enter, even from a second phone.
+struct Answering<'a>(&'a Herdr, &'a str);
+
+impl Drop for Answering<'_> {
+    fn drop(&mut self) {
+        self.0.answering.lock().unwrap().remove(self.1);
+    }
 }
 
 impl Herdr {
@@ -199,6 +223,8 @@ impl Herdr {
 
     /// Codex with an open question reads as blocked to Herdr, yet it waits for a message.
     pub async fn type_in(&self, pane: &str, text: &str) -> Result<()> {
+        anyhow::ensure!(self.answering.lock().unwrap().insert(pane.to_string()), "An answer is already being sent.");
+        let _answering = Answering(self, pane);
         // A previous attempt can still be in the box. Neither append to it nor submit
         // whatever else the user may have typed there.
         const UNSENT: &str = "Check the unsent answer in Codex.";
@@ -406,7 +432,6 @@ fn command_line(shell: &str, agent: &str, args: &[String]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Arc, Mutex};
     use tokio::net::UnixListener;
 
     /// How the fake pane's shell takes what is typed into it.
@@ -512,7 +537,7 @@ mod tests {
                 });
             }
         });
-        Fake { herdr: Herdr { socket: socket.clone(), launch_wait: Duration::from_millis(600) }, calls, socket }
+        Fake { herdr: Herdr { socket: socket.clone(), launch_wait: Duration::from_millis(600), answering: Default::default() }, calls, socket }
     }
 
     fn hi() -> Vec<String> {
@@ -523,7 +548,9 @@ mod tests {
     fn only_a_reply_still_in_the_composer_blocks_another() {
         let reply = "› <send_user_message_question_reply>[{}]</send_user_message_question_reply>";
         assert!(codex_answer_in_input(&format!("{reply}\n  More text\n  ? for shortcuts")));
+        assert!(codex_answer_in_input("› Draft <send_user_message_\n  question_reply>[]"));
         assert!(!codex_answer_in_input(&format!("{reply}\n• Working\n› Ask Codex to do anything")));
+        assert!(!codex_answer_in_input(&format!("› Ask Codex to do anything\n\n  model · {CODEX_REPLY}…")));
     }
 
     #[tokio::test]
@@ -536,6 +563,16 @@ mod tests {
             assert_eq!(f.params("pane.send_text"), [json!({"pane_id": "w1:p1", "text": reply})]);
             assert_eq!(f.params("pane.send_keys"), [json!({"pane_id": "w1:p1", "keys": ["Enter"]})]);
         }
+    }
+
+    #[tokio::test]
+    async fn simultaneous_answers_cannot_share_a_paste() {
+        let f = fake(Shell::Runs);
+        let other = f.herdr.clone();
+        let (one, two) = tokio::join!(f.herdr.type_in("w1:p1", "Tea"), other.type_in("w1:p1", "Coffee"));
+        assert_ne!(one.is_ok(), two.is_ok());
+        assert_eq!((f.count("pane.send_text"), f.count("pane.send_keys")), (1, 1));
+        assert!(f.herdr.answering.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
