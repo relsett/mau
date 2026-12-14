@@ -82,7 +82,7 @@ struct SessionsView: View {
                     .accessibilityIdentifier("menu")
                 }
                 ToolbarItem(placement: .primaryAction) {
-                    Button { creating = NewSessionView.Preset(host: chosenHost == "" || chosenHost == "mac" ? nil : chosenHost) } label: {
+                    Button { creating = NewSessionView.Preset(holder: tab == Self.recentTab ? nil : tab, host: chosenHost == "" || chosenHost == "mac" ? nil : chosenHost) } label: {
                         Image(systemName: "plus")
                             .frame(minWidth: 44, minHeight: 44)
                     }
@@ -497,7 +497,7 @@ extension SessionsView {
             .disabled(searching)
             .contextMenu {
                 Button {
-                    creating = NewSessionView.Preset(folder: g.sessions.first?.cwd, space: g.space, name: g.name, host: HostID.split(g.sessions.first?.id ?? "").host)
+                    creating = NewSessionView.Preset(folder: g.sessions.first?.cwd, space: g.space, holder: g.sessions.first?.backend, name: g.name, host: HostID.split(g.sessions.first?.id ?? "").host)
                 } label: { Label("New session here", systemImage: "plus") }
             }
             .accessibilityIdentifier("project")
