@@ -14,7 +14,7 @@ import com.relsett.mau.core.PastSession
 import com.relsett.mau.core.QuestionForm
 import com.relsett.mau.core.Relay
 import com.relsett.mau.core.SessionInfo
-import com.relsett.mau.core.Space
+import com.relsett.mau.core.Places
 import com.relsett.mau.core.Standing
 import com.relsett.mau.core.Status
 import com.relsett.mau.core.debugLog
@@ -682,7 +682,8 @@ class AppModel(
         false
     }
     /** Herdr's spaces, for opening a new session in one; empty without Herdr. */
-    suspend fun spaces(): List<Space> = orNone { offMain { backend.spaces() } }
+    /** Herdr's spaces and the holders a new session can start in; none of either when the computer does not answer. */
+    suspend fun places(): Places = try { offMain { backend.places() } } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { Places(emptyList(), null) }
     /** The folders in `path` on the computer ("" = home). */
     suspend fun dir(path: String): Dir = offMain { backend.dir(path) }
     /** Conversations that can be picked up again. */
@@ -690,11 +691,12 @@ class AppModel(
 
     /**
      * Starts an agent; returns its session's id. `space`: the Herdr space to open it in (null:
-     * where `cwd` already runs). `host`: the computer (null: the primary). It shows in the list
-     * at once, until the computer lists it.
+     * where `cwd` already runs). `holder`: where (`Places.starts`; null: the computer picks).
+     * `host`: the computer (null: the primary). It shows in the list at once, until the computer
+     * lists it.
      */
-    suspend fun newSession(agent: String, cwd: String, prompt: String?, resume: String? = null, space: String? = null, model: String? = null, host: String? = null): String {
-        val id = offMain { backend.newSession(agent, cwd, prompt, resume, space, model, host) }
+    suspend fun newSession(agent: String, cwd: String, prompt: String?, resume: String? = null, space: String? = null, model: String? = null, holder: String? = null, host: String? = null): String {
+        val id = offMain { backend.newSession(agent, cwd, prompt, resume, space, model, holder, host) }
         // A new session: what is kept under its id belongs to an earlier one (Herdr gives pane ids out again).
         val store = store(id)
         store.startedAnew()

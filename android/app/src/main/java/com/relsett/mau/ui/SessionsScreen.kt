@@ -150,8 +150,8 @@ import java.util.Locale
  * accounts' limits once one runs low. A tap opens a session (`onOpen`); a long press renames or
  * closes it. `prefs`: the tab, folds and computer kept, and the holders Settings hides.
  *
- * `onNewSession(host, folder, space)`: Start agent, + and "New session here" (all null: the
- * computer picked above the list, any folder).
+ * `onNewSession(host, folder, space, holder)`: Start agent, + and "New session here" (all null:
+ * the computer picked above the list, any folder; the holder of the tab or the group).
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -160,7 +160,7 @@ fun SessionsScreen(
     prefs: ListPrefs,
     openSettings: () -> Unit,
     onOpen: (String) -> Unit = {},
-    onNewSession: (host: String?, folder: String?, space: String?) -> Unit = { _, _, _ -> },
+    onNewSession: (host: String?, folder: String?, space: String?, holder: String?) -> Unit = { _, _, _, _ -> },
 ) {
     val sessions by model.sessions.collectAsState()
     val loaded by model.list.loaded.collectAsState()
@@ -269,7 +269,7 @@ fun SessionsScreen(
                             Icon(Icons.Filled.Settings, stringResource(R.string.settings), tint = p.accent)
                         }
                         Spacer(Modifier.weight(1f))
-                        IconButton({ onNewSession(chosenHost, null, null) }, Modifier.testTag("new-session")) {
+                        IconButton({ onNewSession(chosenHost, null, null, current.takeIf { it != ListPrefs.RECENT }) }, Modifier.testTag("new-session")) {
                             Icon(Icons.Filled.Add, stringResource(R.string.list_new_session), tint = p.accent)
                         }
                     }
@@ -289,7 +289,7 @@ fun SessionsScreen(
             when {
                 sessions.isEmpty() && loaded -> item(key = "empty") {
                     // Only when the computer is there to start it.
-                    EmptyState(start = if (!unpaired && primaryLink.online) ({ onNewSession(chosenHost, null, null) }) else null)
+                    EmptyState(start = if (!unpaired && primaryLink.online) ({ onNewSession(chosenHost, null, null, null) }) else null)
                 }
                 // Turned away, the computer sends no list: the card above says what to do.
                 sessions.isEmpty() && unpaired -> {}
@@ -350,7 +350,7 @@ fun SessionsScreen(
                                     },
                                     here = {
                                         val first = g.sessions.firstOrNull()
-                                        onNewSession(first?.let { HostID.host(it.id) }, first?.cwd, g.space)
+                                        onNewSession(first?.let { HostID.host(it.id) }, first?.cwd, g.space, first?.backend)
                                     },
                                     modifier = Modifier.animateItem(),
                                 )
