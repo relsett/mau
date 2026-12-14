@@ -380,7 +380,7 @@ impl HerdrCore {
             .spaces
             .into_iter()
             .enumerate()
-            .map(|(i, s)| mau_core::proto::Space { id: s.id, name: s.name, number: after + i as u32 + 1 })
+            .map(|(i, s)| mau_core::proto::Space { id: s.id, name: s.name, number: after + i as u32 + 1, holder: Some(crate::sessions::Backend::HerdrGui.name().into()) })
             .collect()
     }
 

@@ -46,6 +46,11 @@ class Prefs(private val prefs: SharedPreferences?) {
         get() = string("newSessionAgent", "")
         set(value) = put("newSessionAgent", value)
 
+    /** The holder New Session started in last ("": none yet). */
+    var newSessionHolder: String
+        get() = string("newSessionHolder", "")
+        set(value) = put("newSessionHolder", value)
+
     /** The model each agent starts with ("" or none: its own default). */
     fun newSessionModel(agent: String): String = decodeModels(string("newSessionModels", ""))[agent] ?: ""
 

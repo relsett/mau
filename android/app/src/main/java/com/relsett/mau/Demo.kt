@@ -20,6 +20,7 @@ import com.relsett.mau.core.RemoteFile
 import com.relsett.mau.core.Role
 import com.relsett.mau.core.SessionInfo
 import com.relsett.mau.core.SessionListener
+import com.relsett.mau.core.Places
 import com.relsett.mau.core.Space
 import com.relsett.mau.core.Status
 import com.relsett.mau.core.Tool
@@ -203,7 +204,10 @@ class DemoBackend(
 
     override suspend fun capabilities(host: String?) = Demo.capabilities
 
-    override suspend fun spaces() = listOf(Space("w1", "Mau", 1u), Space("w2", Demo.t(ru, "Notes", "Заметки"), 2u))
+    override suspend fun places() = Places(
+        listOf(Space("w1", "Mau", 1u, "herdr"), Space("w2", Demo.t(ru, "Notes", "Заметки"), 2u, "herdr")),
+        listOf("herdr", "tmux"),
+    )
     override suspend fun dir(path: String) = Dir(path.ifEmpty { "/Users/me" }, listOf("notes", "src"))
 
     override suspend fun recent(): List<PastSession> {
@@ -215,7 +219,7 @@ class DemoBackend(
         )
     }
 
-    override suspend fun newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, host: String?) =
+    override suspend fun newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, holder: String?, host: String?) =
         "demo:" + UUID.randomUUID().toString().take(4)
 
     /** The demo's computer "reads" every take as the same request, after a moment. */

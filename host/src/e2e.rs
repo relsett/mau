@@ -394,7 +394,7 @@ async fn e2e_tmux_fake_agent() {
     // Past conversations: the fake's own transcript is not "past" while its pane runs.
     let past = mau.recent().await.unwrap();
     assert!(past.iter().all(|p| !id.is_empty() && p.title != "hello"), "an open session is listed as past");
-    let new_id = mau.new_session("claude".into(), dir.to_str().unwrap().into(), None, None, None, None).await.unwrap();
+    let new_id = mau.new_session("claude".into(), dir.to_str().unwrap().into(), None, None, None, None, None).await.unwrap();
     assert!(new_id.starts_with("tmux:%"), "{new_id}");
     on_screen("new session ready", 20, &tmux, &new_id, "FAKE READY").await;
     mau.close(new_id.clone()).await.unwrap();
@@ -466,7 +466,7 @@ async fn live_stop_then_send() {
     let app = Arc::new(App::default());
     let mau = Mau::new(ticket.clone(), None, None, None, vec![], app.clone()).unwrap();
     until("online", 30, || *app.online.lock().unwrap()).await;
-    let id = mau.new_session(agent.clone(), cwd, None, None, None, None).await.unwrap();
+    let id = mau.new_session(agent.clone(), cwd, None, None, None, None, None).await.unwrap();
     let pane = id.trim_start_matches("herdr:").to_string();
     let view = Arc::new(View::default());
     let _w = mau.watch(id.clone(), 0, None, view.clone());
@@ -521,7 +521,11 @@ async fn live_herdr_gui() {
     let app = Arc::new(App::default());
     let mau = Mau::new(ticket.clone(), None, None, None, vec![], app.clone()).unwrap();
     until("online", 30, || *app.online.lock().unwrap()).await;
-    let id = mau.new_session(agent.clone(), cwd, None, None, None, None).await.unwrap();
+    // New Session's places: the app's spaces under their holder, which it can start in.
+    let places = mau.places().await.unwrap();
+    assert!(places.starts.as_ref().is_some_and(|s| s.iter().any(|h| h == "herdr-gui")), "{places:?}");
+    assert!(!places.spaces.is_empty() && places.spaces.iter().all(|s| s.holder.as_deref() == Some("herdr-gui")), "{places:?}");
+    let id = mau.new_session(agent.clone(), cwd, None, None, None, None, Some("herdr-gui".into())).await.unwrap();
     assert!(id.starts_with("herdr-gui:t"), "{id}");
     let address = id.trim_start_matches("herdr-gui:").to_string();
     let view = Arc::new(View::default());
@@ -592,7 +596,7 @@ async fn live_new_session() {
     let mau = Mau::new(ticket.clone(), None, None, None, vec![], app.clone()).unwrap();
     until("online", 30, || *app.online.lock().unwrap()).await;
     let started = Instant::now();
-    let r = mau.new_session(agent, cwd, prompt, None, None, None).await;
+    let r = mau.new_session(agent, cwd, prompt, None, None, None, None).await;
     eprintln!("new_session in {:.1}s: {r:?}", started.elapsed().as_secs_f64());
     let id = r.unwrap();
     let view = Arc::new(View::default());
