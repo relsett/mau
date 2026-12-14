@@ -29,7 +29,7 @@ const DONE: &str = "mau-lookup-done";
 
 /// The holders (`SessionInfo::backend`) in the order of the list's tabs. The Codex app's is
 /// named here before this host has it, so its tab has a name the day it does.
-const HOLDERS: &[&str] = &["herdr", "codex-app", "tmux"];
+const HOLDERS: &[&str] = &["herdr", "herdr-gui", "codex-app", "tmux"];
 
 /// Every name the phone shows: key, English, Russian (None: as in English). Product names stay
 /// as they are written; the rest is short, as the apps' own words (CONTRIBUTING.md).
@@ -46,7 +46,9 @@ const WORDS: &[(&str, &str, Option<&str>)] = &[
     ("agent.aider", "Aider", None),
     ("agent.goose", "Goose", None),
     ("agent.droid", "Droid", None),
-    ("holder.herdr", "Herdr", None),
+    // Herdr TUI and Herdr's desktop app run separate agents, so each has its own tab.
+    ("holder.herdr", "Herdr TUI", None),
+    ("holder.herdr-gui", "Herdr GUI", None),
     ("holder.codex-app", "Codex", None),
     ("holder.tmux", "tmux", None),
     ("mode.default", "Ask", Some("Спрашивать")),

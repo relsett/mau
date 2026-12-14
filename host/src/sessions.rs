@@ -1,4 +1,4 @@
-//! The list of agent sessions across tmux and Herdr, refreshed every second, with statuses
+//! The list of agent sessions across tmux, Herdr TUI and Herdr's desktop app, refreshed every second, with statuses
 //! and transcript paths. Status changes feed push notifications.
 
 use std::{
@@ -18,6 +18,7 @@ use tokio::{process::Command, sync::watch};
 
 use crate::{
     herdr::Herdr,
+    herdr_core::HerdrCore,
     screen,
     tmux::Tmux,
     transcript::{self, Kind, Transcripts},
@@ -32,7 +33,10 @@ pub const KNOWN_AGENTS: &[&str] = &["claude", "codex", "codex-app", "opencode", 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Backend {
     Tmux,
+    /// Herdr TUI.
     Herdr,
+    /// Herdr's desktop app (its terminals run in herdr-core).
+    HerdrGui,
     CodexApp,
 }
 
@@ -42,6 +46,7 @@ impl Backend {
         match self {
             Backend::Tmux => "tmux",
             Backend::Herdr => "herdr",
+            Backend::HerdrGui => "herdr-gui",
             Backend::CodexApp => "codex-app",
         }
     }
@@ -68,12 +73,18 @@ pub struct Session {
     pub in_front: bool,
     /// Since when the backend has said "working" (0: it does not).
     pub working_since: i64,
+    /// Its status is read off the screen (tmux, or a Herdr GUI program that reports none), so
+    /// the agent's hooks have the last word on it.
+    pub reads_screen: bool,
+    /// The process the pane runs, where the backend says it and `instance` does not (Herdr GUI).
+    pub root_pid: Option<u32>,
 }
 
 #[derive(Clone)]
 pub struct Backends {
     pub tmux: Tmux,
     pub herdr: Option<Herdr>,
+    pub herdr_gui: Option<HerdrCore>,
     pub(crate) codex_app: Option<Arc<crate::codex_app::CodexApp>>,
 }
 
@@ -81,6 +92,10 @@ pub struct Backends {
 impl Backends {
     fn herdr(&self) -> Result<&Herdr> {
         self.herdr.as_ref().ok_or_else(|| anyhow!("no herdr"))
+    }
+
+    fn herdr_gui(&self) -> Result<&HerdrCore> {
+        self.herdr_gui.as_ref().ok_or_else(|| anyhow!("no herdr-core"))
     }
 
     fn codex_app(&self) -> Result<&Arc<crate::codex_app::CodexApp>> {
@@ -93,6 +108,7 @@ impl Backends {
     pub async fn screen(&self, s: &Session, lines: u32) -> Result<String> {
         match s.backend {
             Backend::Herdr => self.herdr()?.read(&s.pane, lines, false).await,
+            Backend::HerdrGui => self.herdr_gui()?.read(&s.pane, lines).await,
             Backend::Tmux => self.tmux.capture(&s.pane, lines).await,
             Backend::CodexApp => Ok(String::new()),
         }
@@ -102,6 +118,7 @@ impl Backends {
     pub async fn send_text(&self, s: &Session, text: &str, submit: bool) -> Result<()> {
         match s.backend {
             Backend::Herdr => self.herdr()?.send_text(&s.pane, text, submit).await,
+            Backend::HerdrGui => self.herdr_gui()?.send_text(&s.pane, text, submit).await,
             Backend::Tmux => self.tmux.send_text(&s.pane, text, submit).await,
             Backend::CodexApp => self.codex_app()?.send(&s.pane, text).await,
         }
@@ -111,6 +128,7 @@ impl Backends {
     pub async fn type_in(&self, s: &Session, text: &str) -> Result<()> {
         match s.backend {
             Backend::Herdr => self.herdr()?.type_in(&s.pane, text).await,
+            Backend::HerdrGui => self.herdr_gui()?.type_in(&s.pane, text).await,
             Backend::Tmux => self.tmux.send_text(&s.pane, text, true).await,
             Backend::CodexApp => self.codex_app()?.send(&s.pane, text).await,
         }
@@ -120,6 +138,7 @@ impl Backends {
     pub async fn kill_rows(&self, s: &Session, times: usize) -> Result<()> {
         match s.backend {
             Backend::Herdr => self.herdr()?.kill_rows(&s.pane, times).await,
+            Backend::HerdrGui => self.herdr_gui()?.kill_rows(&s.pane, times).await,
             Backend::Tmux => self.tmux.kill_rows(&s.pane, times).await,
             Backend::CodexApp => Ok(()),
         }
@@ -128,6 +147,7 @@ impl Backends {
     pub async fn key(&self, s: &Session, key: &str) -> Result<()> {
         match s.backend {
             Backend::Herdr => self.herdr()?.key(&s.pane, key).await,
+            Backend::HerdrGui => self.herdr_gui()?.key(&s.pane, key).await,
             Backend::Tmux => self.tmux.key(&s.pane, key).await,
             Backend::CodexApp if key == "Escape" => self.codex_app()?.stop(&s.pane).await,
             Backend::CodexApp => anyhow::bail!("This key is not available in Codex app"),
@@ -137,6 +157,7 @@ impl Backends {
     pub async fn close(&self, s: &Session) -> Result<()> {
         match s.backend {
             Backend::Herdr => self.herdr()?.close(&s.pane).await,
+            Backend::HerdrGui => self.herdr_gui()?.close(&s.pane).await,
             Backend::Tmux => self.tmux.close(&s.pane).await,
             Backend::CodexApp => self.codex_app()?.archive(&s.pane).await,
         }
@@ -155,6 +176,8 @@ pub struct Registry {
     pub scanned: watch::Sender<bool>,
     /// Scans in a row that Herdr did not answer.
     herdr_misses: AtomicU32,
+    /// The same for herdr-core.
+    herdr_gui_misses: AtomicU32,
     /// Herdr tabs a name failed to move to: not tried again every second.
     rename_failed: std::sync::Mutex<HashSet<String>>,
 }
@@ -190,6 +213,7 @@ impl Registry {
             names: std::sync::Mutex::new(names),
             scanned: watch::channel(false).0,
             herdr_misses: AtomicU32::new(0),
+            herdr_gui_misses: AtomicU32::new(0),
             rename_failed: Default::default(),
         })
     }
@@ -284,6 +308,9 @@ impl Registry {
         if let Some(herdr) = &self.backends.herdr {
             self.scan_herdr(herdr, &procs, active, ids, &mut found).await;
         }
+        if let Some(core) = &self.backends.herdr_gui {
+            self.scan_herdr_gui(core, &procs, ids, &mut found).await;
+        }
         if crate::codex_daemon::running() {
             self.link_daemon_threads(&mut found, &procs, ids).await;
         }
@@ -314,6 +341,7 @@ impl Registry {
             let shell = match (&s.backend, &self.backends.herdr) {
                 (Backend::Tmux, _) => s.info.instance.as_deref().and_then(|p| p.parse().ok()),
                 (Backend::Herdr, Some(herdr)) => ids.herdr_shell(herdr, &s.pane).await,
+                (Backend::HerdrGui, _) => s.root_pid,
                 _ => None,
             };
             let Some((_, pid)) = shell.and_then(|shell| agent_in(procs, shell)) else {
@@ -418,6 +446,8 @@ impl Registry {
                 activity: None,
                 in_front,
                 working_since: 0,
+                reads_screen: true,
+                root_pid: None,
             };
             found.push((session, in_front));
         }
@@ -446,6 +476,32 @@ impl Registry {
         };
         for a in agents {
             found.push(herdr_session(herdr, a, procs, &prev, active, ids).await);
+        }
+    }
+
+    /// The agents in the terminals Herdr's desktop app shows, with the state they report.
+    async fn scan_herdr_gui(&self, core: &HerdrCore, procs: &[Proc], ids: &mut IdCache, found: &mut Vec<(Session, bool)>) {
+        let prev = self.list.borrow().clone();
+        let (terminals, layout) = tokio::join!(core.terminals(), core.layout());
+        let terminals = match terminals {
+            Ok(list) => {
+                self.herdr_gui_misses.store(0, Ordering::Relaxed);
+                list
+            }
+            Err(e) => {
+                // Not running at all: nothing to keep. Slow to answer: as for Herdr TUI.
+                if prev.iter().any(|s| s.backend == Backend::HerdrGui) && self.herdr_gui_misses.fetch_add(1, Ordering::Relaxed) < HERDR_GRACE_SCANS {
+                    found.extend(prev.iter().filter(|s| s.backend == Backend::HerdrGui).map(|s| (s.clone(), s.in_front)));
+                }
+                if std::env::var_os("MAU_DEBUG").is_some() {
+                    eprintln!("scan: herdr-core: {e:#}");
+                }
+                return;
+            }
+        };
+        for t in terminals {
+            let Some((agent, pid)) = agent_in(procs, t.pid) else { continue };
+            found.push(herdr_gui_session(core, t, agent, pid, &layout, procs, &prev, ids).await);
         }
     }
 
@@ -481,8 +537,8 @@ impl Registry {
                 s.info.status = Status::Idle;
             }
             s.info.has_chat = s.transcript.is_some();
-            // In tmux, the agent's own hooks say what it does (Herdr reads them itself).
-            if s.backend == Backend::Tmux
+            // Read off the screen, the agent's own hooks say what it does (Herdr reads them itself).
+            if s.reads_screen
                 && let Some((path, kind)) = &s.transcript
                 && let Some(id) = hook_session(path, *kind)
                 && let Some(hook) = crate::hooks::read(&id)
@@ -496,8 +552,10 @@ impl Registry {
                     s.choices.clear();
                 }
             }
-            // Herdr reads Claude's state itself, but calls its compacting while it waits working.
-            if s.backend == Backend::Herdr
+            // Herdr reads Claude's state itself (Claude reports it to Herdr GUI), but calls its
+            // compacting while it waits working.
+            if matches!(s.backend, Backend::Herdr | Backend::HerdrGui)
+                && !s.reads_screen
                 && s.info.status == Status::Working
                 && let Some((path, Kind::Claude)) = &s.transcript
                 && let Some(id) = hook_session(path, Kind::Claude)
@@ -518,7 +576,7 @@ impl Registry {
                 s.question = Some(q.question);
             }
             s.info.activity_ms = s.info.activity_ms.max(modified);
-            if s.backend == Backend::Herdr && s.info.status == Status::Working {
+            if matches!(s.backend, Backend::Herdr | Backend::HerdrGui) && s.info.status == Status::Working {
                 // In 15 s steps: a working agent would otherwise change the list every
                 // second, and the phone redraws everything that shows it.
                 s.info.activity_ms = s.info.activity_ms.max(now_ms() / 15_000 * 15_000);
@@ -542,6 +600,8 @@ fn codex_app_session(thread: crate::codex_app::CodexThread) -> Session {
         activity: thread.activity,
         in_front: false,
         working_since: thread.working_since,
+        reads_screen: false,
+        root_pid: None,
     }
 }
 
@@ -621,6 +681,89 @@ async fn herdr_session(herdr: &Herdr, a: crate::herdr::Agent, procs: &[Proc], pr
         activity: None,
         in_front,
         working_since,
+        reads_screen: false,
+        root_pid: None,
+    };
+    (session, looking)
+}
+
+/// One agent in a terminal of Herdr's desktop app, as a session, and whether you have looked at
+/// its last turn. `pid`: the agent's process; `prev`: the last scan's sessions.
+#[allow(clippy::too_many_arguments)]
+async fn herdr_gui_session(core: &HerdrCore, t: crate::herdr_core::Terminal, agent: String, pid: u32, layout: &crate::herdr_core::Layout, procs: &[Proc], prev: &[Session], ids: &mut IdCache) -> (Session, bool) {
+    let id = format!("{}:{}", Backend::HerdrGui.name(), t.address);
+    let transcript = ids.transcript_for_pid(&agent, pid, &t.cwd, procs).await;
+    // The program's own word for what it does ("done" until you look at a finished turn, as in
+    // Herdr TUI); one that says nothing is read off the screen, as in tmux.
+    let reported = t.state.as_deref().map(|state| match state {
+        "working" => Status::Working,
+        "blocked" => Status::Blocked,
+        "idle" | "done" | "error" => Status::Idle,
+        _ => Status::Unknown,
+    });
+    let looking = t.state.as_deref() == Some("idle");
+    let reads_screen = reported.is_none();
+    let (mut status, mut question, mut choices) = (reported.unwrap_or(Status::Unknown), None, vec![]);
+    if reads_screen || status == Status::Blocked {
+        let text = core.read(&t.address, if reads_screen { 0 } else { 40 }).await.unwrap_or_default();
+        let r = screen::read(&screen::parse(&text), &t.title);
+        question = r.question;
+        choices = r.choices.clone();
+        if reads_screen {
+            status = r.status;
+        } else if r.choices.is_empty() && r.status == Status::Working {
+            status = Status::Working;
+        }
+    }
+    if status != Status::Blocked {
+        choices.clear();
+    }
+    let before = prev.iter().find(|s| s.info.id == id);
+    let working_since = match before {
+        _ if status != Status::Working => 0,
+        Some(s) if s.working_since > 0 => s.working_since,
+        _ => now_ms(),
+    };
+    let space = layout.space(&t.space);
+    // The tab's name when you gave it one in the app, else the agent's title.
+    let title = layout
+        .tab_name(&t.space, &t.tab)
+        .map(String::from)
+        .or_else(|| clean_title(&t.title))
+        .unwrap_or_else(|| folder(&t.cwd));
+    let session = Session {
+        info: SessionInfo {
+            id,
+            backend: Backend::HerdrGui.name().into(),
+            agent,
+            title,
+            group: space.map(|(s, _)| s.name.clone()).unwrap_or_else(|| folder(&t.cwd)),
+            cwd: t.cwd,
+            status,
+            activity_ms: before.map_or(0, |s| s.info.activity_ms),
+            has_chat: false,
+            last_message_ms: 0,
+            last_reply_ms: 0,
+            seen_ms: 0,
+            space: Some(t.space.clone()),
+            space_order: space.map_or(0, |(_, n)| n),
+            // The core gives an address out again only after it restarts: its start time tells
+            // the terminals apart.
+            instance: Some(t.created_ms.to_string()),
+            holder_group: space.map(|(s, _)| s.name.clone()),
+        },
+        backend: Backend::HerdrGui,
+        pane: t.address,
+        tab: String::new(),
+        transcript,
+        question,
+        choices,
+        form: None,
+        activity: None,
+        in_front: false,
+        working_since,
+        reads_screen,
+        root_pid: Some(t.pid),
     };
     (session, looking)
 }
@@ -1242,6 +1385,8 @@ mod tests {
             activity: None,
             in_front: false,
             working_since: 0,
+            reads_screen: false,
+            root_pid: None,
         };
         // New terminal, same conversation: the same session.
         assert_eq!(herdr_instance(Some(&before), &chat, "term_b").as_deref(), Some("term_a"));

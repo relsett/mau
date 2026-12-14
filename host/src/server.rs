@@ -637,12 +637,35 @@ async fn folders(server: &Server) -> Vec<String> {
     blocking(move || sessions::folders(live)).await.unwrap_or_default()
 }
 
-/// Herdr's spaces; none without Herdr.
+/// Herdr TUI's spaces, then Herdr GUI's; none without either.
 async fn spaces(server: &Server) -> Vec<proto::Space> {
-    match &server.reg.backends.herdr {
+    let mut list = match &server.reg.backends.herdr {
         Some(h) if h.running().await => h.spaces().await,
         _ => vec![],
+    };
+    if let Some(core) = &server.reg.backends.herdr_gui {
+        let after = list.iter().map(|s| s.number).max().unwrap_or(0);
+        list.extend(core.spaces(after).await);
     }
+    list
+}
+
+/// The Herdr GUI space a new session opens in, or None for Herdr TUI or tmux: the space asked
+/// for when it is one of the app's; else the app's space that already works in `cwd`; else,
+/// when Herdr TUI is not running, the app's first space.
+async fn gui_space(server: &Server, space: Option<&str>, cwd: &str, tui_running: bool) -> Option<String> {
+    let core = server.reg.backends.herdr_gui.as_ref()?;
+    let spaces = core.layout().await.spaces;
+    match space {
+        Some(id) if spaces.iter().any(|s| s.id == id) => return Some(id.to_string()),
+        // A Herdr TUI space, or a new one there.
+        Some(_) if tui_running => return None,
+        _ => {}
+    }
+    if let Some(found) = core.space_for(cwd).await.filter(|id| spaces.iter().any(|s| s.id == *id)) {
+        return Some(found);
+    }
+    if tui_running { None } else { spaces.first().map(|s| s.id.clone()) }
 }
 
 fn reply_with<T>(r: Result<T>, ok: impl FnOnce(T) -> Reply) -> Reply {
@@ -1212,12 +1235,24 @@ async fn new_session(server: &Server, agent: &str, cwd: &str, prompt: Option<Str
     let args = agent_args(agent, prompt, resume, model.as_deref())?;
     let base = sessions::folder(cwd).chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect::<String>();
     let base = if base.is_empty() { "mau".to_string() } else { base };
-    let use_herdr = std::env::var("MAU_BACKEND").as_deref() != Ok("tmux")
+    let tmux_only = std::env::var("MAU_BACKEND").as_deref() == Ok("tmux");
+    let use_herdr = !tmux_only
         && match &server.reg.backends.herdr {
             Some(h) => h.running().await,
             None => false,
         };
-    let id = if use_herdr {
+    let gui = if tmux_only { None } else { gui_space(server, space.as_deref(), cwd, use_herdr).await };
+    let id = if let Some(space) = gui {
+        let core = server.reg.backends.herdr_gui.as_ref().unwrap();
+        let mut argv = vec![agent.to_string()];
+        // Codex's commands run outside the core when it uses its shared server.
+        if agent == "codex" {
+            argv.push("--no-daemon".into());
+        }
+        argv.extend(args);
+        let address = core.new_session(argv, cwd, &space).await?;
+        format!("{}:{address}", sessions::Backend::HerdrGui.name())
+    } else if use_herdr {
         let h = server.reg.backends.herdr.as_ref().unwrap();
         let name = format!("{base}-{}", short_id());
         let pane = h.new_session(agent, cwd, &name, args, space).await?;
