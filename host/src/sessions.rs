@@ -282,7 +282,7 @@ impl Registry {
         let mut found: Vec<(Session, bool)> = Vec::new();
         let pids = self.scan_tmux(panes, &procs, active, ids, &mut found).await;
         if let Some(herdr) = &self.backends.herdr {
-            self.scan_herdr(herdr, active, ids, &mut found).await;
+            self.scan_herdr(herdr, &procs, active, ids, &mut found).await;
         }
         if crate::codex_daemon::running() {
             self.link_daemon_threads(&mut found, &procs, ids).await;
@@ -425,7 +425,7 @@ impl Registry {
     }
 
     /// The agents Herdr runs, with the state it tells.
-    async fn scan_herdr(&self, herdr: &Herdr, active: bool, ids: &mut IdCache, found: &mut Vec<(Session, bool)>) {
+    async fn scan_herdr(&self, herdr: &Herdr, procs: &[Proc], active: bool, ids: &mut IdCache, found: &mut Vec<(Session, bool)>) {
         let prev = self.list.borrow().clone();
         let agents = match herdr.agents().await {
             Ok(agents) => {
@@ -445,7 +445,7 @@ impl Registry {
             }
         };
         for a in agents {
-            found.push(herdr_session(herdr, a, &prev, active, ids).await);
+            found.push(herdr_session(herdr, a, procs, &prev, active, ids).await);
         }
     }
 
@@ -546,10 +546,16 @@ fn codex_app_session(thread: crate::codex_app::CodexThread) -> Session {
 }
 
 /// One agent Herdr runs, as a session, and whether you look at it. `prev`: the last scan's.
-async fn herdr_session(herdr: &Herdr, a: crate::herdr::Agent, prev: &[Session], active: bool, ids: &mut IdCache) -> (Session, bool) {
+async fn herdr_session(herdr: &Herdr, a: crate::herdr::Agent, procs: &[Proc], prev: &[Session], active: bool, ids: &mut IdCache) -> (Session, bool) {
     let id = format!("herdr:{}", a.pane_id);
     let transcript = match (Kind::of(&a.agent), &a.session) {
         (Some(Kind::Claude), Some(s)) => ids.claude_file(s, &a.cwd).await.map(|p| (p, Kind::Claude)),
+        // Herdr learns Claude's session from its hooks; a Claude started without them
+        // (`--safe-mode`, `--settings` of its own) is found by its process, as in tmux.
+        (Some(Kind::Claude), None) => match ids.herdr_shell(herdr, &a.pane_id).await.and_then(|shell| agent_in(procs, shell)) {
+            Some((agent, pid)) if agent == "claude" => ids.transcript_for_pid(&agent, pid, &a.cwd, procs).await,
+            _ => None,
+        },
         (Some(Kind::Codex), Some(t)) => ids.codex_file(t).await.map(|p| (p, Kind::Codex)),
         // Herdr names the session file of panes it started, even before omp writes it.
         (Some(Kind::Omp), Some(s)) if s.ends_with(".jsonl") => Some(PathBuf::from(s)).filter(|p| p.exists()).map(|p| (p, Kind::Omp)),
@@ -865,9 +871,15 @@ impl IdCache {
         match Kind::of(agent)? {
             Kind::Claude => {
                 let quick = std::env::var_os("MAU_CLAUDE_AGENTS_DIR").is_some();
-                if !self.claude_by_pid.contains_key(&pid) && (quick || self.claude_checked.is_none_or(|t| t.elapsed() > Duration::from_secs(5))) {
+                let older = |secs| self.claude_checked.is_none_or(|t| t.elapsed() > Duration::from_secs(secs));
+                // A new Claude is looked for every 5 s; a known one's session again every 10 s
+                // (`/clear` and `/resume` change it in the same process).
+                if (!self.claude_by_pid.contains_key(&pid) && (quick || older(5))) || older(10) {
                     self.claude_checked = Some(Instant::now());
-                    self.claude_by_pid = claude_agents().await;
+                    // A failed look keeps what the last one said.
+                    if let Some(agents) = claude_agents().await {
+                        self.claude_by_pid = agents;
+                    }
                 }
                 let session = self.claude_by_pid.get(&pid)?.clone();
                 self.claude_file(&session, cwd).await.map(|p| (p, Kind::Claude))
@@ -995,24 +1007,27 @@ async fn find_off_runtime(find: impl FnOnce() -> Option<PathBuf> + Send + 'stati
     tokio::task::spawn_blocking(find).await.ok().flatten()
 }
 
-async fn claude_agents() -> HashMap<u32, String> {
+/// Claude Code's sessions by pid; `None` when `claude agents` failed or took over 3 s.
+async fn claude_agents() -> Option<HashMap<u32, String>> {
     // Tests: stand-in agents register here instead of in Claude Code's own list.
     if let Ok(dir) = std::env::var("MAU_CLAUDE_AGENTS_DIR") {
-        return std::fs::read_dir(dir)
+        return Some(std::fs::read_dir(dir)
             .into_iter()
             .flatten()
             .flatten()
             .filter_map(|e| serde_json::from_slice::<Value>(&std::fs::read(e.path()).ok()?).ok())
             .filter_map(|a| Some((a.get("pid")?.as_u64()? as u32, a.get("sessionId")?.as_str()?.to_string())))
-            .collect();
+            .collect());
     }
-    let Ok(out) = Command::new("claude").args(["agents", "--json"]).output().await else { return HashMap::new() };
-    let v: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
-    v.as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|a| Some((a.get("pid")?.as_u64()? as u32, a.get("sessionId")?.as_str()?.to_string())))
-        .collect()
+    let run = Command::new("claude").args(["agents", "--json"]).kill_on_drop(true).output();
+    let out = tokio::time::timeout(Duration::from_secs(3), run).await.ok()?.ok().filter(|o| o.status.success())?;
+    let v: Value = serde_json::from_slice(&out.stdout).ok()?;
+    Some(
+        v.as_array()?
+            .iter()
+            .filter_map(|a| Some((a.get("pid")?.as_u64()? as u32, a.get("sessionId")?.as_str()?.to_string())))
+            .collect(),
+    )
 }
 
 /// The thread a Codex TUI works on: the oldest rollout file its processes hold open
@@ -1277,5 +1292,69 @@ mod tests {
         assert_eq!(clean_title("π > ⏲️ SLEEP: Run sleep 40 in shell").as_deref(), Some("Run sleep 40 in shell"));
         assert_eq!(clean_title("π > Fix the bug").as_deref(), Some("Fix the bug"));
         assert_eq!(clean_title("TODO: ship it").as_deref(), Some("TODO: ship it"), "only omp's own tag goes");
+    }
+
+    /// A Claude started without its hooks (`--safe-mode`): Herdr names no session, the
+    /// pane's processes do.
+    #[tokio::test]
+    async fn a_herdr_claude_without_hooks_is_found_by_its_process() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let socket = std::env::temp_dir().join(format!("mau-herdr-safe-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&socket);
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let (r, mut w) = stream.into_split();
+                let mut line = String::new();
+                BufReader::new(r).read_line(&mut line).await.unwrap();
+                let req: Value = serde_json::from_str(&line).unwrap();
+                let reply = match req["method"].as_str() {
+                    Some("pane.process_info") => serde_json::json!({"result": {"process_info": {"shell_pid": 10}}}),
+                    _ => serde_json::json!({"error": {"code": "unexpected", "message": "?"}}),
+                };
+                w.write_all(format!("{reply}\n").as_bytes()).await.unwrap();
+            }
+        });
+        let mut herdr = Herdr::default();
+        herdr.socket = socket.clone();
+        let agent = |session: Option<&str>| crate::herdr::Agent {
+            pane_id: "w1:p1".into(),
+            terminal: "t1".into(),
+            agent: "claude".into(),
+            status: "idle".into(),
+            cwd: "/x".into(),
+            title: "Review".into(),
+            session: session.map(String::from),
+            focused: false,
+            tab_id: "w1:t1".into(),
+            tab_label: String::new(),
+            space_id: "w1".into(),
+            space_label: String::new(),
+            space_number: 1,
+        };
+        let procs = [
+            Proc { pid: 10, ppid: 1, args: "-zsh".into() },
+            Proc { pid: 11, ppid: 10, args: "claude --name Review --safe-mode".into() },
+        ];
+        let file = PathBuf::from("/h/.claude/projects/-x/5e55a0e0-0000-4000-8000-000000000001.jsonl");
+        let mut ids = IdCache::default();
+        ids.claude_by_pid.insert(11, "5e55a0e0-0000-4000-8000-000000000001".into());
+        ids.claude_checked = Some(Instant::now());
+        ids.files.insert("c:5e55a0e0-0000-4000-8000-000000000001".into(), (Some(file.clone()), Instant::now()));
+
+        let (s, _) = herdr_session(&herdr, agent(None), &procs, &[], false, &mut ids).await;
+        assert_eq!(s.transcript, Some((file, Kind::Claude)));
+        // A shell with no Claude under it has no transcript; nor one whose nearest agent is
+        // another (Claude run by Oh My Pi): that one's file would be read as Claude's.
+        let (s, _) = herdr_session(&herdr, agent(None), &procs[..1], &[], false, &mut ids).await;
+        assert_eq!(s.transcript, None);
+        let under_omp = [
+            Proc { pid: 10, ppid: 1, args: "-zsh".into() },
+            Proc { pid: 12, ppid: 10, args: "omp".into() },
+            Proc { pid: 11, ppid: 12, args: "claude --safe-mode".into() },
+        ];
+        let (s, _) = herdr_session(&herdr, agent(None), &under_omp, &[], false, &mut ids).await;
+        assert_eq!(s.transcript, None);
+        let _ = std::fs::remove_file(&socket);
     }
 }
