@@ -1,5 +1,6 @@
 package com.relsett.mau
 
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.assertIsSelected
@@ -48,9 +49,23 @@ class NewSessionTest {
         show()
         compose.waitFor("space")
         tap("space")
-        compose.waitFor("space-row", "Notes")
-        row("space-row", "Notes").performScrollTo().performClick()
-        compose.waitFor("space", "Notes")
+        compose.waitFor("place-row", "Notes")
+        row("place-row", "Notes").performScrollTo().performClick()
+        compose.waitFor("space", "Herdr · Notes")
+    }
+
+    /** Where: the list's tab picks the holder; the list has each holder's spaces under its name (Herdr's after New workspace), then those without spaces. */
+    @Test fun whereFromTheTab() {
+        show(preset = NewSessionPreset(holder = "tmux"))
+        compose.waitFor("space", "tmux")
+        tap("space")
+        compose.waitFor("place-row", "tmux")
+        val rows = compose.onAllNodesWithTag("place-row").fetchSemanticsNodes()
+            .map { n -> n.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Text)?.joinToString("") ?: "" }
+        Shots.take("new-session-where")
+        assertEquals(listOf("New workspace", "Mau", "Notes", "tmux"), rows)
+        row("place-row", "New workspace").performScrollTo().performClick()
+        compose.waitFor("space", "Herdr · New workspace")
     }
 
     /** Slow past conversations don't hold the folders, models and spaces back, nor does a trip to the Model list lose them. */

@@ -21,7 +21,7 @@ use tokio::sync::{Notify, watch};
 
 use crate::{
     MauError, RELAY_CHECK, Result, applog, bind, default_relay, is_default_relay, our_relays, parse_ticket, relay_address,
-    proto::{self, AgentModel, AgentUsage, Capabilities, ChatItem, Choice, Completion, Dir, Event, FormAnswer, Meta, ModelInfo, PastSession, QuestionForm, Relay, RemoteFile, Reply, Request, SessionInfo, Space, Status, ToolState, Heard},
+    proto::{self, AgentModel, AgentUsage, Capabilities, ChatItem, Choice, Completion, Dir, Event, FormAnswer, Meta, ModelInfo, PastSession, QuestionForm, Relay, Places, RemoteFile, Reply, Request, SessionInfo, Status, ToolState, Heard},
     spawn_direct_path_keeper,
 };
 
@@ -544,12 +544,14 @@ impl Mau {
 
     /// Starts an agent in `cwd`: a new conversation (with `prompt` as its first message), or a
     /// past one when `resume` names it; returns the new session id.
-    pub async fn new_session(&self, agent: String, cwd: String, prompt: Option<String>, resume: Option<String>, space: Option<String>, model: Option<String>) -> Result<String> {
+    /// `holder`: one of `Places::starts`; None lets the Mac pick, as hosts before it do.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn new_session(&self, agent: String, cwd: String, prompt: Option<String>, resume: Option<String>, space: Option<String>, model: Option<String>, holder: Option<String>) -> Result<String> {
         let inner = self.inner.clone();
         // Retried across reconnects: the token makes the Mac answer a repeat with the session
         // it already started.
         let token = format!("{:016x}{:08x}", unix_nanos() as u64, std::process::id() ^ rand_u32());
-        let req = Request::NewSession { agent, cwd, prompt, resume, token: Some(token), space, model };
+        let req = Request::NewSession { agent, cwd, prompt, resume, token: Some(token), space, model, holder };
         match spawn(async move { inner.request_retrying(req, NEW_SESSION_GIVE_UP).await }).await? {
             Reply::Created { id } => Ok(id),
             other => Err(unexpected(other)),
@@ -703,10 +705,11 @@ impl Mau {
         }
     }
 
-    /// Herdr's spaces in sidebar order; empty when the Mac does not run Herdr.
-    pub async fn spaces(&self) -> Result<Vec<Space>> {
+    /// Herdr's spaces in sidebar order (none when the Mac does not run Herdr) and the holders
+    /// a new session can start in.
+    pub async fn places(&self) -> Result<Places> {
         match self.ask(Request::Spaces).await? {
-            Reply::Spaces { list } => Ok(list),
+            Reply::Spaces { list, starts } => Ok(Places { spaces: list, starts }),
             other => Err(unexpected(other)),
         }
     }

@@ -299,7 +299,7 @@ class PhoneTour {
     @Test fun testD_sandboxClaude() {
         val dir = sandbox
         assumeTrue("needs -e sandbox", dir != null)
-        start("MAU_OPEN_ROUTE" to Routes.newSession(folder = dir), "MAU_FAKE_DICTATION" to "Reply with exactly: dictated|2")
+        start("MAU_OPEN_ROUTE" to Routes.newSession(folder = dir, holder = "herdr"), "MAU_FAKE_DICTATION" to "Reply with exactly: dictated|2")
         val folder = Format.folder(dir!!)
         if (!wait("folder-row", folder, ms = 30_000)) return note("the sandbox folder is not in New session")
         // Only ever in the sandbox: the chosen row must be it.

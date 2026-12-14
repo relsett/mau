@@ -207,26 +207,22 @@ final class MauPhoneTour: XCTestCase {
         if reveal(model) { model.tap(); sleep(1); shot("new-model"); back() } else { note("no Model row") }
         let space = element("space")
         if reveal(space) {
-            space.tap(); sleep(1); shot("new-space")
-            // Automatic, New workspace, then the Mac's own: the first of those is picked and shows on the row.
-            let made = ["New workspace", "Новое пространство"]
-                .map { app.cells.containing(NSPredicate(format: "label == %@", $0)).firstMatch }
-                .first { $0.exists && $0.isHittable }
-            if let made {
-                let f = made.frame
-                app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
-                    .withOffset(CGVector(dx: f.midX, dy: f.maxY + f.height / 2)).tap()
-                sleep(1)
+            space.tap(); sleep(1); shot("new-where")
+            // Each holder's spaces under its name, Herdr TUI's after New workspace: picked, it shows on the row.
+            let made = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier == 'place-row' AND label IN %@", ["New workspace", "Новое пространство"])).firstMatch
+            if wait(made, 5) {
+                made.tap(); sleep(1)
                 if app.navigationBars.buttons.matching(identifier: "BackButton").allElementsBoundByIndex.contains(where: { $0.exists && $0.isHittable }) {
-                    note("picking a workspace didn't go back"); back()
+                    note("picking a place didn't go back"); back()
                 }
-                let shown = "\(space.label) \(space.value as? String ?? "")".trimmingCharacters(in: .whitespaces)
-                if ["Automatic", "Авто", "New workspace", "Новое пространство"].contains(where: { shown.hasSuffix($0) }) {
-                    note("the picked workspace isn't on the row: \(shown)")
+                let shown = "\(space.label) \(space.value as? String ?? "")"
+                if !["New workspace", "Новое пространство"].contains(where: { shown.contains($0) }) {
+                    note("the picked place isn't on the row: \(shown)")
                 }
-                shot("new-space-picked")
-            } else { note("no New workspace in the list"); back() }
-        } else { note("no Workspace row") }
+                shot("new-where-picked")
+            } else { note("no New workspace in Where"); back() }
+        } else { note("no Where row") }
         let other = element("other-folder")
         if reveal(other, above: true) {
             other.tap(); sleep(2); shot("browse-home")
@@ -335,7 +331,10 @@ final class MauPhoneTour: XCTestCase {
 
     // MARK: D. A sandbox Claude session: everything that writes
 
-    private func startSandbox(agent: String, title: String, first: String) -> Bool {
+    /// `place`: the holder as Where names it, and the row of its list that picks it; Herdr TUI
+    /// by default, where `tidy` looks.
+    private func startSandbox(agent: String, title: String, first: String,
+                              place: (holder: String, rows: [String]) = ("Herdr TUI", ["New workspace", "Новое пространство"])) -> Bool {
         let new = element("new-session")
         guard wait(new, 5) else { note("no + button"); return false }
         new.tap(); sleep(2)
@@ -363,6 +362,18 @@ final class MauPhoneTour: XCTestCase {
         let picked = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'folder-row' AND label CONTAINS %@", sandbox))
         guard picked.allElementsBoundByIndex.contains(where: { $0.exists && $0.isSelected }) else {
             note("the chosen folder isn't the sandbox: not starting"); closeSheet(); return false
+        }
+        // Where: the place the list's tab and `tidy` expect, whatever was started in last.
+        let whereRow = element("space")
+        if reveal(whereRow) {
+            // With one holder the row names only its space: pick from the list then too.
+            let shown = "\(whereRow.label) \(whereRow.value as? String ?? "")"
+            if !shown.contains(place.holder) {
+                whereRow.tap(); sleep(1); shot("\(agent)-where")
+                let r = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'place-row' AND label IN %@", place.rows)).firstMatch
+                guard wait(r, 5) else { note("no \(place.holder) in Where"); back(); closeSheet(); return false }
+                r.tap(); sleep(1)
+            }
         }
         // The first message is below the folders: down to it.
         let prompt = element("prompt")
@@ -1504,7 +1515,7 @@ final class MauPhoneTour: XCTestCase {
     // MARK: E2. A sandbox Codex Desktop thread
 
     func testE2_sandboxCodexApp() {
-        guard startSandbox(agent: "Codex app", title: "sandbox", first: "Reply with exactly: codex app hello") else { return }
+        guard startSandbox(agent: "Codex", title: "sandbox", first: "Reply with exactly: codex app hello", place: ("Codex app", ["Codex app"])) else { return }
         _ = waitFor("codex app hello", 120, "codex-app-first")
         send("Run `sleep 15` in the shell, then reply with exactly: codex app slept")
         sleep(5); shot("codex-app-working")
