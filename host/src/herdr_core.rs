@@ -8,7 +8,12 @@
 //! does); it does not recognise agents. Which agent runs, and its transcript, are found by the
 //! terminal's process, as in tmux.
 
-use std::{path::PathBuf, time::Duration};
+use std::{
+    collections::HashSet,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
@@ -29,13 +34,36 @@ const FRAME_CLOSE: u8 = 2;
 #[derive(Clone, Debug)]
 pub struct HerdrCore {
     pub socket: PathBuf,
+    /// The window's own socket: which terminal it shows.
+    pub window: PathBuf,
     /// How long a started agent has to keep running before it counts as started.
     pub launch_wait: Duration,
+    /// The last layout the core gave: kept while it is slow, so sessions keep their groups.
+    layout: Arc<Mutex<Option<Layout>>>,
+    /// Terminals an answer is being typed into.
+    answering: Arc<Mutex<HashSet<String>>>,
 }
 
 impl Default for HerdrCore {
     fn default() -> Self {
-        HerdrCore { socket: socket_path(), launch_wait: Duration::from_millis(1500) }
+        let home = std::env::var("HOME").unwrap_or_default();
+        let app_home = std::env::var("HERDR_APP_HOME").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(home).join(".config/herdr-app"));
+        HerdrCore {
+            socket: socket_path(),
+            window: app_home.join("herdr-app.sock"),
+            launch_wait: Duration::from_millis(1500),
+            layout: Default::default(),
+            answering: Default::default(),
+        }
+    }
+}
+
+/// Keeps another request from typing into the same terminal meanwhile, even from a second phone.
+struct Answering<'a>(&'a HerdrCore, &'a str);
+
+impl Drop for Answering<'_> {
+    fn drop(&mut self) {
+        self.0.answering.lock().unwrap().remove(self.1);
     }
 }
 
@@ -199,12 +227,32 @@ impl HerdrCore {
         Ok(parse_terminals(&v))
     }
 
-    /// The app's spaces and tabs; empty when the app has written none.
+    /// The app's spaces and tabs; empty when the app has written none. A core that does not
+    /// answer gets the last layout it gave.
     pub async fn layout(&self) -> Layout {
         match self.call("doc.get", json!({"name": LAYOUT_DOC})).await {
-            Ok(v) => Layout::from_doc(v.get("value").unwrap_or(&v)),
-            Err(_) => Layout::default(),
+            Ok(v) => {
+                let layout = Layout::from_doc(v.get("value").unwrap_or(&v));
+                *self.layout.lock().unwrap() = Some(layout.clone());
+                layout
+            }
+            Err(_) => self.layout.lock().unwrap().clone().unwrap_or_default(),
         }
+    }
+
+    /// The terminal in the window's focused pane; None with no window open.
+    pub async fn focused(&self) -> Option<String> {
+        let ask = |request: Value| async move {
+            let stream = UnixStream::connect(&self.window).await.ok()?;
+            let (r, mut w) = stream.into_split();
+            w.write_all(format!("{request}\n").as_bytes()).await.ok()?;
+            let mut line = String::new();
+            BufReader::new(r).read_line(&mut line).await.ok()?;
+            serde_json::from_str::<Value>(&line).ok()
+        };
+        let look = async { tokio::join!(ask(json!({"status": {}})), ask(json!({"ls": {}}))) };
+        let (status, ls) = tokio::time::timeout(Duration::from_secs(1), look).await.ok()?;
+        focused_terminal(&status?, &ls?)
     }
 
     pub async fn running(&self) -> bool {
@@ -234,8 +282,11 @@ impl HerdrCore {
     }
 
     /// Text and Enter, even while the agent reads as blocked: Codex asking without stopping
-    /// waits for a message.
+    /// waits for a message. One answer at a time, and none over one still in the composer.
     pub async fn type_in(&self, terminal: &str, text: &str) -> Result<()> {
+        anyhow::ensure!(self.answering.lock().unwrap().insert(terminal.to_string()), "An answer is already being sent.");
+        let _answering = Answering(self, terminal);
+        anyhow::ensure!(!crate::herdr::codex_answer_in_input(&self.read(terminal, 80).await?), "Check the unsent answer in Codex.");
         self.call("terminal.send", json!({"terminal": terminal, "text": text, "force": true})).await.map(|_| ())
     }
 
@@ -333,11 +384,15 @@ impl HerdrCore {
             .collect()
     }
 
-    /// Starts the agent in a new tab of `space` and returns its terminal's address. It runs on
-    /// its own, without a shell around it: when it ends, so does its tab.
+    /// Starts the agent in a new tab of `space` and returns its terminal's address. It runs in
+    /// your login shell, as in tmux, so it finds its PATH whatever the core was started with;
+    /// when it ends, so does its tab.
     pub async fn new_session(&self, argv: Vec<String>, cwd: &str, space: &str) -> Result<String> {
         let agent = argv.first().cloned().unwrap_or_default();
-        let v = self.call("terminal.run", json!({"argv": argv, "cwd": cwd, "labels": {SPACE_LABEL: space}})).await?;
+        let line = argv.iter().map(|a| crate::server::shell_quote(a)).collect::<Vec<_>>().join(" ");
+        // oh-my-zsh's update question as the shell starts would take what comes next.
+        let argv = [crate::launch::login_shell(), "-lic".into(), format!("exec {line}")];
+        let v = self.call("terminal.run", json!({"argv": argv, "cwd": cwd, "labels": {SPACE_LABEL: space}, "env": crate::herdr::shell_env()})).await?;
         let address = v.get("address").and_then(Value::as_str).ok_or_else(|| anyhow!("herdr-core: no terminal started"))?.to_string();
         // An agent that is not there, or ends at once, leaves a finished terminal.
         tokio::time::sleep(self.launch_wait).await;
@@ -380,6 +435,19 @@ fn key_names(key: &str) -> Option<Vec<&'static str>> {
         }
         _ => None,
     }
+}
+
+/// The terminal in the focused pane, from the window's `status` and `ls`.
+fn focused_terminal(status: &Value, ls: &Value) -> Option<String> {
+    let pane = status.get("focused_pane").and_then(Value::as_str)?;
+    ls.get("spaces")?
+        .as_array()?
+        .iter()
+        .flat_map(|s| s.get("tabs").and_then(Value::as_array).into_iter().flatten())
+        .flat_map(|t| t.get("terminals").and_then(Value::as_array).into_iter().flatten())
+        .find(|t| t.get("pane").and_then(Value::as_str) == Some(pane))
+        .and_then(|t| t.get("terminal").and_then(Value::as_str))
+        .map(String::from)
 }
 
 fn parse_terminals(v: &Value) -> Vec<Terminal> {
@@ -463,6 +531,17 @@ mod tests {
         assert_eq!(key_names(" ").unwrap(), ["space"]);
         assert_eq!(key_names("Y"), None, "a capital is typed, the key would come out small");
         assert_eq!(key_names("д"), None);
+    }
+
+    #[test]
+    fn the_terminal_the_window_shows() {
+        let ls = json!({"spaces": [{"tabs": [
+            {"terminals": [{"terminal": "t1", "pane": "p1"}]},
+            {"terminals": [{"terminal": "t7", "pane": "adopt:p:t7"}, {"terminal": "t8", "pane": "p8"}]},
+        ]}]});
+        assert_eq!(focused_terminal(&json!({"focused_pane": "adopt:p:t7"}), &ls).as_deref(), Some("t7"));
+        assert_eq!(focused_terminal(&json!({"focused_pane": "p9"}), &ls), None);
+        assert_eq!(focused_terminal(&json!({"error": "x"}), &ls), None);
     }
 
     #[test]
