@@ -47,7 +47,7 @@ class LiveTest {
         assumeTrue(ticket != null && folder != null)
         val dir = folder!!
         val file = args.getString("file")!!
-        val route = Routes.newSession(folder = dir)
+        val route = Routes.newSession(folder = dir, holder = "herdr")
         var id: String? = null
         try {
             Ui.launch("MAU_TICKET" to ticket!!, "MAU_OPEN_ROUTE" to route).use {
