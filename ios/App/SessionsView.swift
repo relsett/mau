@@ -82,7 +82,7 @@ struct SessionsView: View {
                     .accessibilityIdentifier("menu")
                 }
                 ToolbarItem(placement: .primaryAction) {
-                    Button { creating = NewSessionView.Preset(holder: tab == Self.recentTab ? nil : tab, host: chosenHost == "" || chosenHost == "mac" ? nil : chosenHost) } label: {
+                    Button { creating = NewSessionView.Preset(holder: shownHolder, host: chosenHost == "" || chosenHost == "mac" ? nil : chosenHost) } label: {
                         Image(systemName: "plus")
                             .frame(minWidth: 44, minHeight: 44)
                     }
@@ -345,6 +345,14 @@ extension SessionsView {
     }
 
     static let recentTab = "recent"
+
+    /// The holder of the tab on screen; nil on Recent.
+    private var shownHolder: String? {
+        let onHost = model.sessions.filter(onChosenHost)
+        let hidden = Holders.hiding(hiddenRaw, of: onHost)
+        let current = Self.current(tab, holders: Holders.present(onHost.filter { !hidden.contains($0.backend) }))
+        return current == Self.recentTab ? nil : current
+    }
 
     /// The tab to show: the one picked while its holder is there, else Recent.
     static func current(_ tab: String, holders: [String]) -> String {

@@ -240,12 +240,13 @@ struct NewSessionView: View {
     /// The holders this agent can start in, in the list's order. "": a computer from before
     /// them, which picks for itself.
     private var places: [String] {
-        var list = starts ?? [spaces.isEmpty ? "" : "herdr"]
-        if agent == "codex", agents.contains(where: { $0.id == Self.codexApp }) { list.append(Self.codexApp) }
         let order = Catalog.shared.holderOrder
-        return list.enumerated().sorted { a, b in
+        var list = (starts ?? [spaces.isEmpty ? "" : "herdr"]).enumerated().sorted { a, b in
             (order.firstIndex(of: a.element) ?? order.count + a.offset) < (order.firstIndex(of: b.element) ?? order.count + b.offset)
         }.map(\.element)
+        // Last: Codex starts in a terminal unless the Codex app is picked.
+        if agent == "codex", agents.contains(where: { $0.id == Self.codexApp }) { list.append(Self.codexApp) }
+        return list
     }
 
     /// Where it starts: picked on Where, else the preset's holder (its tab or group), else the
@@ -254,7 +255,9 @@ struct NewSessionView: View {
         let list = places
         if let picked, list.contains(picked.holder) { return picked }
         let mine = chosenHost == preset.host
-        guard let holder = [mine ? preset.holder : nil, savedHolder].compactMap({ $0 }).first(where: list.contains) ?? list.first else { return nil }
+        // Codex picked in the Codex app before it was a place starts there still.
+        let last = savedHolder.isEmpty && savedAgent == Self.codexApp ? Self.codexApp : savedHolder
+        guard let holder = [mine ? preset.holder : nil, last].compactMap({ $0 }).first(where: list.contains) ?? list.first else { return nil }
         let space = mine ? preset.space.flatMap { id in spaces(of: holder).first { $0.id == id }?.id } : nil
         return Place(holder: holder, space: space)
     }
@@ -264,17 +267,22 @@ struct NewSessionView: View {
         spaces.filter { ($0.holder ?? "herdr") == holder || (holder == "" && $0.holder == nil) }
     }
 
-    /// The space it opens in: the one picked, else the one the folder's sessions are in, else
-    /// a new workspace in Herdr TUI and the first space in Herdr GUI.
-    private func space(for place: Place) -> String? {
+    /// The space the computer is asked for: the one picked, else the one the folder's sessions
+    /// are in; nil lets the computer find the folder's own (it sees all of them), else make one.
+    private func asked(for place: Place) -> String? {
         if let s = place.space { return s }
         let here = spaces(of: place.holder)
-        guard !here.isEmpty else { return nil }
-        let running = model.sessions.first { s in
+        return model.sessions.first { s in
             s.cwd == folder && HostID.split(s.id).host == chosenHost && here.contains { $0.id == s.space }
-        }
-        if let s = running?.space { return s }
-        return place.holder == "herdr-gui" ? here.first?.id : PlaceList.newSpace
+        }?.space
+    }
+
+    /// The space shown: the one asked for, else a new workspace in Herdr TUI and the first
+    /// space in Herdr GUI, as the computer does.
+    private func space(for place: Place) -> String? {
+        let here = spaces(of: place.holder)
+        guard !here.isEmpty else { return nil }
+        return asked(for: place) ?? (place.holder == "herdr-gui" ? here.first?.id : PlaceList.newSpace)
     }
 
     private func placeName(_ holder: String) -> String {
@@ -447,7 +455,7 @@ struct NewSessionView: View {
                 // The Codex app is asked for as an agent, as computers before places know it.
                 let holder = starts == nil || place?.holder == Self.codexApp ? nil : place?.holder
                 let id = try await model.newSession(agent: started, cwd: folder, prompt: text.isEmpty ? nil : text,
-                                                    space: place.flatMap { space(for: $0) },
+                                                    space: place.flatMap { asked(for: $0) },
                                                     model: chosen.isEmpty ? nil : chosen, holder: holder, host: chosenHost)
                 if let place { savedHolder = place.holder }
                 starting = false

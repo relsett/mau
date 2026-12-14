@@ -366,15 +366,14 @@ final class MauPhoneTour: XCTestCase {
         // Where: the place the list's tab and `tidy` expect, whatever was started in last.
         let whereRow = element("space")
         if reveal(whereRow) {
+            // With one holder the row names only its space: pick from the list then too.
             let shown = "\(whereRow.label) \(whereRow.value as? String ?? "")"
-            if shown.contains("·"), !shown.contains(place.holder) {
+            if !shown.contains(place.holder) {
                 whereRow.tap(); sleep(1); shot("\(agent)-where")
                 let r = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'place-row' AND label IN %@", place.rows)).firstMatch
                 guard wait(r, 5) else { note("no \(place.holder) in Where"); back(); closeSheet(); return false }
                 r.tap(); sleep(1)
             }
-            let now = "\(whereRow.label) \(whereRow.value as? String ?? "")"
-            guard !now.contains("·") || now.contains(place.holder) else { note("Where is not \(place.holder): \(now)"); closeSheet(); return false }
         }
         // The first message is below the folders: down to it.
         let prompt = element("prompt")

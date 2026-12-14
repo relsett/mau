@@ -157,26 +157,33 @@ fun NewSessionScreen(model: AppModel, preset: NewSessionPreset, close: () -> Uni
     val agent = if (pickable.any { it.id == want }) want else pickable.firstOrNull()?.id ?: want
     /** The holders this agent can start in, in the list's order. "": a computer from before them, which picks for itself. */
     val places = run {
-        val list = (starts ?: listOf(if (spaces.isEmpty()) "" else "herdr")).toMutableList()
-        if (agent == "codex" && agents.any { it.id == CODEX_APP }) list += CODEX_APP
         val order = Catalog.shared.holderOrder
-        list.withIndex().sortedBy { (i, h) -> order.indexOf(h).takeIf { it >= 0 } ?: (order.size + i) }.map { it.value }
+        val list = (starts ?: listOf(if (spaces.isEmpty()) "" else "herdr")).withIndex()
+            .sortedBy { (i, h) -> order.indexOf(h).takeIf { it >= 0 } ?: (order.size + i) }.map { it.value }
+        // Last: Codex starts in a terminal unless the Codex app is picked.
+        if (agent == "codex" && agents.any { it.id == CODEX_APP }) list + CODEX_APP else list
     }
     // Where it starts: picked on Where, else the preset's holder (its tab or group), else the one
     // last started in, else the first.
     val place = picked?.takeIf { it.holder in places } ?: run {
         val mine = chosenHost == preset.host
-        val holder = listOfNotNull(if (mine) preset.holder else null, model.prefs.newSessionHolder).firstOrNull { it in places } ?: places.firstOrNull()
+        // Codex picked in the Codex app before it was a place starts there still.
+        val last = model.prefs.newSessionHolder.ifEmpty { if (savedAgent == CODEX_APP) CODEX_APP else "" }
+        val holder = listOfNotNull(if (mine) preset.holder else null, last).firstOrNull { it in places } ?: places.firstOrNull()
         holder?.let { h -> Place(h, if (mine) preset.space?.takeIf { id -> spaces.of(h).any { it.id == id } } else null) }
     }
     val sessions by model.sessions.collectAsState()
-    /** The space it opens in: the one picked, else the one the folder's sessions are in, else a new workspace in Herdr TUI and the first space in Herdr GUI. */
-    fun spaceFor(p: Place): String? {
+    /** The space the computer is asked for: the one picked, else the one the folder's sessions are in; null lets the computer find the folder's own (it sees all of them), else make one. */
+    fun askedFor(p: Place): String? {
         p.space?.let { return it }
         val here = spaces.of(p.holder)
+        return sessions.firstOrNull { s -> s.cwd == folder && HostID.host(s.id) == chosenHost && here.any { it.id == s.space } }?.space
+    }
+    /** The space shown: the one asked for, else a new workspace in Herdr TUI and the first space in Herdr GUI, as the computer does. */
+    fun spaceFor(p: Place): String? {
+        val here = spaces.of(p.holder)
         if (here.isEmpty()) return null
-        sessions.firstOrNull { s -> s.cwd == folder && HostID.host(s.id) == chosenHost && here.any { it.id == s.space } }?.space?.let { return it }
-        return if (p.holder == "herdr-gui") here.first().id else NEW_SPACE
+        return askedFor(p) ?: if (p.holder == "herdr-gui") here.first().id else NEW_SPACE
     }
     /** The agent the computer is asked for: Codex in the Codex app is its own. */
     val started = if (place?.holder == CODEX_APP) CODEX_APP else agent
@@ -273,7 +280,7 @@ fun NewSessionScreen(model: AppModel, preset: NewSessionPreset, close: () -> Uni
         scope.launch(Dispatchers.Main) {
             try {
                 val at = place
-                val id = model.newSession(started, f, text.ifEmpty { null }, space = at?.let { spaceFor(it) }, model = chosenModel.ifEmpty { null }, holder = holderAsked, host = chosenHost)
+                val id = model.newSession(started, f, text.ifEmpty { null }, space = at?.let { askedFor(it) }, model = chosenModel.ifEmpty { null }, holder = holderAsked, host = chosenHost)
                 if (at != null) model.prefs.newSessionHolder = at.holder
                 starting = false
                 onStart(id)
