@@ -123,13 +123,6 @@ the desk or on the phone. Keeping such names on the host would hide a later desk
 - Seen: by design since the fix for Herdr 0.9 tabs reading "1" on the phone.
 - Code: `host/src/sessions.rs` (`herdr_default_label`).
 
-### New Session lists Herdr TUI's and Herdr GUI's spaces as one list
-`Spaces` has no holder per space, so the sheet shows Herdr TUI's spaces, then the app's, with
-nothing to tell them apart; two spaces of the same name look alike. A new session goes to the
-holder whose space was picked. Telling them apart needs a field in `Space` and the apps to show it.
-- Seen: by design in the first Herdr GUI support, 2026-12-14.
-- Code: `host/src/server.rs` (`spaces`, `gui_space`).
-
 ### A Herdr GUI session renamed on the phone keeps its tab's name in the app
 The core has no tab names (they are the app's), so the name stays in Mau; the app's own
 `tab.rename` works only through its window's socket.
