@@ -309,7 +309,7 @@ impl Registry {
             self.scan_herdr(herdr, &procs, active, ids, &mut found).await;
         }
         if let Some(core) = &self.backends.herdr_gui {
-            self.scan_herdr_gui(core, &procs, ids, &mut found).await;
+            self.scan_herdr_gui(core, &procs, active, ids, &mut found).await;
         }
         if crate::codex_daemon::running() {
             self.link_daemon_threads(&mut found, &procs, ids).await;
@@ -480,9 +480,9 @@ impl Registry {
     }
 
     /// The agents in the terminals Herdr's desktop app shows, with the state they report.
-    async fn scan_herdr_gui(&self, core: &HerdrCore, procs: &[Proc], ids: &mut IdCache, found: &mut Vec<(Session, bool)>) {
+    async fn scan_herdr_gui(&self, core: &HerdrCore, procs: &[Proc], active: bool, ids: &mut IdCache, found: &mut Vec<(Session, bool)>) {
         let prev = self.list.borrow().clone();
-        let (terminals, layout) = tokio::join!(core.terminals(), core.layout());
+        let (terminals, layout, focused) = tokio::join!(core.terminals(), core.layout(), core.focused());
         let terminals = match terminals {
             Ok(list) => {
                 self.herdr_gui_misses.store(0, Ordering::Relaxed);
@@ -501,7 +501,8 @@ impl Registry {
         };
         for t in terminals {
             let Some((agent, pid)) = agent_in(procs, t.pid) else { continue };
-            found.push(herdr_gui_session(core, t, agent, pid, &layout, procs, &prev, ids).await);
+            let in_front = active && focused.as_deref() == Some(t.address.as_str());
+            found.push(herdr_gui_session(core, t, agent, pid, &layout, in_front, procs, &prev, ids).await);
         }
     }
 
@@ -688,9 +689,10 @@ async fn herdr_session(herdr: &Herdr, a: crate::herdr::Agent, procs: &[Proc], pr
 }
 
 /// One agent in a terminal of Herdr's desktop app, as a session, and whether you have looked at
-/// its last turn. `pid`: the agent's process; `prev`: the last scan's sessions.
+/// its last turn. `pid`: the agent's process; `in_front`: the window shows it and you use the
+/// Mac; `prev`: the last scan's sessions.
 #[allow(clippy::too_many_arguments)]
-async fn herdr_gui_session(core: &HerdrCore, t: crate::herdr_core::Terminal, agent: String, pid: u32, layout: &crate::herdr_core::Layout, procs: &[Proc], prev: &[Session], ids: &mut IdCache) -> (Session, bool) {
+async fn herdr_gui_session(core: &HerdrCore, t: crate::herdr_core::Terminal, agent: String, pid: u32, layout: &crate::herdr_core::Layout, in_front: bool, procs: &[Proc], prev: &[Session], ids: &mut IdCache) -> (Session, bool) {
     let id = format!("{}:{}", Backend::HerdrGui.name(), t.address);
     let transcript = ids.transcript_for_pid(&agent, pid, &t.cwd, procs).await;
     // The program's own word for what it does ("done" until you look at a finished turn, as in
@@ -701,7 +703,8 @@ async fn herdr_gui_session(core: &HerdrCore, t: crate::herdr_core::Terminal, age
         "idle" | "done" | "error" => Status::Idle,
         _ => Status::Unknown,
     });
-    let looking = t.state.as_deref() == Some("idle");
+    // The core keeps "done" while the window shows the terminal: the window says what it shows.
+    let looking = t.state.as_deref() == Some("idle") || in_front;
     let reads_screen = reported.is_none();
     let (mut status, mut question, mut choices) = (reported.unwrap_or(Status::Unknown), None, vec![]);
     if reads_screen || status == Status::Blocked {
@@ -760,7 +763,7 @@ async fn herdr_gui_session(core: &HerdrCore, t: crate::herdr_core::Terminal, age
         choices,
         form: None,
         activity: None,
-        in_front: false,
+        in_front,
         working_since,
         reads_screen,
         root_pid: Some(t.pid),

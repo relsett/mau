@@ -16,7 +16,7 @@ pub const NEW_SPACE: &str = "new";
 /// For the shell of a pane opened for an agent: oh-my-zsh asks whether to update as the shell
 /// starts, every time until answered, and would take the first letter Herdr types as the
 /// answer. The shells you open yourself still ask.
-fn shell_env() -> Value {
+pub(crate) fn shell_env() -> Value {
     json!({"DISABLE_AUTO_UPDATE": "true"})
 }
 
@@ -81,10 +81,10 @@ fn timeout(method: &str) -> Duration {
     }
 }
 
-const CODEX_REPLY: &str = "<send_user_message_question_reply>";
+pub(crate) const CODEX_REPLY: &str = "<send_user_message_question_reply>";
 
 /// The last › is Codex's composer. Earlier ones can be messages in the chat.
-fn codex_answer_in_input(screen: &str) -> bool {
+pub(crate) fn codex_answer_in_input(screen: &str) -> bool {
     // A long reply wraps. Stop at the gap before the footer, which can quote the
     // opening message of this thread, including the very same tag.
     let mut input = String::new();
