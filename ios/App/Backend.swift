@@ -32,10 +32,10 @@ protocol Backend: AnyObject {
     func folders() async throws -> [String]
     /// What `host`'s agents and holders are, their models and their words (nil: the primary).
     func capabilities(on host: String?) async throws -> Capabilities
-    func spaces() async throws -> [Space]
+    func places() async throws -> Places
     func dir(_ path: String) async throws -> Dir
     func recent() async throws -> [PastSession]
-    func newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, host: String?) async throws -> String
+    func newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, holder: String?, host: String?) async throws -> String
     func registerLive(token: String, start: Bool) async throws
     // The speech model and kept dictations go through the Mac.
     func modelInfo(_ name: String) async throws -> ModelInfo
@@ -144,12 +144,12 @@ final class LiveBackend: Backend {
     }
     func folders() async throws -> [String] { try await mau(newSessionHost).folders() }
     func capabilities(on host: String?) async throws -> Capabilities { try await mau(host).capabilities() }
-    func spaces() async throws -> [Space] { try await mau(newSessionHost).spaces() }
+    func places() async throws -> Places { try await mau(newSessionHost).places() }
     func dir(_ path: String) async throws -> Dir { try await mau(newSessionHost).dir(path: path) }
     func recent() async throws -> [PastSession] { try await mau(newSessionHost).recent() }
 
-    func newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, host: String?) async throws -> String {
-        let id = try await mau(host).newSession(agent: agent, cwd: cwd, prompt: prompt, resume: resume, space: space, model: model)
+    func newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, holder: String?, host: String?) async throws -> String {
+        let id = try await mau(host).newSession(agent: agent, cwd: cwd, prompt: prompt, resume: resume, space: space, model: model, holder: holder)
         return HostID.qualify(id, host: host)
     }
 

@@ -32,10 +32,10 @@ final class FakeBackend: Backend {
     func close(_ session: String) async throws {}
     func folders() async throws -> [String] { [] }
     func capabilities(on host: String?) async throws -> Capabilities { Capabilities(agents: [], holders: [], words: [:]) }
-    func spaces() async throws -> [Space] { [] }
+    func places() async throws -> Places { Places(spaces: [], starts: nil) }
     func dir(_ path: String) async throws -> Dir { Dir(path: path, children: []) }
     func recent() async throws -> [PastSession] { [] }
-    func newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, host: String?) async throws -> String { "new" }
+    func newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, holder: String?, host: String?) async throws -> String { "new" }
     func registerLive(token: String, start: Bool) async throws {}
     func modelInfo(_ name: String) async throws -> ModelInfo { throw MauError.Unreachable }
     func fetchModelFile(_ name: String, path: String, offset: UInt64, dest: String, progress: CopyProgress) async throws -> UInt64 { 0 }

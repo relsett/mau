@@ -2818,12 +2818,12 @@
         }
       }
     },
-    "Workspace": {
+    "Where": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Пространство"
+            "value": "Где"
           }
         }
       }
