@@ -285,6 +285,7 @@ impl Herdr {
                 id: w.get("workspace_id").and_then(Value::as_str).unwrap_or_default().to_string(),
                 name: w.get("label").and_then(Value::as_str).unwrap_or_default().to_string(),
                 number: w.get("number").and_then(Value::as_u64).unwrap_or(0) as u32,
+                holder: Some(crate::sessions::Backend::Herdr.name().into()),
             })
             .filter(|s| !s.id.is_empty())
             .collect();

@@ -193,6 +193,20 @@ pub struct Space {
     pub name: String,
     /// Its place in Herdr's sidebar (1 = top).
     pub number: u32,
+    /// The holder it is in (`SessionInfo::backend`: "herdr", "herdr-gui"); None from hosts
+    /// before it, whose spaces are all Herdr TUI's.
+    #[serde(default)]
+    pub holder: Option<String>,
+}
+
+/// Where New Session can open an agent on the computer now.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, uniffi::Record)]
+pub struct Places {
+    pub spaces: Vec<Space>,
+    /// The holders it can start in now, in the list's order ("herdr", "herdr-gui", "tmux"; the
+    /// Codex app is an agent of `Capabilities`); None from hosts before it, which pick one
+    /// themselves.
+    pub starts: Option<Vec<String>>,
 }
 
 /// One folder on the Mac and the folders in it, for picking where a session runs.
@@ -471,11 +485,15 @@ pub enum Request {
         /// `AgentModel::id` to start with; None = the agent's own default.
         #[serde(default)]
         model: Option<String>,
+        /// The holder to open it in (`Places::starts`); None = the host picks, as before.
+        #[serde(default)]
+        holder: Option<String>,
     },
     /// Conversations on the Mac that no pane runs: `Reply::Recent`.
     Recent,
     Folders,
-    /// Herdr's spaces in sidebar order: `Reply::Spaces` (empty without Herdr).
+    /// Herdr's spaces in sidebar order, and the holders a session can start in:
+    /// `Reply::Spaces` (no spaces without Herdr).
     Spaces,
     /// The models each agent can start with: `Reply::AgentModels`. Kept for older apps:
     /// `Capabilities` has them too.
@@ -576,7 +594,12 @@ pub enum Reply {
     Output { text: String },
     Completions { items: Vec<Completion> },
     Recent { list: Vec<PastSession> },
-    Spaces { list: Vec<Space> },
+    Spaces {
+        list: Vec<Space>,
+        /// `Places::starts`; hosts before it leave it out.
+        #[serde(default)]
+        starts: Option<Vec<String>>,
+    },
     AgentModels { list: Vec<AgentModel> },
     Capabilities { capabilities: Capabilities },
     Dir { dir: Dir },
@@ -718,6 +741,23 @@ mod tests {
         let mut v: serde_json::Value = serde_json::from_str(&json).unwrap();
         v.as_object_mut().unwrap().insert("unknown_later".into(), 1.into());
         assert!(serde_json::from_value::<SessionInfo>(v).is_ok());
+    }
+
+    #[test]
+    fn places_are_optional_both_ways() {
+        // A host from before: spaces without a holder, no starts; the app lets it pick.
+        let old = r#"{"Spaces":{"list":[{"id":"w1","name":"mau","number":1}]}}"#;
+        let Reply::Spaces { list, starts } = serde_json::from_str(old).unwrap() else { panic!() };
+        assert_eq!((list[0].holder.as_deref(), starts), (None, None));
+        // An older app reads a newer host's reply and sends what a newer host reads.
+        let new = Reply::Spaces { list: vec![Space { id: "s".into(), name: "mau".into(), number: 2, holder: Some("herdr-gui".into()) }], starts: Some(vec!["herdr-gui".into()]) };
+        let mut v = serde_json::to_value(&new).unwrap();
+        assert_eq!(serde_json::from_value::<Reply>(v.clone()).unwrap(), new);
+        v["Spaces"]["list"][0].as_object_mut().unwrap().remove("holder");
+        v["Spaces"].as_object_mut().unwrap().remove("starts");
+        assert!(serde_json::from_value::<Reply>(v).is_ok());
+        let req: Request = serde_json::from_str(r#"{"NewSession":{"agent":"claude","cwd":"/a","prompt":null}}"#).unwrap();
+        assert!(matches!(req, Request::NewSession { holder: None, .. }));
     }
 
     #[test]
