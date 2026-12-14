@@ -18,6 +18,7 @@ mod codex_daemon;
 mod complete;
 mod files;
 mod herdr;
+mod herdr_core;
 mod hooks;
 mod launch;
 mod license;
@@ -849,7 +850,8 @@ async fn serve() -> Result<()> {
     if !files::full_disk_access() {
         eprintln!("no Full Disk Access: files in Documents, Desktop and Downloads won't open on the phone ({FULL_DISK_ACCESS}, add {})", files::exe());
     }
-    // MAU_TMUX_SOCKET / MAU_NO_HERDR: a host that sees only a private tmux server (tests).
+    // MAU_TMUX_SOCKET / MAU_NO_HERDR: a host that sees only a private tmux server (tests);
+    // MAU_NO_HERDR leaves out Herdr TUI and Herdr GUI, MAU_NO_HERDR_GUI only the app.
     let mut backends = local_backends();
     backends.codex_app = match codex_app::CodexApp::start() {
         Ok(app) => app,
@@ -892,6 +894,7 @@ fn local_backends() -> sessions::Backends {
     sessions::Backends {
         tmux: tmux::Tmux { socket: std::env::var("MAU_TMUX_SOCKET").ok() },
         herdr: std::env::var("MAU_NO_HERDR").is_err().then(herdr::Herdr::default),
+        herdr_gui: (std::env::var("MAU_NO_HERDR").is_err() && std::env::var("MAU_NO_HERDR_GUI").is_err()).then(herdr_core::HerdrCore::default),
         codex_app: None,
     }
 }

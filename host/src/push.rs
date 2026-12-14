@@ -1030,6 +1030,8 @@ mod tests {
             activity: None,
             in_front: false,
             working_since: 0,
+            reads_screen: true,
+            root_pid: None,
         }
     }
 
