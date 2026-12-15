@@ -216,6 +216,32 @@ class SessionsListTest {
         }
     }
 
+    @Test fun keepsPlaceInLongWorkspace() {
+        val flags = arrayOf("MAU_DEMO" to "1", "MAU_DEMO_MANY" to "1")
+        Ui.launch(*flags).use {
+            compose.waitFor("tab-herdr")
+            compose.tag("tab-herdr").performClick()
+            scrollTo(hasTestTag("more-sessions"))
+            compose.tag("more-sessions").performClick()
+            val deep = row("Notes #20")
+            scrollTo(deep)
+            fun location() = compose.onNode(deep, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.top
+            val top = location()
+            compose.onNode(deep, useUnmergedTree = true).performClick()
+            compose.waitFor("session")
+            // A row above us disappears while we are away.
+            Ui.model(*flags) { it.list.remove("demo:many1") }
+            compose.tag("back").performClick()
+            compose.waitFor("session-row", "Notes #20")
+            assertEquals(top, location(), 2f)
+            compose.tag("tab-recent").performClick()
+            compose.waitFor("session-row", "Fix flaky login test on CI")
+            compose.tag("tab-herdr").performClick()
+            compose.waitFor("session-row", "Notes #20")
+            assertEquals(top, location(), 2f)
+        }
+    }
+
     /** test10_unreadMark: a reply you have not read is marked until the session is opened. */
     @Test fun unreadMark() {
         Ui.launch("MAU_DEMO" to "1").use {

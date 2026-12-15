@@ -245,6 +245,48 @@ final class MauDemoTests: XCTestCase {
         XCTAssertTrue(recent.isSelected)
     }
 
+    func testKeepsPlaceInLongWorkspace() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["MAU_DEMO"] = "1"
+        app.launchEnvironment["MAU_DEMO_MANY"] = "1"
+        app.launch()
+        let recent = app.buttons["tab-recent"], herdr = app.buttons["tab-herdr"]
+        XCTAssertTrue(herdr.waitForExistence(timeout: 10))
+        herdr.tap()
+        let more = app.buttons["more-sessions"].firstMatch
+        let rows = app.descendants(matching: .any).matching(identifier: "session-row")
+        func row(_ title: String) -> XCUIElement {
+            rows.matching(NSPredicate(format: "label CONTAINS %@", title)).firstMatch
+        }
+        let first = row("Notes #1")
+        for _ in 0..<3 {
+            if more.exists && more.isHittable { more.tap(); break }
+            if first.exists && first.isHittable { break }
+            app.swipeUp()
+        }
+        let deep = row("Notes #20")
+        for _ in 0..<8 where !deep.exists || !deep.isHittable { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(deep.isHittable)
+        let y = deep.frame.minY
+        deep.tap()
+        XCTAssertTrue(app.navigationBars.buttons.firstMatch.waitForExistence(timeout: 5))
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(deep.waitForExistence(timeout: 5))
+        XCTAssertEqual(deep.frame.minY, y, accuracy: 3)
+        // A pinned tab can report isHittable == false on return. Tap the visible
+        // centre without letting XCTest scroll the list to expose it.
+        func tapTab(_ tab: XCUIElement) {
+            tab.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            XCTAssertTrue(tab.wait(for: \.isSelected, toEqual: true, timeout: 4))
+        }
+        tapTab(recent)
+        tapTab(herdr)
+        XCTAssertTrue(deep.waitForExistence(timeout: 5))
+        XCTAssertEqual(deep.frame.minY, y, accuracy: 3)
+        tapTab(recent)
+    }
+
     /// Sessions in Herdr and in tmux: a tab for each, each holding only its own sessions in its
     /// own groups (tmux's by its session's name), Recent with all of them; a holder hidden in
     /// Settings leaves the tabs and Recent, and the last one shown can't be hidden.
@@ -278,8 +320,15 @@ final class MauDemoTests: XCTestCase {
             app.descendants(matching: .any)
                 .matching(NSPredicate(format: "identifier == 'project' AND label CONTAINS %@", name)).firstMatch
         }
-        XCTAssertTrue(row("Nightly backup").waitForExistence(timeout: 10), "Recent leaves tmux out")
-        XCTAssertTrue(row("Fix flaky login").exists, "Recent leaves Herdr out")
+        // The quiet tmux card lives in Others, below the three sections on top.
+        func recentHasTmux() -> Bool {
+            let backup = row("Nightly backup")
+            for _ in 0..<3 where !backup.exists { app.swipeUp(velocity: .slow) }
+            return backup.exists
+        }
+        XCTAssertTrue(row("Fix flaky login").waitForExistence(timeout: 10), "Recent leaves Herdr out")
+        XCTAssertTrue(recentHasTmux(), "Recent leaves tmux out")
+        app.swipeDown()
         tmux.tap()
         XCTAssertTrue(header("ops").waitForExistence(timeout: 10), "tmux's session is not a group")
         XCTAssertTrue(row("Disk usage").exists, "tmux's tab is missing a session")
@@ -299,7 +348,7 @@ final class MauDemoTests: XCTestCase {
         XCTAssertFalse(tmux.exists, "a hidden holder keeps its tab")
         app.buttons["tab-recent"].tap()
         XCTAssertTrue(row("Fix flaky login").waitForExistence(timeout: 10))
-        XCTAssertFalse(row("Nightly backup").exists, "a hidden holder's session in Recent")
+        XCTAssertFalse(recentHasTmux(), "a hidden holder's session in Recent")
         // Shown again, for the next run.
         app.buttons["menu"].tap()
         XCTAssertTrue(tmuxSwitch.waitForExistence(timeout: 5))

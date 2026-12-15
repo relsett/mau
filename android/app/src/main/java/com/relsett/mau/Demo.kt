@@ -399,6 +399,11 @@ object Demo {
             info("demo:10", "codex", t("Trip packing list", "Список вещей в поездку"), "/Users/me/notes", Status.IDLE, 900_000_000),
             info("demo:9", "claude", t("✳ Pricing page copy", "✳ Текст страницы с ценами"), "/Users/me/src/website", Status.IDLE, 10_000_000, seen = false),
         )
+        if ("MANY" in flags) {
+            list = list + (1..30).map { n ->
+                info("demo:many$n", "claude", "Notes #$n", "/Users/me/src/mau", Status.IDLE, 30_000_000L + n * 1000)
+            }
+        }
         // Two holders for the tests of their tabs (MAU_DEMO_TMUX): tmux's sessions, by its own.
         if ("TMUX" in flags) {
             fun tmux(id: String, title: String, cwd: String, session: String, ago: Long) = SessionInfo(
