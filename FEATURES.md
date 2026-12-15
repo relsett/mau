@@ -215,7 +215,7 @@ Pick the agent (the ones the computer has, as its login shell finds them, by its
 - Tests: proto.rs `places_are_optional_both_ways`; server.rs `prompts_are_never_options`, `dir_lists_visible_folders_only`; herdr.rs (all, `a_new_space_takes_its_name_or_its_folders`, `a_space_works_where_most_of_its_agents_do`); agent_models.rs (all); capabilities.rs `only_the_agents_this_computer_has_start`, `what_command_v_finds`; discovery.rs `omp_new_session_does_not_take_an_old_one`; UI `test4_newSessionListsFolders`, `test4b_newSessionOtherFolder`, `test26_newSessionShowsFirstMessage`, `test36_chooseOtherFolder`, `MauDemoTests.testNewSessionSpace`, `MauDemoTests.testNewSessionWhere`, `MauDemoTests.testNewSessionCodexApp`, `testNewSessionLoadsAtOnce`, `testNewSessionModel`, `MauLiveTests.testNewSessionFirstMessage`, `MauPhoneTour.testB_newSessionSheet`, `testB2_chooseFolder`, `testE_sandboxCodex`, `testG_codexDeep`
 
 ### Continue a past conversation
-Resume a Claude, Codex or Antigravity conversation no pane runs now. Antigravity needs a matching conversation id and workspace in the CLI history.
+Resume a Claude, Codex or Antigravity conversation no pane runs now. Antigravity needs the saved conversation database and a matching conversation id and workspace in the CLI history.
 - Code: `ios/App/NewSessionView.swift`, `host/src/server.rs` (`recent`), `host/src/agent.rs`
 - Protocol: `Recent` → `PastSession`; `NewSession { resume }`
 - Tests: agent.rs `only_a_session_id_resumes`; UI `test30_resume`, `MauPhoneTour.testN3_continue`
@@ -351,10 +351,10 @@ Everything the apps show about agents and the places sessions run in comes from 
 - Tests: capabilities.rs `every_name_has_its_words`, `agents_and_their_models`; proto.rs `capabilities_read_with_fields_left_out`; `CatalogTests`, `HoldersTests`; Android `CatalogTest`, `HoldersTest`
 
 ### Antigravity CLI
-Start `agy` with a model from `agy models`, answer its folder trust prompt, chat, stop and continue. Match Herdr's conversation id or the process's own presence lock to its full transcript. The conversation id separates cache keys even though all logs have the same file name. A split tab labelled with repeated `--add-dir` flags shows each pane's own title instead.
+Start `agy` with a model from `agy models`, answer its folder trust prompt, chat, stop and continue. Match Herdr's conversation id or the process's own presence lock to its full transcript. The conversation id separates cache keys even though all logs have the same file name. Each pane keeps its own title when a split tab follows the other agent or shows repeated `--add-dir` flags.
 - Code: `host/src/agent.rs`, `host/src/agent_models.rs`, `host/src/sessions.rs`, `host/src/herdr.rs`, `host/src/screen.rs`, `host/src/server.rs`, `host/src/transcript/{agy,discovery}.rs`
 - Flag: `MAU_AGY_HOME` (defaults to `~/.gemini/antigravity-cli`)
-- Tests: `agy_turn_and_picker`, `agy_selectors_are_flag_values`, `agy_chats_with_the_same_file_name_stay_apart`, `herdr_labels`, `agy_history_needs_an_explicit_workspace_and_id`, agy.rs (all), `live_stop_then_send` with `MAU_LIVE_AGENT=agy`, UI `test4a_antigravityFromHost`, `MauPhoneTour.testB_newSessionSheet`
+- Tests: `split_tabs_keep_each_agents_title`, `cleaned_agy_conversations_are_not_resumable`, `agy_turn_and_picker`, `agy_selectors_are_flag_values`, `agy_chats_with_the_same_file_name_stay_apart`, `herdr_labels`, `agy_history_needs_an_explicit_workspace_and_id`, agy.rs (all), `live_stop_then_send` with `MAU_LIVE_AGENT=agy`, UI `test4a_antigravityFromHost`, `MauPhoneTour.testB_newSessionSheet`
 
 ### Per-agent behaviour
 One place for how Claude, Codex, Oh My Pi and Antigravity differ (answers, resume, turn end, "/" commands); a new agent is a new `Kind`.

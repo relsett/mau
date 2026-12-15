@@ -175,6 +175,12 @@ fn agy_workspaces(history: &str) -> std::collections::HashMap<String, String> {
     workspaces
 }
 
+/// `agy conversations clean` leaves the history and transcript behind.
+fn agy_saved(home: &Path, id: &str) -> Option<PathBuf> {
+    let path = crate::sessions::agy_log(home, id)?;
+    home.join("conversations").join(format!("{id}.db")).is_file().then_some(path)
+}
+
 /// Past conversations, newest first: transcripts written in the
 /// last 30 days, with their folder and first message. Subagents' own files are left out.
 pub fn recent(limit: usize) -> Vec<mau_core::proto::PastSession> {
@@ -205,7 +211,7 @@ pub fn recent(limit: usize) -> Vec<mau_core::proto::PastSession> {
     let mut agy = std::collections::HashMap::new();
     if let Ok(history) = crate::meta::tail_text(&home.join("history.jsonl"), 2 << 20) {
         for (id, cwd) in agy_workspaces(&history) {
-            if let Some(path) = crate::sessions::agy_log(&home, &id)
+            if let Some(path) = agy_saved(&home, &id)
                 && let Some(t) = mtime(&path).filter(|t| *t > month)
             {
                 agy.insert(path.clone(), (id, cwd));
@@ -292,6 +298,20 @@ pub fn newest_codex() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cleaned_agy_conversations_are_not_resumable() {
+        let root = std::env::temp_dir().join(format!("mau-agy-recent-{}", std::process::id()));
+        let id = "00000000-0000-4000-8000-000000000001";
+        let log = root.join("brain").join(id).join(".system_generated/logs/transcript_full.jsonl");
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+        std::fs::write(&log, "").unwrap();
+        assert_eq!(agy_saved(&root, id), None);
+        std::fs::create_dir_all(root.join("conversations")).unwrap();
+        std::fs::write(root.join("conversations").join(format!("{id}.db")), "").unwrap();
+        assert_eq!(agy_saved(&root, id), Some(log));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn agy_history_needs_an_explicit_workspace_and_id() {
