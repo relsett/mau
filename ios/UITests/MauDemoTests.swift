@@ -697,13 +697,25 @@ final class MauDemoTests: XCTestCase {
         place.tap()
         rows.matching(NSPredicate(format: "label == 'New workspace'")).firstMatch.tap()
         XCTAssertTrue(name.waitForExistence(timeout: 5), "a new space does not ask its name")
-        XCTAssertTrue(shown(place).contains("New"), "the new space is not shown: \(shown(place))")
         XCTAssertTrue(shown(folder).contains("~/notes"), "the folder left for a new space: \(shown(folder))")
+        XCTAssertTrue(name.isHittable)
+        name.typeText("Returns") // Without tapping the field first.
+        XCTAssertEqual(name.value as? String, "Returns")
+        folder.tap()
+        let mau = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == 'folder-row' AND label CONTAINS '~/src/mau'")).firstMatch
+        XCTAssertTrue(mau.waitForExistence(timeout: 5))
+        mau.tap()
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertEqual(name.value as? String, "Returns")
+        XCTAssertFalse(app.keyboards.firstMatch.waitForExistence(timeout: 1), "Folder reopened the keyboard")
+        XCTAssertTrue(shown(place).contains("New"), "the new space is not shown: \(shown(place))")
+        XCTAssertTrue(shown(folder).contains("~/src/mau"), "the chosen folder was lost")
         // tmux has neither; the folder stays.
         app.buttons["holder-tmux"].tap()
         XCTAssertTrue(place.waitForNonExistence(timeout: 5), "a space in tmux")
         XCTAssertFalse(name.exists)
-        XCTAssertTrue(shown(folder).contains("~/notes"), "the folder left for tmux: \(shown(folder))")
+        XCTAssertTrue(shown(folder).contains("~/src/mau"), "the folder left for tmux: \(shown(folder))")
         // Back in Herdr the space is the first again, with its folder.
         app.buttons["holder-herdr"].tap()
         XCTAssertTrue(place.waitForExistence(timeout: 5))
