@@ -157,6 +157,8 @@ struct NewSessionView: View {
                     }
                 }
             }
+            // A drag puts away the keyboard the new space's name brought up.
+            .scrollDismissesKeyboard(.immediately)
             .navigationTitle("New session")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
