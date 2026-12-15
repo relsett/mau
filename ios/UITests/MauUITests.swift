@@ -1102,9 +1102,13 @@ final class MauUITests: XCTestCase {
         let option = app.buttons[name].firstMatch
         XCTAssertTrue(option.waitForExistence(timeout: 5), "\(name) is not among the computers")
         option.tap()
+        let folders = app.descendants(matching: .any).matching(identifier: "folder").firstMatch
+        XCTAssertTrue(folders.waitForExistence(timeout: long), "no Folder row")
+        folders.tap()
         let serverFolder = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier == 'folder-row' AND label CONTAINS 'server-project'")).firstMatch
         XCTAssertTrue(serverFolder.waitForExistence(timeout: long), "the second computer's folders are not offered")
+        app.navigationBars.buttons.firstMatch.tap()
         app.buttons["Cancel"].firstMatch.tap()
         // Settings → Hosts lists it.
         element("menu").tap()

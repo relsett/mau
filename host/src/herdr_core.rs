@@ -414,29 +414,7 @@ impl HerdrCore {
         let argv = [crate::launch::login_shell(), "-lic".into(), format!("exec {line}")];
         let v = self.call("terminal.run", json!({"argv": argv, "cwd": cwd, "labels": {SPACE_LABEL: space}, "env": crate::herdr::shell_env()})).await?;
         let address = v.get("address").and_then(Value::as_str).ok_or_else(|| anyhow!("herdr-core: no terminal started"))?.to_string();
-        self.started(&agent, address).await
-    }
-
-    /// Makes a space called `name` (None: after its folder, as the app does) with the agent in
-    /// its first tab, and returns its terminal's address. The window makes it, as its own New
-    /// space does, and keeps showing what it shows; the agent runs in the app's own shell.
-    pub async fn new_space(&self, argv: Vec<String>, cwd: &str, name: Option<&str>) -> Result<String> {
-        let agent = argv.first().cloned().unwrap_or_default();
-        let mut args = json!({"folder": cwd, "argv": argv, "focus": false});
-        if let Some(name) = name.map(str::trim).filter(|n| !n.is_empty()) {
-            args["name"] = json!(name);
-        }
-        let v = self.window(json!({"do": "space.new", "args": args})).await?;
-        if let Some(e) = v.get("error").and_then(Value::as_str) {
-            bail!("Herdr: {e}");
-        }
-        let address = v.get("terminal").and_then(Value::as_str).ok_or_else(|| anyhow!("Herdr: no terminal started"))?.to_string();
-        self.started(&agent, address).await
-    }
-
-    /// The terminal's address once its agent has kept running for `launch_wait`: one that is
-    /// not there, or ends at once, leaves a finished terminal.
-    async fn started(&self, agent: &str, address: String) -> Result<String> {
+        // An agent that is not there, or ends at once, leaves a finished terminal.
         tokio::time::sleep(self.launch_wait).await;
         let t = self.call("terminal.get", json!({"terminal": address})).await?;
         if t.get("state").and_then(Value::as_str) == Some("finished") {
@@ -446,6 +424,28 @@ impl HerdrCore {
             bail!("{agent} did not start: {said}");
         }
         Ok(address)
+    }
+
+    /// Makes a space called `name` (None: after its folder, as the app does), starts the agent
+    /// in a tab there and returns its terminal's address. The window makes the space, as its
+    /// own New space does, and keeps showing what it shows. The space comes with a bare shell;
+    /// the agent gets a tab of its own, started as in any space (your login shell, `shell_env`,
+    /// its tab ending with it), and the shell goes: with it the space too when the agent did
+    /// not start.
+    pub async fn new_space(&self, argv: Vec<String>, cwd: &str, name: Option<&str>) -> Result<String> {
+        let mut args = json!({"folder": cwd, "focus": false});
+        if let Some(name) = name.map(str::trim).filter(|n| !n.is_empty()) {
+            args["name"] = json!(name);
+        }
+        let v = self.window(json!({"do": "space.new", "args": args})).await?;
+        if let Some(e) = v.get("error").and_then(Value::as_str) {
+            bail!("Herdr: {e}");
+        }
+        let s = |k: &str| v.get(k).and_then(Value::as_str).map(String::from);
+        let (space, shell) = s("space").zip(s("terminal")).ok_or_else(|| anyhow!("Herdr: no space made"))?;
+        let started = self.new_session(argv, cwd, &space).await;
+        let _ = self.close(&shell).await;
+        started
     }
 
     /// The space a session in `cwd` would join: the one that already runs one there.
