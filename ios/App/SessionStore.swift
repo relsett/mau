@@ -206,7 +206,7 @@ final class SessionStore {
     func apply(_ events: [SessionEvent]) {
         if !events.isEmpty && !fresh {
             fresh = true
-            AppModel.trace("fresh \(id)")
+            AppModel.trace("first session event")
         }
         var chatChanged = false
         for event in events {

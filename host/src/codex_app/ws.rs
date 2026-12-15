@@ -119,7 +119,6 @@ impl Ws {
         *self.ready.borrow()
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) async fn wait_ready(&self, timeout: Duration) -> Result<u64> {
         if let Some(epoch) = self.current_epoch() {
             return Ok(epoch);
@@ -151,7 +150,8 @@ impl Ws {
         let (done, result) = oneshot::channel();
         lock(&self.pending).insert(id, done);
         let frame = json!({"jsonrpc":"2.0", "id":id, "method":method, "params":params});
-        let deadline = tokio::time::Instant::now() + RPC_TIMEOUT;
+        let start = tokio::time::Instant::now();
+        let deadline = start + RPC_TIMEOUT;
         if self
             .outgoing
             .send(Outgoing {
@@ -179,6 +179,17 @@ impl Ws {
                 ))
             }
         };
+        if matches!(
+            method,
+            "thread/read" | "thread/start" | "thread/resume" | "thread/unsubscribe"
+        ) && std::env::var_os("MAU_DEBUG").is_some()
+        {
+            eprintln!(
+                "codex-app: {method} {} ms ok={}",
+                start.elapsed().as_millis(),
+                outcome.is_ok()
+            );
+        }
         // After enqueue only an explicit server rejection is safe to retry.
         match outcome {
             Err(error) if method == "thread/start" && !error.is::<RpcError>() => {

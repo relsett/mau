@@ -87,7 +87,7 @@ struct ChatView: View {
             .solidEdges(.top)
             .modifier(TrackBottom(atBottom: $atBottom, pinned: $pinned, busy: $busy, jumps: jumps) { follow(proxy) })
             .onAppear {
-                AppModel.trace("chat open \(store.id) blocks=\(blocks.count) start=\(start) outbox=\(store.outbox.count) working=\(working)")
+                AppModel.trace("chat open blocks=\(blocks.count) start=\(start) outbox=\(store.outbox.count) working=\(working)")
                 mark(blocks)
                 proxy.scrollTo(Self.bottomID, anchor: .bottom)
             }
@@ -95,7 +95,10 @@ struct ChatView: View {
                 try? await Task.sleep(for: .seconds(1))
                 settled = true
             }
-            .onChange(of: blocks.isEmpty) { mark(blocks) }
+            .onChange(of: blocks.isEmpty) {
+                if !blocks.isEmpty { AppModel.trace("chat blocks visible") }
+                mark(blocks)
+            }
             .overlay {
                 if empty { placeholder }
             }

@@ -1390,7 +1390,16 @@ impl CodexApp {
             cached.cloned()
         };
 
-        let epoch = self.ws.wait_ready(START_READY_TIMEOUT).await?;
+        let waiting = Instant::now();
+        let ready = self.ws.wait_ready(START_READY_TIMEOUT).await;
+        if std::env::var_os("MAU_DEBUG").is_some() {
+            eprintln!(
+                "codex-app: ready {} ms ok={}",
+                waiting.elapsed().as_millis(),
+                ready.is_ok()
+            );
+        }
+        let epoch = ready?;
         // A new thread may not be persisted until its first message. Keep the start
         // subscription until that turn completes, or briefly while the user types.
         let mut started = false;
@@ -2869,7 +2878,9 @@ mod tests {
         let id = draft(&app, &mut socket).await;
         // The Watch and Send handlers both look up the session before a scan.
         let registry = crate::sessions::Registry::new(crate::sessions::Backends {
-            tmux: crate::tmux::Tmux { socket: Some("unused".into()) },
+            tmux: crate::tmux::Tmux {
+                socket: Some("unused".into()),
+            },
             herdr: None,
             herdr_gui: None,
             codex_app: Some(app.clone()),
@@ -3047,7 +3058,11 @@ mod tests {
         let mut waiting = active_thread("t");
         waiting["status"] = json!({"type":"active","activeFlags":["waitingOnApproval"]});
         result(&mut socket, &list, json!({"data":[waiting]})).await;
-        wait_for(|| app.thread("t").is_some_and(|t| t.info.status == Status::Blocked)).await;
+        wait_for(|| {
+            app.thread("t")
+                .is_some_and(|t| t.info.status == Status::Blocked)
+        })
+        .await;
         assert!(lock(&app.shared.state).needs_replay("t"));
         app.shutdown().await;
     }
