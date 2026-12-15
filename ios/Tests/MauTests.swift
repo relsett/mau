@@ -1044,13 +1044,33 @@ final class RecentOrderTests: XCTestCase {
                     hasChat: true, lastMessageMs: ms, lastReplyMs: 0, seenMs: 0, group: "", space: nil, spaceOrder: 0)
     }
 
-    /// Recent: the latest message first, but a question asked after an older message still
-    /// waits on top (asking is not a message, so its time does not move).
-    func testRecentPutsQuestionsOnTop() {
-        let list = [at("old-quiet", 100, .idle), at("asks", 200, .blocked), at("new", 300, .working),
-                    at("asks-older", 50, .blocked)]
-        XCTAssertEqual(SessionsView.recentOrder(list, status: \.status).map(\.id),
-                       ["asks", "asks-older", "new", "old-quiet"])
+    func testRecentSections() {
+        let now: Int64 = 2 * 86_400_000, day: Int64 = 86_400_000
+        let list = SessionList()
+        let sessions = [at("asks", 50, .blocked), at("read", now - 10, .idle), at("old", now - day, .idle),
+                        at("new", now - 1, .idle), at("works", 20, .working), at("other", now - day + 1, .unknown),
+                        at("asks-later", 200, .blocked)]
+        list.set(sessions, visible: nil)
+        // These four have a new reply, even the ones still working or asking.
+        list.set(sessions.map { s in
+            var s = s
+            if ["asks", "new", "works", "old"].contains(s.id) { s.lastReplyMs = s.lastMessageMs }
+            return s
+        }, visible: nil)
+        func sections(searching: Bool = false) -> SessionsView.Sections {
+            SessionsView.sections(list.sessions, recent: true, searching: searching, status: list.steadyStatus,
+                                  unread: list.isUnread, now: now)
+        }
+        let recent = sections()
+        XCTAssertEqual(recent.waiting.map(\.id), ["asks-later", "asks"])
+        XCTAssertEqual(recent.unread.map(\.id), ["new"])
+        XCTAssertEqual(recent.working.map(\.id), ["works"])
+        XCTAssertEqual(recent.others.map(\.id), ["read", "other"])
+        list.markSeen("new")
+        let read = sections()
+        XCTAssertTrue(read.unread.isEmpty)
+        XCTAssertEqual(read.others.map(\.id), ["new", "read", "other"])
+        XCTAssertEqual(sections(searching: true).unread.map(\.id), ["old"])
     }
 }
 
