@@ -47,6 +47,7 @@ struct NewSessionView: View {
     @State private var spaceNames: [String: String] = [:]
     @State private var focusName = false
     @FocusState private var naming: Bool
+    @State private var nameFieldID = UUID()
     /// The model each agent starts with ("" = its own default), remembered.
     @AppStorage("newSessionModels") private var savedModels = "{}"
     @State private var pages: [Page] = []
@@ -110,6 +111,7 @@ struct NewSessionView: View {
                                     .multilineTextAlignment(.trailing)
                                     .submitLabel(.done)
                                     .accessibilityIdentifier("space-name")
+                                    .id(nameFieldID)
                             }
                             .id("space-name")
                         }
@@ -178,7 +180,12 @@ struct NewSessionView: View {
                 proxy.scrollTo("space-name", anchor: .center)
                 naming = true
             }
-            .onDisappear { naming = false }
+            .onDisappear {
+                // NavigationStack restores the same field's first responder on Back.
+                // Keep its draft, but give the next visit a fresh field.
+                naming = false
+                nameFieldID = UUID()
+            }
             // A drag puts away the keyboard the new space's name brought up.
             .scrollDismissesKeyboard(.immediately)
             .navigationTitle("New session")
