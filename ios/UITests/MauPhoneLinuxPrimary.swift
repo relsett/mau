@@ -70,11 +70,15 @@ final class MauPhoneLinuxPrimary: XCTestCase {
         app.buttons["Done"].firstMatch.tap()
         // New Session: no host to pick, the server's folders.
         tap(app.buttons["new-session"], "New session")
+        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "host").firstMatch.exists, "a host picker with one host")
+        let folders = app.descendants(matching: .any).matching(identifier: "folder").firstMatch
+        XCTAssertTrue(folders.waitForExistence(timeout: long), "no Folder row")
+        folders.tap()
         let serverFolder = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier == 'folder-row' AND label CONTAINS %@", folder)).firstMatch
         XCTAssertTrue(serverFolder.waitForExistence(timeout: long), "the server's folders are not offered")
-        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "host").firstMatch.exists, "a host picker with one host")
         shot("new-session")
+        app.navigationBars.buttons.firstMatch.tap()
         app.buttons["Cancel"].firstMatch.tap()
         // A message to its Claude, and the answer.
         let row = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'session-row'")).firstMatch

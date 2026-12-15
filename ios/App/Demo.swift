@@ -89,8 +89,9 @@ final class DemoBackend: Backend {
     func capabilities(on host: String?) async throws -> Capabilities { Demo.capabilities }
 
     func places() async throws -> Places {
-        Places(spaces: [Space(id: "w1", name: "Mau", number: 1, holder: "herdr"), Space(id: "w2", name: Demo.t("Notes", "Заметки"), number: 2, holder: "herdr")],
-               starts: ["herdr", "tmux"])
+        Places(spaces: [Space(id: "w1", name: "Mau", number: 1, holder: "herdr", folder: "/Users/me/src/mau"),
+                        Space(id: "w2", name: Demo.t("Notes", "Заметки"), number: 2, holder: "herdr", folder: "/Users/me/notes")],
+               starts: ["herdr", "tmux"], makes: ["herdr"])
     }
     func dir(_ path: String) async throws -> Dir { Dir(path: path.isEmpty ? "/Users/me" : path, children: ["notes", "src"]) }
 
@@ -104,7 +105,7 @@ final class DemoBackend: Backend {
         ]
     }
 
-    func newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, holder: String?, host: String?) async throws -> String {
+    func newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, holder: String?, spaceName: String?, host: String?) async throws -> String {
         let id = "demo:\(UUID().uuidString.prefix(4))"
         if agent == "codex-app" {
             let now = AppModel.nowMs

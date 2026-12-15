@@ -9,8 +9,6 @@ struct NewSessionView: View {
         var space: String?
         /// The holder to open it in (`SessionInfo.backend`): the list's tab or the group's.
         var holder: String?
-        /// The group's name, shown under the title.
-        var name: String?
         /// The computer it is on (`HostID`; nil: the primary).
         var host: String?
     }
@@ -20,24 +18,40 @@ struct NewSessionView: View {
     var preset = Preset()
     let onStart: (String) -> Void
 
+    /// The folder pages over the form: the recent ones, then the browser's way down.
+    enum Page: Hashable {
+        case folders
+        case dir(String)
+    }
+
     /// The agent last started; the computer's first when it has not that one.
     @AppStorage("newSessionAgent") private var savedAgent = ""
     @State private var folders: [String]?
     @State private var spaces: [Space] = []
     /// The holders a session can start in now; nil from a computer before them, which picks.
     @State private var starts: [String]?
-    /// The holder last started in.
+    /// The holders a space can be made in now; nil from a computer before them: Herdr TUI.
+    @State private var makes: [String]?
+    /// The holder last started in, and the one each agent was started in (agent → holder).
     @AppStorage("newSessionHolder") private var savedHolder = ""
-    /// Picked on Where; nil: the preset's, else the one last started in.
+    @AppStorage("newSessionHolders") private var savedHolders = "{}"
+    /// The session last started in each holder ("computer|holder" → its id, then its space
+    /// when that was known): the next one goes to its space.
+    @AppStorage("newSessionLast") private var savedLast = "{}"
+    /// Picked on the switch or in the list of spaces; nil: the preset's, else the last.
     @State private var picked: Place?
+    /// The computer has said where it can start (or that it cannot say): until then a Start
+    /// would leave the holder and the space to the computer.
+    @State private var placed = false
+    /// The name of the space made for it; empty: called after its folder.
+    @State private var spaceName = ""
     /// The model each agent starts with ("" = its own default), remembered.
     @AppStorage("newSessionModels") private var savedModels = "{}"
-    /// The folder browser's way down.
-    @State private var browsing: [String] = []
+    @State private var pages: [Page] = []
     /// Why the folders did not load.
     @State private var loadFailed: String?
+    /// The folder picked by hand; nil: the space's own.
     @State private var folder: String?
-    @State private var prompt = ""
     @State private var starting = false
     /// Why the last Start did not start a session.
     @State private var startFailed: String?
@@ -50,7 +64,7 @@ struct NewSessionView: View {
     @State private var hostChosen = false
 
     var body: some View {
-        NavigationStack(path: $browsing) {
+        NavigationStack(path: $pages) {
             List {
                 if !model.extras.isEmpty {
                     Section {
@@ -62,17 +76,35 @@ struct NewSessionView: View {
                     }
                 }
                 Section {
-                    Picker(selection: Binding(get: { agent }, set: { savedAgent = $0 })) {
-                        ForEach(pickable, id: \.id) { a in Text(verbatim: Catalog.shared.word(a.name)).tag(a.id) }
-                    } label: { EmptyView() }
-                    .pickerStyle(.segmented)
-                    .controlSize(.large)
+                    VStack(spacing: 10) {
+                        Segments(items: pickable.map { ($0.id, Catalog.shared.word($0.name)) }, selection: agent, tag: "agent") { savedAgent = $0 }
+                        if let place, places.count > 1 {
+                            Segments(items: places.map { ($0, placeName($0)) }, selection: place.holder, tag: "holder") { pick(Place(holder: $0)) }
+                        }
+                    }
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
                 }
-                Section("Folder") { folderRows }
-                if !modelsHere.isEmpty {
-                    Section {
+                Section {
+                    if let place, let space = place.space {
+                        NavigationLink {
+                            SpaceList(spaces: spaces(of: place.holder), makes: canMake(place.holder), picked: space) { pick(Place(holder: place.holder, space: $0)) }
+                        } label: {
+                            LabeledContent("Workspace", value: space == SpaceList.new ? String(localized: "New") : spaces.first { $0.id == space }?.name ?? space)
+                        }
+                        .accessibilityIdentifier("space")
+                        // A computer from before names calls it after its folder.
+                        if space == SpaceList.new, starts != nil {
+                            LabeledContent("Name") {
+                                TextField(text: $spaceName) { Text(verbatim: shownFolder.map(Format.folder) ?? "") }
+                                    .multilineTextAlignment(.trailing)
+                                    .submitLabel(.done)
+                                    .accessibilityIdentifier("space-name")
+                            }
+                        }
+                    }
+                    folderRow
+                    if !modelsHere.isEmpty {
                         NavigationLink {
                             ModelList(models: modelsHere, selection: modelBinding)
                         } label: {
@@ -80,21 +112,6 @@ struct NewSessionView: View {
                         }
                         .accessibilityIdentifier("model")
                     }
-                }
-                if let place, places.count > 1 || !spaces(of: place.holder).isEmpty {
-                    Section {
-                        NavigationLink {
-                            PlaceList(places: places, spaces: spaces, picked: Place(holder: place.holder, space: space(for: place)), name: placeName) { picked = $0 }
-                        } label: {
-                            LabeledContent("Where", value: placeLabel(place))
-                        }
-                        .accessibilityIdentifier("space")
-                    }
-                }
-                Section {
-                    TextField("First message", text: $prompt, axis: .vertical)
-                        .lineLimit(2...6)
-                        .accessibilityIdentifier("prompt")
                 }
                 if !continuable.isEmpty {
                     Section("Continue") {
@@ -137,32 +154,35 @@ struct NewSessionView: View {
                             }
                             .buttonStyle(.plain)
                             // One at a time: two taps made two sessions.
-                            .disabled(resuming != nil || starting)
+                            .disabled(resuming != nil || starting || !placed)
                             .accessibilityIdentifier("past-session")
                         }
                     }
                 }
             }
+            // A drag puts away the keyboard the new space's name brought up.
+            .scrollDismissesKeyboard(.immediately)
             .navigationTitle("New session")
             .navigationBarTitleDisplayMode(.inline)
-            #if DEBUG
-            // Screenshots (scripts/readme-shots): the first message filled in, no keyboard over the sheet.
-            .onAppear {
-                if prompt.isEmpty, let p = ProcessInfo.processInfo.environment["MAU_DEMO_PROMPT"] { prompt = p }
-            }
-            #endif
-            .modifier(Subtitle(text: preset.name))
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
                 }
             }
             .bottomControls { startButton }
-            .navigationDestination(for: String.self) { path in
-                FolderBrowser(path: path) { picked in
-                    if folders?.contains(picked) == false { folders?.insert(picked, at: 0) }
-                    folder = picked
-                    browsing = []
+            .navigationDestination(for: Page.self) { page in
+                switch page {
+                case .folders:
+                    FolderList(folders: $folders, failed: $loadFailed, chosen: shownFolder, retry: { Task { await load() } }) { picked in
+                        folder = picked
+                        pages = []
+                    }
+                case .dir(let path):
+                    FolderBrowser(path: path) { picked in
+                        if folders?.contains(picked) == false { folders?.insert(picked, at: 0) }
+                        folder = picked
+                        pages = []
+                    }
                 }
             }
             // Everything here is the chosen computer's: another computer starts over. Runs
@@ -179,6 +199,8 @@ struct NewSessionView: View {
                     folder = nil
                     spaces = []
                     starts = nil
+                    makes = nil
+                    placed = false
                     past = []
                     picked = nil
                 }
@@ -196,7 +218,7 @@ struct NewSessionView: View {
     /// The agents the chosen computer starts.
     private var agents: [AgentSpec] { Catalog.shared.starting(on: chosenHost) }
 
-    /// The agents to pick from: the Codex app is a place for Codex, picked on Where.
+    /// The agents to pick from: the Codex app is a place for Codex, picked on the switch below.
     private var pickable: [AgentSpec] { agents.filter { $0.id != Self.codexApp } }
 
     /// Codex picked in the Codex app before it was a place is Codex.
@@ -210,17 +232,25 @@ struct NewSessionView: View {
 
     private var modelsHere: [AgentModel] { agents.first { $0.id == started }?.models ?? [] }
 
+    private static func kept<T: Decodable>(_ json: String) -> [String: T] {
+        (try? JSONDecoder().decode([String: T].self, from: Data(json.utf8))) ?? [:]
+    }
+
+    private static func keep<T: Encodable>(_ map: [String: T]) -> String {
+        (try? String(data: JSONEncoder().encode(map), encoding: .utf8)) ?? "{}"
+    }
+
     /// The chosen agent's model; one it no longer offers counts as the default.
     private var modelBinding: Binding<String> {
         Binding(
             get: {
-                let saved = (try? JSONDecoder().decode([String: String].self, from: Data(savedModels.utf8)))?[started] ?? ""
+                let saved = (Self.kept(savedModels) as [String: String])[started] ?? ""
                 return modelsHere.contains { $0.id == saved } ? saved : ""
             },
             set: { id in
-                var all = (try? JSONDecoder().decode([String: String].self, from: Data(savedModels.utf8))) ?? [:]
+                var all: [String: String] = Self.kept(savedModels)
                 all[started] = id
-                savedModels = (try? String(data: JSONEncoder().encode(all), encoding: .utf8)) ?? "{}"
+                savedModels = Self.keep(all)
             })
     }
 
@@ -231,35 +261,55 @@ struct NewSessionView: View {
 
     static let codexApp = "codex-app"
 
-    /// A holder and its space; space nil: the folder's own, else the holder's first choice.
+    /// A holder and the space in it; space nil: the one last started in, else its first.
     struct Place: Hashable {
         var holder: String
         var space: String?
     }
 
-    /// The holders this agent can start in, in the list's order. "": a computer from before
-    /// them, which picks for itself.
+    /// The holders this agent can start in, in the list's order; for Codex its app first.
+    /// "": a computer from before them, which picks for itself.
     private var places: [String] {
         let order = Catalog.shared.holderOrder
-        var list = (starts ?? [spaces.isEmpty ? "" : "herdr"]).enumerated().sorted { a, b in
+        let list = (starts ?? [spaces.isEmpty ? "" : "herdr"]).enumerated().sorted { a, b in
             (order.firstIndex(of: a.element) ?? order.count + a.offset) < (order.firstIndex(of: b.element) ?? order.count + b.offset)
         }.map(\.element)
-        // Last: Codex starts in a terminal unless the Codex app is picked.
-        if agent == "codex", agents.contains(where: { $0.id == Self.codexApp }) { list.append(Self.codexApp) }
-        return list
+        return agent == "codex" && agents.contains { $0.id == Self.codexApp } ? [Self.codexApp] + list : list
     }
 
-    /// Where it starts: picked on Where, else the preset's holder (its tab or group), else the
-    /// one last started in, else the first.
+    /// Where it starts. The holder: picked on the switch, else the preset's (its tab or group),
+    /// else the one this agent was last started in, else the one last started in, else the
+    /// first. With the space it opens in there.
     private var place: Place? {
         let list = places
-        if let picked, list.contains(picked.holder) { return picked }
         let mine = chosenHost == preset.host
         // Codex picked in the Codex app before it was a place starts there still.
         let last = savedHolder.isEmpty && savedAgent == Self.codexApp ? Self.codexApp : savedHolder
-        guard let holder = [mine ? preset.holder : nil, last].compactMap({ $0 }).first(where: list.contains) ?? list.first else { return nil }
-        let space = mine ? preset.space.flatMap { id in spaces(of: holder).first { $0.id == id }?.id } : nil
-        return Place(holder: holder, space: space)
+        let known = [picked?.holder, mine ? preset.holder : nil, (Self.kept(savedHolders) as [String: String])[agent], last]
+        guard let holder = known.compactMap({ $0 }).first(where: list.contains) ?? list.first else { return nil }
+        return Place(holder: holder, space: space(in: holder))
+    }
+
+    /// The space it opens in: the one picked, else the group's, else the one last started in,
+    /// else the first; a new one where there is none yet. nil: the holder has no spaces.
+    private func space(in holder: String) -> String? {
+        let here = spaces(of: holder)
+        let new = canMake(holder) ? SpaceList.new : nil
+        let real = { (id: String?) in here.first { $0.id == id }?.id }
+        if let picked, picked.holder == holder, let id = picked.space {
+            if let id = id == SpaceList.new ? new : real(id) { return id }
+        }
+        if chosenHost == preset.host, let id = real(preset.space) { return id }
+        return lastSpaces(in: holder).lazy.compactMap { real($0) }.first ?? here.first?.id ?? new
+    }
+
+    private func lastKey(_ holder: String) -> String { "\(host)|\(holder)" }
+
+    /// The space of the session last started in the holder, then the one kept with it: for
+    /// once that session is gone, or not listed yet with its space.
+    private func lastSpaces(in holder: String) -> [String] {
+        guard let last = (Self.kept(savedLast) as [String: [String]])[lastKey(holder)] else { return [] }
+        return [model.sessions.first { $0.id == last.first }?.space, last.dropFirst().first].compactMap { $0 }
     }
 
     /// A computer from before holders on spaces has only Herdr TUI's.
@@ -267,22 +317,32 @@ struct NewSessionView: View {
         spaces.filter { ($0.holder ?? "herdr") == holder || (holder == "" && $0.holder == nil) }
     }
 
-    /// The space the computer is asked for: the one picked, else the one the folder's sessions
-    /// are in; nil lets the computer find the folder's own (it sees all of them), else make one.
-    private func asked(for place: Place) -> String? {
-        if let s = place.space { return s }
-        let here = spaces(of: place.holder)
-        return model.sessions.first { s in
-            s.cwd == folder && HostID.split(s.id).host == chosenHost && here.contains { $0.id == s.space }
-        }?.space
+    /// A computer from before it said so makes a space only in Herdr TUI.
+    private func canMake(_ holder: String) -> Bool {
+        makes?.contains(holder) ?? (holder == "herdr" && !spaces(of: holder).isEmpty)
     }
 
-    /// The space shown: the one asked for, else a new workspace in Herdr TUI and the first
-    /// space in Herdr GUI, as the computer does.
-    private func space(for place: Place) -> String? {
-        let here = spaces(of: place.holder)
-        guard !here.isEmpty else { return nil }
-        return asked(for: place) ?? (place.holder == "herdr-gui" ? here.first?.id : PlaceList.newSpace)
+    /// The folder the place's space works in: the computer's word, else its sessions' here.
+    private func ownFolder(_ place: Place?) -> String? {
+        guard let place, let space = spaces(of: place.holder).first(where: { $0.id == place.space }) else { return nil }
+        return space.folder ?? model.sessions.first { $0.space == space.id && HostID.split($0.id).host == chosenHost }?.cwd
+    }
+
+    /// Where it starts: the folder picked by hand, else the group's, else the space's own,
+    /// else the one last worked in.
+    private var shownFolder: String? {
+        if let folder { return folder }
+        if picked == nil, chosenHost == preset.host, let f = preset.folder { return f }
+        return ownFolder(place) ?? folders?.first
+    }
+
+    /// Another holder or space: the folder follows to the space's own; with none to follow (a
+    /// new space, tmux) it stays where it was.
+    private func pick(_ place: Place) {
+        let before = shownFolder
+        picked = place
+        folder = nil
+        if ownFolder(self.place) == nil { folder = before }
     }
 
     private func placeName(_ holder: String) -> String {
@@ -293,55 +353,20 @@ struct NewSessionView: View {
         }
     }
 
-    /// "Herdr GUI · mau"; with one holder, the space alone.
-    private func placeLabel(_ place: Place) -> String {
-        let space = space(for: place).map { id in
-            id == PlaceList.newSpace ? String(localized: "New workspace") : spaces.first { $0.id == id }?.name ?? id
-        }
-        if places.count == 1, let space { return space }
-        return [placeName(place.holder), space].compactMap { $0 }.joined(separator: " · ")
-    }
-
-    /// A few recent folders, the chosen one always among them.
-    private func shown(_ all: [String]) -> [String] {
-        var list = Array(all.prefix(6))
-        if let folder, !list.contains(folder) { list.insert(folder, at: 0) }
-        return list
-    }
-
-    @ViewBuilder private var folderRows: some View {
-        if let folders {
-            ForEach(shown(folders), id: \.self) { path in
-                Button { folder = path } label: {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(verbatim: Format.folder(path))
-                                .font(.title3.weight(.medium))
-                                .foregroundStyle(.primary)
-                            Text(verbatim: Format.shortPath(path))
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.head)
-                        }
-                        Spacer()
-                        if folder == path {
-                            Image(systemName: "checkmark")
-                                .font(.body.weight(.semibold))
-                                .foregroundStyle(.tint)
-                        }
-                    }
-                    .frame(minHeight: 52)
-                    .contentShape(Rectangle())
+    @ViewBuilder private var folderRow: some View {
+        // With no folder yet (a computer that has worked in none), the way to Other….
+        if shownFolder != nil || folders != nil {
+            NavigationLink(value: Page.folders) {
+                HStack {
+                    Text("Folder")
+                    Spacer(minLength: 12)
+                    Text(verbatim: shownFolder.map(Format.shortPath) ?? "")
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.head)
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("folder-row")
-                .accessibilityAddTraits(folder == path ? .isSelected : [])
             }
-            NavigationLink(value: "") {
-                Text("Other…").frame(minHeight: 44)
-            }
-            .accessibilityIdentifier("other-folder")
+            .accessibilityIdentifier("folder")
         } else if let loadFailed {
             VStack(alignment: .leading, spacing: 4) {
                 Text(verbatim: loadFailed)
@@ -351,7 +376,7 @@ struct NewSessionView: View {
                     .frame(minHeight: 44)
             }
         } else {
-            Loader(size: 22).frame(maxWidth: .infinity, minHeight: 52)
+            LabeledContent("Folder") { Loader(size: 18) }
         }
     }
 
@@ -374,7 +399,7 @@ struct NewSessionView: View {
             }
             .glassButton(prominent: true)
             // Not while a past conversation is being picked up: that would make two sessions.
-            .disabled(folder == nil || agent.isEmpty || starting || resuming != nil)
+            .disabled(shownFolder == nil || !placed || agent.isEmpty || starting || resuming != nil)
             .accessibilityIdentifier("start")
         }
         .padding(.horizontal)
@@ -384,19 +409,17 @@ struct NewSessionView: View {
     /// The chosen computer (nil: the Mac).
     private var chosenHost: String? { host.isEmpty ? nil : host }
 
+    /// Kept when it comes after a pushed page (the folders' own too) cancelled the load; only
+    /// another computer's answer is dropped: its own load fills it in.
     private func load() async {
+        let host = model.newSessionHost
         loadFailed = nil
-        // The preset's folder is on the preset's computer only.
-        let presetFolder = chosenHost == preset.host ? preset.folder : nil
         do {
-            var list = try await model.folders()
-            // Another computer was chosen meanwhile: its own load fills it in.
-            guard !Task.isCancelled else { return }
-            if let f = presetFolder, !list.contains(f) { list.insert(f, at: 0) }
+            let list = try await model.folders()
+            guard model.newSessionHost == host else { return }
             folders = list
-            if folder == nil { folder = presetFolder ?? list.first }
         } catch {
-            guard !Task.isCancelled else { return }
+            guard model.newSessionHost == host, !(error is CancellationError) else { return }
             loadFailed = error.userMessage
         }
     }
@@ -419,21 +442,48 @@ struct NewSessionView: View {
     private func loadSpaces(on host: String?) async {
         guard spaces.isEmpty, starts == nil else { return }
         let p = await model.places()
-        guard !Task.isCancelled, model.newSessionHost == host else { return }
+        guard model.newSessionHost == host else { return }
         spaces = p.spaces
         starts = p.starts
+        makes = p.makes
+        placed = true
     }
 
-    /// Picks a past conversation up where it was, in its own folder.
+    /// What the computer is asked for besides the agent and the folder: the holder (nil for
+    /// the Codex app, asked for as an agent, as computers before places know it), the space
+    /// and the name of a new one.
+    private var asked: (holder: String?, space: String?, name: String?) {
+        let place = place
+        let name = spaceName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (starts == nil || place?.holder == Self.codexApp ? nil : place?.holder, place?.space,
+                place?.space == SpaceList.new && !name.isEmpty ? name : nil)
+    }
+
+    /// The next one starts where this one did.
+    private func remember(_ place: Place?, session: String) {
+        // "": a computer from before places picked for itself.
+        guard let place, !place.holder.isEmpty else { return }
+        savedHolder = place.holder
+        var holders: [String: String] = Self.kept(savedHolders)
+        holders[agent] = place.holder
+        savedHolders = Self.keep(holders)
+        guard let space = place.space else { return }
+        var last: [String: [String]] = Self.kept(savedLast)
+        // A new space's id is the session's to tell, once it is listed.
+        last[lastKey(place.holder)] = space == SpaceList.new ? [session] : [session, space]
+        savedLast = Self.keep(last)
+    }
+
+    /// Picks a past conversation up where it was: in its own folder, in the place shown.
     private func resume(_ p: PastSession) {
         guard resuming == nil, !starting else { return }
         resuming = p.id
         resumeFailed = nil
         Task {
             do {
-                // In the place picked, its own folder's space there.
-                let holder = starts == nil || place?.holder == Self.codexApp ? nil : place?.holder
-                let id = try await model.newSession(agent: p.agent, cwd: p.cwd, prompt: nil, resume: p.id, holder: holder, host: chosenHost)
+                let (place, asked) = (place, asked)
+                let id = try await model.newSession(agent: p.agent, cwd: p.cwd, prompt: nil, resume: p.id, space: asked.space, holder: asked.holder, spaceName: asked.name, host: chosenHost)
+                remember(place, session: id)
                 resuming = nil
                 onStart(id)
             } catch {
@@ -444,20 +494,16 @@ struct NewSessionView: View {
     }
 
     private func start() {
-        guard let folder, !starting, resuming == nil else { return }
+        guard let folder = shownFolder, !starting, resuming == nil else { return }
         starting = true
         startFailed = nil
-        let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         Task {
             do {
                 let chosen = modelBinding.wrappedValue
-                let place = place
-                // The Codex app is asked for as an agent, as computers before places know it.
-                let holder = starts == nil || place?.holder == Self.codexApp ? nil : place?.holder
-                let id = try await model.newSession(agent: started, cwd: folder, prompt: text.isEmpty ? nil : text,
-                                                    space: place.flatMap { asked(for: $0) },
-                                                    model: chosen.isEmpty ? nil : chosen, holder: holder, host: chosenHost)
-                if let place { savedHolder = place.holder }
+                let (place, asked) = (place, asked)
+                let id = try await model.newSession(agent: started, cwd: folder, prompt: nil, space: asked.space,
+                                                    model: chosen.isEmpty ? nil : chosen, holder: asked.holder, spaceName: asked.name, host: chosenHost)
+                remember(place, session: id)
                 starting = false
                 onStart(id)
             } catch {
@@ -468,56 +514,83 @@ struct NewSessionView: View {
     }
 }
 
-/// Where a new session opens: each holder's spaces under its name (Herdr TUI's after "New
-/// workspace"), then the holders without spaces.
-private struct PlaceList: View {
-    static let newSpace = "new"
-    @Environment(\.dismiss) private var dismiss
-    let places: [String]
-    let spaces: [Space]
-    let picked: NewSessionView.Place
-    let name: (String) -> String
-    let onPick: (NewSessionView.Place) -> Void
+/// One of a few, as a segmented control: more than fit scroll sideways, the type keeps its size.
+private struct Segments: View {
+    let items: [(id: String, name: String)]
+    let selection: String
+    /// Each segment is "<tag>-<id>" to the tests.
+    let tag: String
+    let pick: (String) -> Void
 
-    private func spaces(of holder: String) -> [Space] {
-        spaces.filter { ($0.holder ?? "herdr") == holder || (holder == "" && $0.holder == nil) }
+    private static let chosen = Color(UIColor { $0.userInterfaceStyle == .dark ? .systemGray2 : .white })
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            row(filling: true)
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) { row(filling: false) }
+                    .onAppear { proxy.scrollTo(selection) }
+                    .onChange(of: selection) { withAnimation { proxy.scrollTo(selection) } }
+            }
+        }
+        .background(Color(.tertiarySystemFill))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
+
+    private func row(filling: Bool) -> some View {
+        HStack(spacing: 0) {
+            ForEach(items, id: \.id) { item in
+                let on = item.id == selection
+                Button { pick(item.id) } label: {
+                    Text(verbatim: item.name)
+                        .font(.subheadline.weight(on ? .semibold : .regular))
+                        .lineLimit(1)
+                        .fixedSize()
+                        .padding(.horizontal, 16)
+                        .frame(maxWidth: filling ? .infinity : nil, minHeight: 38)
+                        .background(on ? Self.chosen : .clear, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .id(item.id)
+                .accessibilityIdentifier("\(tag)-\(item.id)")
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+        }
+        .padding(3)
+    }
+}
+
+/// The holder's spaces as its sidebar has them, then a new one where it can be made.
+private struct SpaceList: View {
+    static let new = "new"
+    @Environment(\.dismiss) private var dismiss
+    let spaces: [Space]
+    let makes: Bool
+    let picked: String
+    let onPick: (String) -> Void
 
     var body: some View {
         List {
-            ForEach(places.filter { !spaces(of: $0).isEmpty }, id: \.self) { holder in
-                Section {
-                    if holder != "herdr-gui" {
-                        row(Text("New workspace"), NewSessionView.Place(holder: holder, space: Self.newSpace))
-                    }
-                    ForEach(spaces(of: holder), id: \.id) { s in
-                        row(Text(verbatim: s.name), NewSessionView.Place(holder: holder, space: s.id))
-                    }
-                } header: {
-                    if places.count > 1 { Text(verbatim: name(holder)) }
-                }
+            ForEach(spaces, id: \.id) { s in
+                row(Text(verbatim: s.name).foregroundStyle(.primary), s.id)
             }
-            let bare = places.filter { spaces(of: $0).isEmpty }
-            if !bare.isEmpty {
-                Section {
-                    ForEach(bare, id: \.self) { holder in
-                        row(Text(verbatim: name(holder)), NewSessionView.Place(holder: holder, space: nil))
-                    }
-                }
+            if makes {
+                row(Text("New workspace").foregroundStyle(.tint), Self.new)
             }
         }
-        .navigationTitle("Where")
+        .navigationTitle("Workspace")
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    private func row(_ label: Text, _ place: NewSessionView.Place) -> some View {
-        let on = picked == place
+    private func row(_ label: some View, _ id: String) -> some View {
+        let on = picked == id
         return Button {
-            onPick(place)
+            onPick(id)
             dismiss()
         } label: {
             HStack {
-                label.foregroundStyle(.primary)
+                label
                 Spacer()
                 if on {
                     Image(systemName: "checkmark")
@@ -531,6 +604,71 @@ private struct PlaceList: View {
         .buttonStyle(.plain)
         .accessibilityIdentifier("place-row")
         .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+/// A few recent folders, the chosen one always among them, and the way to any other.
+private struct FolderList: View {
+    @Binding var folders: [String]?
+    @Binding var failed: String?
+    let chosen: String?
+    let retry: () -> Void
+    let onPick: (String) -> Void
+
+    private var shown: [String] {
+        var list = Array((folders ?? []).prefix(6))
+        if let chosen, !list.contains(chosen) { list.insert(chosen, at: 0) }
+        return list
+    }
+
+    var body: some View {
+        List {
+            ForEach(shown, id: \.self) { path in
+                Button { onPick(path) } label: {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(verbatim: Format.folder(path))
+                                .font(.title3.weight(.medium))
+                                .foregroundStyle(.primary)
+                            Text(verbatim: Format.shortPath(path))
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.head)
+                        }
+                        Spacer()
+                        if chosen == path {
+                            Image(systemName: "checkmark")
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(.tint)
+                        }
+                    }
+                    .frame(minHeight: 52)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("folder-row")
+                .accessibilityAddTraits(chosen == path ? .isSelected : [])
+            }
+            if folders != nil {
+                NavigationLink(value: NewSessionView.Page.dir("")) {
+                    Text("Other…").frame(minHeight: 44)
+                }
+                .accessibilityIdentifier("other-folder")
+            } else if let failed {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: failed)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Button("Retry", action: retry)
+                        .frame(minHeight: 44)
+                }
+            } else {
+                Loader(size: 22).frame(maxWidth: .infinity, minHeight: 52)
+            }
+        }
+        .navigationTitle("Folder")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -576,7 +714,7 @@ private struct FolderBrowser: View {
                     Text("No folders").foregroundStyle(.secondary)
                 }
                 ForEach(shownChildren, id: \.self) { name in
-                    NavigationLink(value: dir.path == "/" ? "/\(name)" : "\(dir.path)/\(name)") {
+                    NavigationLink(value: NewSessionView.Page.dir(dir.path == "/" ? "/\(name)" : "\(dir.path)/\(name)")) {
                         Label {
                             Text(verbatim: name)
                         } icon: {
@@ -607,18 +745,5 @@ private struct FolderBrowser: View {
     private func load() async {
         failed = false
         do { dir = try await model.dir(path) } catch { failed = true }
-    }
-}
-
-/// The group a new session opens in, under the title (iOS 26).
-private struct Subtitle: ViewModifier {
-    let text: String?
-
-    func body(content: Content) -> some View {
-        if #available(iOS 26, *), let text {
-            content.navigationSubtitle(Text(verbatim: text))
-        } else {
-            content
-        }
     }
 }

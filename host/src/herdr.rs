@@ -273,19 +273,25 @@ impl Herdr {
         self.call("tab.rename", json!({"tab_id": tab, "label": label})).await.map(|_| ())
     }
 
-    /// The spaces (workspaces) in sidebar order.
+    /// The spaces (workspaces) in sidebar order, each with the folder its agents work in.
     pub async fn spaces(&self) -> Vec<mau_core::proto::Space> {
-        let Ok(v) = self.call("workspace.list", json!({})).await else { return vec![] };
+        let (list, agents) = tokio::join!(self.call("workspace.list", json!({})), self.agents());
+        let Ok(v) = list else { return vec![] };
+        let agents = agents.unwrap_or_default();
         let mut list: Vec<_> = v
             .get("workspaces")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-            .map(|w| mau_core::proto::Space {
-                id: w.get("workspace_id").and_then(Value::as_str).unwrap_or_default().to_string(),
-                name: w.get("label").and_then(Value::as_str).unwrap_or_default().to_string(),
-                number: w.get("number").and_then(Value::as_u64).unwrap_or(0) as u32,
-                holder: Some(crate::sessions::Backend::Herdr.name().into()),
+            .map(|w| {
+                let id = w.get("workspace_id").and_then(Value::as_str).unwrap_or_default().to_string();
+                mau_core::proto::Space {
+                    folder: common_folder(agents.iter().filter(|a| a.space_id == id).map(|a| a.cwd.as_str())),
+                    id,
+                    name: w.get("label").and_then(Value::as_str).unwrap_or_default().to_string(),
+                    number: w.get("number").and_then(Value::as_u64).unwrap_or(0) as u32,
+                    holder: Some(crate::sessions::Backend::Herdr.name().into()),
+                }
             })
             .filter(|s| !s.id.is_empty())
             .collect();
@@ -293,10 +299,11 @@ impl Herdr {
         list
     }
 
-    /// Opens a tab in `space`, or in the space that already works in `cwd` (or a new one),
-    /// starts the agent there and returns its pane id. The tab has no label of its own, so
-    /// Herdr names it after the agent's title, like a tab opened by hand.
-    pub async fn new_session(&self, agent: &str, cwd: &str, name: &str, args: Vec<String>, space: Option<String>) -> Result<String> {
+    /// Opens a tab in `space`, or in the space that already works in `cwd` (or a new one,
+    /// called `space_name`, else after its folder), starts the agent there and returns its
+    /// pane id. The tab has no label of its own, so Herdr names it after the agent's title,
+    /// like a tab opened by hand.
+    pub async fn new_session(&self, agent: &str, cwd: &str, name: &str, args: Vec<String>, space: Option<String>, space_name: Option<String>) -> Result<String> {
         let workspace = match space {
             // The phone asked for a space of its own.
             Some(s) if s == NEW_SPACE => None,
@@ -309,7 +316,8 @@ impl Herdr {
                 v.pointer("/tab/tab_id").and_then(Value::as_str).map(String::from)
             }
             None => {
-                let label = std::path::Path::new(cwd).file_name().and_then(|s| s.to_str()).unwrap_or("mau");
+                let named = space_name.as_deref().map(str::trim).filter(|n| !n.is_empty());
+                let label = named.or_else(|| std::path::Path::new(cwd).file_name().and_then(|s| s.to_str())).unwrap_or("mau");
                 let v = self.call("workspace.create", json!({"cwd": cwd, "label": label, "env": shell_env()})).await?;
                 v.pointer("/workspace/active_tab_id").and_then(Value::as_str).map(String::from)
             }
@@ -405,6 +413,19 @@ impl Herdr {
         }
         last.map(|_| ())
     }
+}
+
+/// The folder most of a space's agents work in; the first of them when it is a tie.
+fn common_folder<'a>(folders: impl Iterator<Item = &'a str>) -> Option<String> {
+    let mut seen: Vec<(&str, usize)> = vec![];
+    for f in folders.filter(|f| !f.is_empty()) {
+        match seen.iter_mut().find(|(known, _)| *known == f) {
+            Some((_, n)) => *n += 1,
+            None => seen.push((f, 1)),
+        }
+    }
+    // `max_by_key` keeps the last of equals: the first wins when looked at from the end.
+    seen.into_iter().rev().max_by_key(|(_, n)| *n).map(|(f, _)| f.to_string())
 }
 
 /// A shell's word that it ran the agent's name without its first letters: "zsh: command not
@@ -586,7 +607,7 @@ mod tests {
     #[tokio::test]
     async fn an_agent_whose_first_letter_the_shell_ate_is_typed_again() {
         let f = fake(Shell::EatsFirst);
-        assert_eq!(f.herdr.new_session("codex", "/y", "y-1", hi(), None).await.unwrap(), "w2:p1");
+        assert_eq!(f.herdr.new_session("codex", "/y", "y-1", hi(), None, None).await.unwrap(), "w2:p1");
         assert_eq!(f.count("agent.start"), 1);
         assert_eq!(f.params("pane.send_text"), [json!({"pane_id": "w2:p1", "text": "codex '--' 'hi'"})]);
         // The agent's shell asks nothing as it starts (see `shell_env`).
@@ -597,15 +618,31 @@ mod tests {
     async fn an_agent_that_starts_is_left_alone() {
         // In the space that already works in the folder: a tab there.
         let f = fake(Shell::Runs);
-        assert_eq!(f.herdr.new_session("codex", "/x", "x-1", hi(), None).await.unwrap(), "w1:p2");
+        assert_eq!(f.herdr.new_session("codex", "/x", "x-1", hi(), None, None).await.unwrap(), "w1:p2");
         assert_eq!(f.params("tab.create")[0]["env"]["DISABLE_AUTO_UPDATE"], "true");
         assert_eq!((f.count("agent.start"), f.count("pane.send_text"), f.count("pane.close")), (1, 0, 0));
     }
 
     #[tokio::test]
+    async fn a_new_space_takes_its_name_or_its_folders() {
+        for (name, label) in [(Some(" returns "), "returns"), (Some("  "), "y"), (None, "y")] {
+            let f = fake(Shell::Runs);
+            f.herdr.new_session("codex", "/x/y", "y-1", hi(), Some(NEW_SPACE.into()), name.map(String::from)).await.unwrap();
+            assert_eq!(f.params("workspace.create")[0]["label"], label);
+        }
+    }
+
+    #[test]
+    fn a_space_works_where_most_of_its_agents_do() {
+        assert_eq!(common_folder(["/a", "/b", "/b", ""].into_iter()).as_deref(), Some("/b"));
+        assert_eq!(common_folder(["/a", "/b"].into_iter()).as_deref(), Some("/a"));
+        assert_eq!(common_folder([""].into_iter()), None);
+    }
+
+    #[tokio::test]
     async fn an_agent_that_never_runs_is_an_error_and_its_pane_goes() {
         let f = fake(Shell::Never);
-        let e = f.herdr.new_session("codex", "/y", "y-1", hi(), None).await.unwrap_err();
+        let e = f.herdr.new_session("codex", "/y", "y-1", hi(), None, None).await.unwrap_err();
         assert_eq!(e.to_string(), "codex did not start: zsh: command not found: odex");
         assert_eq!((f.count("pane.send_text"), f.count("pane.close")), (1, 1));
     }
@@ -614,7 +651,7 @@ mod tests {
     async fn when_herdr_cannot_say_nothing_is_typed_again() {
         for shell in [Shell::Old, Shell::Busy] {
             let f = fake(shell);
-            assert_eq!(f.herdr.new_session("codex", "/y", "y-1", hi(), None).await.unwrap(), "w2:p1");
+            assert_eq!(f.herdr.new_session("codex", "/y", "y-1", hi(), None, None).await.unwrap(), "w2:p1");
             assert_eq!((f.count("agent.start"), f.count("pane.send_text")), (1, 0));
         }
     }

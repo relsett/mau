@@ -51,6 +51,27 @@ class Prefs(private val prefs: SharedPreferences?) {
         get() = string("newSessionHolder", "")
         set(value) = put("newSessionHolder", value)
 
+    /** The holder New Session started each agent in last ("": none yet). */
+    fun newSessionHolderOf(agent: String): String = decodeModels(string("newSessionHolders", ""))[agent] ?: ""
+
+    fun setNewSessionHolder(agent: String, holder: String) {
+        val all = decodeModels(string("newSessionHolders", "")).toMutableMap()
+        all[agent] = holder
+        put("newSessionHolders", encodeModels(all))
+    }
+
+    /**
+     * The session New Session started last in a holder of a computer (`place`: "computer|holder"):
+     * its id, then its space when that was known. The next one goes to its space.
+     */
+    fun newSessionLast(place: String): List<String> = decodeModels(string("newSessionLast", ""))[place]?.split('\t').orEmpty()
+
+    fun setNewSessionLast(place: String, session: String, space: String?) {
+        val all = decodeModels(string("newSessionLast", "")).toMutableMap()
+        all[place] = listOfNotNull(session, space).joinToString("\t")
+        put("newSessionLast", encodeModels(all))
+    }
+
     /** The model each agent starts with ("" or none: its own default). */
     fun newSessionModel(agent: String): String = decodeModels(string("newSessionModels", ""))[agent] ?: ""
 

@@ -505,7 +505,7 @@ extension SessionsView {
             .disabled(searching)
             .contextMenu {
                 Button {
-                    creating = NewSessionView.Preset(folder: g.sessions.first?.cwd, space: g.space, holder: g.sessions.first?.backend, name: g.name, host: HostID.split(g.sessions.first?.id ?? "").host)
+                    creating = NewSessionView.Preset(folder: g.sessions.first?.cwd, space: g.space, holder: g.sessions.first?.backend, host: HostID.split(g.sessions.first?.id ?? "").host)
                 } label: { Label("New session here", systemImage: "plus") }
             }
             .accessibilityIdentifier("project")

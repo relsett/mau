@@ -202,11 +202,18 @@ class DemoBackend(
     var hosts: () -> List<ExtraHost> = { emptyList() }
     override suspend fun folders() = Demo.folders
 
-    override suspend fun capabilities(host: String?) = Demo.capabilities
+    /** CODEX_APP: a computer with Codex Desktop, which starts Codex in its app too. */
+    override suspend fun capabilities(host: String?) = Demo.capabilities.let { c ->
+        if ("CODEX_APP" !in flags) c else c.copy(
+            agents = c.agents + c.agents.first { it.id == "codex" }.copy(id = "codex-app", name = "agent.codex-app"),
+            words = c.words + ("en" to c.words.getValue("en") + ("agent.codex-app" to "Codex app")),
+        )
+    }
 
     override suspend fun places() = Places(
-        listOf(Space("w1", "Mau", 1u, "herdr"), Space("w2", Demo.t(ru, "Notes", "Заметки"), 2u, "herdr")),
+        listOf(Space("w1", "Mau", 1u, "herdr", "/Users/me/src/mau"), Space("w2", Demo.t(ru, "Notes", "Заметки"), 2u, "herdr", "/Users/me/notes")),
         listOf("herdr", "tmux"),
+        listOf("herdr"),
     )
     override suspend fun dir(path: String) = Dir(path.ifEmpty { "/Users/me" }, listOf("notes", "src"))
 
@@ -219,7 +226,7 @@ class DemoBackend(
         )
     }
 
-    override suspend fun newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, holder: String?, host: String?) =
+    override suspend fun newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, holder: String?, spaceName: String?, host: String?) =
         "demo:" + UUID.randomUUID().toString().take(4)
 
     /** The demo's computer "reads" every take as the same request, after a moment. */
