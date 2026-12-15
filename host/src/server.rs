@@ -747,7 +747,9 @@ async fn send_message(server: &Server, id: &str, text: &str, submit: bool) -> Re
     }
     // A paste followed by Enter would accept the selected trust choice.
     if s.info.agent == "agy" {
-        anyhow::ensure!(s.info.status != Status::Blocked && screen::read_agent(&screen_now(server, &s).await, "", "agy").status != Status::Blocked,
+        let lines = screen::parse(&server.reg.backends.screen(&s, SCREEN).await?);
+        anyhow::ensure!(!lines.is_empty(), "The agent is not ready");
+        anyhow::ensure!(s.info.status != Status::Blocked && screen::read_agent(&lines, "", "agy").status != Status::Blocked,
             "The agent waits for an answer first");
     }
     // An agent that asked without stopping (Codex): your message is the answer it waits for.
@@ -842,6 +844,9 @@ async fn answer(server: &Server, id: &str, key: &str, question: Option<&str>) ->
     let mut lines = screen_now(server, &s).await;
     screen::drop_side_panel(&mut lines);
     let fresh = screen::read_agent(&lines, "", &s.info.agent);
+    if s.info.agent == "agy" {
+        anyhow::ensure!(!fresh.choices.is_empty() && question.is_some(), "The question has changed");
+    }
     // The screen shows the choices; a form that only the transcript knows has none.
     anyhow::ensure!(!fresh.choices.is_empty() || s.choices.is_empty(), "The agent no longer waits for an answer");
     if let (Some(want), Some(now)) = (question, fresh.question.as_ref().or(s.question.as_ref())) {
@@ -873,6 +878,10 @@ async fn answer(server: &Server, id: &str, key: &str, question: Option<&str>) ->
             for _ in 0..count {
                 press(server, id, step).await?;
                 tokio::time::sleep(Duration::from_millis(120)).await;
+            }
+            if s.info.agent == "agy" && count > 0 {
+                let check = screen::read_agent(&screen_now(server, &s).await, "", "agy");
+                anyhow::ensure!(check.question == fresh.question && check.choices.iter().any(|c| c.selected && c.key == key), "The question has changed");
             }
             press(server, id, "Enter").await
         }
