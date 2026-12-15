@@ -683,7 +683,7 @@ class AppModel(
     }
     /** Herdr's spaces, for opening a new session in one; empty without Herdr. */
     /** Herdr's spaces and the holders a new session can start in; none of either when the computer does not answer. */
-    suspend fun places(): Places = try { offMain { backend.places() } } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { Places(emptyList(), null) }
+    suspend fun places(): Places = try { offMain { backend.places() } } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { Places(emptyList(), null, null) }
     /** The folders in `path` on the computer ("" = home). */
     suspend fun dir(path: String): Dir = offMain { backend.dir(path) }
     /** Conversations that can be picked up again. */
@@ -692,11 +692,12 @@ class AppModel(
     /**
      * Starts an agent; returns its session's id. `space`: the Herdr space to open it in (null:
      * where `cwd` already runs). `holder`: where (`Places.starts`; null: the computer picks).
+     * `spaceName`: the name of the space made for it, when `space` is "new".
      * `host`: the computer (null: the primary). It shows in the list at once, until the computer
      * lists it.
      */
-    suspend fun newSession(agent: String, cwd: String, prompt: String?, resume: String? = null, space: String? = null, model: String? = null, holder: String? = null, host: String? = null): String {
-        val id = offMain { backend.newSession(agent, cwd, prompt, resume, space, model, holder, host) }
+    suspend fun newSession(agent: String, cwd: String, prompt: String?, resume: String? = null, space: String? = null, model: String? = null, holder: String? = null, spaceName: String? = null, host: String? = null): String {
+        val id = offMain { backend.newSession(agent, cwd, prompt, resume, space, model, holder, spaceName, host) }
         // A new session: what is kept under its id belongs to an earlier one (Herdr gives pane ids out again).
         val store = store(id)
         store.startedAnew()

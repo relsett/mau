@@ -8,7 +8,6 @@ import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onFirst
@@ -236,21 +235,38 @@ class PhoneTour {
         start()
         if (!wait("new-session", ms = 30_000)) return note("no + button")
         tag("new-session").performClick()
-        if (!wait("folder-row", ms = 30_000)) note("no folders in 30 s")
+        if (!wait("folder", ms = 30_000)) note("no folder in 30 s")
         shot("new")
         for (agent in listOf("codex", "omp", "claude")) {
             if (has("agent-$agent")) { tag("agent-$agent").performClick(); Thread.sleep(500); shot("new-$agent") } else note("no agent $agent")
         }
         if (wait("model", ms = 15_000)) { tag("model").performScrollTo().performClick(); Thread.sleep(800); shot("new-model"); back() } else note("no Model row")
-        if (wait("space", ms = 5_000)) { tag("space").performScrollTo().performClick(); Thread.sleep(800); shot("new-space"); back() } else note("no Workspace row")
-        if (has("other-folder")) {
-            tag("other-folder").performScrollTo().performClick()
-            if (wait("browse-row", ms = 15_000)) shot("browse-home") else note("the folder browser showed nothing")
-            if (has("folder-filter")) { tag("folder-filter").performTextInput("mau"); Thread.sleep(800); shot("browse-filtered") }
-            // The keyboard first, then the browser.
-            repeat(3) { if (has("choose-folder")) back() }
-        } else note("no Other… row")
-        if (has("prompt")) { tag("prompt").performScrollTo().performTextInput("Just looking"); shot("new-prompt-typed") } else note("no First message field")
+        // Under the agents, where it runs.
+        for (holder in listOf("tmux", "herdr-gui", "herdr")) {
+            if (has("holder-$holder")) { tag("holder-$holder").performScrollTo().performClick(); Thread.sleep(500); shot("new-holder-$holder") }
+        }
+        if (!has("holder-herdr")) note("no Herdr TUI on the switch")
+        if (wait("space", ms = 5_000)) {
+            tag("space").performScrollTo().performClick(); Thread.sleep(800); shot("new-spaces")
+            // The holder's spaces, then a new one: picked, it asks its name.
+            val made = hasTestTag("place-row") and (hasText(Ui.string(R.string.new_workspace)) or hasAnyDescendant(hasText(Ui.string(R.string.new_workspace))))
+            if (exists(made)) {
+                compose.onAllNodes(made, useUnmergedTree = true).onFirst().performScrollTo().performClick()
+                if (wait("space-name", ms = 5_000)) { tag("space-name").performTextInput("Just looking"); shot("new-space-named"); hideKeyboard() } else note("no Name for a new space")
+            } else { note("no New workspace among the spaces"); back() }
+        } else note("no Workspace row")
+        if (has("folder")) {
+            tag("folder").performScrollTo().performClick(); Thread.sleep(800); shot("new-folders")
+            if (wait("other-folder", ms = 10_000)) {
+                tag("other-folder").performScrollTo().performClick()
+                if (wait("browse-row", ms = 15_000)) shot("browse-home") else note("the folder browser showed nothing")
+                if (has("folder-filter")) { tag("folder-filter").performTextInput("mau"); Thread.sleep(800); shot("browse-filtered") }
+                // The keyboard first, then the browser.
+                repeat(3) { if (has("choose-folder")) back() }
+            } else note("no Other… row")
+            if (has("other-folder")) back()
+        } else note("no Folder row")
+        if (has("prompt")) note("New Session still asks for the first message")
         if (has("past-session")) { tag("past-session").performScrollTo(); shot("new-continue") }
         tag("bar-close").performClick()
         Thread.sleep(800)
@@ -300,20 +316,37 @@ class PhoneTour {
         val dir = sandbox
         assumeTrue("needs -e sandbox", dir != null)
         start("MAU_OPEN_ROUTE" to Routes.newSession(folder = dir, holder = "herdr"), "MAU_FAKE_DICTATION" to "Reply with exactly: dictated|2")
-        val folder = Format.folder(dir!!)
-        if (!wait("folder-row", folder, ms = 30_000)) return note("the sandbox folder is not in New session")
-        // Only ever in the sandbox: the chosen row must be it.
-        // The row shows the path under home as "~/…": the whole of it, not only the folder's name.
-        val under = dir.replace(Regex("^/(Users|home)/[^/]+"), "~")
-        val chosen = hasTestTag("folder-row") and isSelected() and (hasAnyDescendant(hasText(under)) or hasAnyDescendant(hasText(dir)))
-        if (!exists(chosen)) return note("the chosen folder isn't the sandbox: not starting")
+        // The Folder row shows the path under home as "~/…": the whole of it, not only the folder's name.
+        val under = dir!!.replace(Regex("^/(Users|home)/[^/]+"), "~")
+        if (!wait("folder", under, ms = 30_000)) return note("the sandbox folder is not in New session")
+        // A space of its own, not a tab in one of the owner's: the folder stays the sandbox.
+        if (wait("space", ms = 20_000)) {
+            tag("space").performScrollTo().performClick()
+            val made = hasTestTag("place-row") and (hasText(Ui.string(R.string.new_workspace)) or hasAnyDescendant(hasText(Ui.string(R.string.new_workspace))))
+            if (!runCatching { compose.waitUntil(10_000) { exists(made) } }.isSuccess) { back(); return note("no New workspace among the spaces: not starting") }
+            compose.onAllNodes(made, useUnmergedTree = true).onFirst().performScrollTo().performClick()
+            if (!wait("space-name", ms = 5_000)) note("no Name for a new space")
+        } else note("no Workspace row")
+        // Only ever in the sandbox: the folder must still be it.
+        if (!wait("folder", under, ms = 5_000)) return note("the chosen folder isn't the sandbox: not starting")
+        if (has("prompt")) note("New Session still asks for the first message")
         shot("claude-new-filled")
-        tag("prompt").performScrollTo().performTextInput("Reply with exactly: tour hello")
-        shot("claude-prompt")
         tag("start").performClick()
         say("started Claude in $dir")
         if (!wait("composer", ms = 60_000)) { shot("claude-not-open"); return note("the session did not open") }
         shot("claude-opened")
+        // In a folder new to it the agent asks whether to trust it before it takes a message.
+        for (i in 0 until 8) {
+            if (has("question-card") && exists(choice("Yes"))) {
+                compose.onAllNodes(choice("Yes"), useUnmergedTree = true).onFirst().performClick()
+                say("answered a question")
+                Thread.sleep(3000)
+                break
+            }
+            Thread.sleep(1000)
+        }
+        // The first message, typed in the session like any other.
+        send("Reply with exactly: tour hello")
         waitFor("tour hello", 120, "claude-first")
 
         // The composer: "/" and "@" suggestions, a long line, cleared (here, in the sandbox only).

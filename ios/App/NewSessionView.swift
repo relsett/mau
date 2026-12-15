@@ -294,16 +294,16 @@ struct NewSessionView: View {
             if let id = id == SpaceList.new ? new : real(id) { return id }
         }
         if chosenHost == preset.host, let id = real(preset.space) { return id }
-        return real(lastSpace(in: holder)) ?? here.first?.id ?? new
+        return lastSpaces(in: holder).lazy.compactMap { real($0) }.first ?? here.first?.id ?? new
     }
 
     private func lastKey(_ holder: String) -> String { "\(host)|\(holder)" }
 
-    /// The space of the session last started in the holder; the one kept with it once that
-    /// session is gone.
-    private func lastSpace(in holder: String) -> String? {
-        guard let last = (Self.kept(savedLast) as [String: [String]])[lastKey(holder)] else { return nil }
-        return model.sessions.first { $0.id == last.first }?.space ?? last.dropFirst().first
+    /// The space of the session last started in the holder, then the one kept with it: for
+    /// once that session is gone, or not listed yet with its space.
+    private func lastSpaces(in holder: String) -> [String] {
+        guard let last = (Self.kept(savedLast) as [String: [String]])[lastKey(holder)] else { return [] }
+        return [model.sessions.first { $0.id == last.first }?.space, last.dropFirst().first].compactMap { $0 }
     }
 
     /// A computer from before holders on spaces has only Herdr TUI's.

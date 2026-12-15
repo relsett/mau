@@ -37,6 +37,22 @@ class GuideTest {
         assertTrue(m.scanOnPairing)
     }
 
+    @Test fun newSessionRemembersWhereEachAgentStarted() {
+        val prefs = Prefs(null)
+        assertEquals("", prefs.newSessionHolderOf("codex"))
+        assertEquals(emptyList<String>(), prefs.newSessionLast("|herdr"))
+        prefs.setNewSessionHolder("codex", "codex-app")
+        prefs.setNewSessionHolder("claude", "herdr")
+        // A real space is kept with the session; a new one's id is the session's to tell.
+        prefs.setNewSessionLast("|herdr", "herdr:w1:p2", "w1")
+        prefs.setNewSessionLast("5e7e5e7e5e7e5e7e|herdr-gui", "herdr-gui:t7", null)
+        assertEquals("codex-app", prefs.newSessionHolderOf("codex"))
+        assertEquals("herdr", prefs.newSessionHolderOf("claude"))
+        assertEquals("", prefs.newSessionHolderOf("omp"))
+        assertEquals(listOf("herdr:w1:p2", "w1"), prefs.newSessionLast("|herdr"))
+        assertEquals(listOf("herdr-gui:t7"), prefs.newSessionLast("5e7e5e7e5e7e5e7e|herdr-gui"))
+    }
+
     @Test fun newSessionRemembersEachAgentsModel() {
         val prefs = Prefs(null)
         // None yet: New Session takes the computer's first.

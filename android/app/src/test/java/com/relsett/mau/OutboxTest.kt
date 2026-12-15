@@ -60,10 +60,10 @@ class FakeBackend : Backend {
     override suspend fun close(session: String) {}
     override suspend fun folders() = emptyList<String>()
     override suspend fun capabilities(host: String?) = com.relsett.mau.core.Capabilities(emptyList(), emptyList(), emptyMap())
-    override suspend fun places() = Places(emptyList(), null)
+    override suspend fun places() = Places(emptyList(), null, null)
     override suspend fun dir(path: String) = Dir(path, emptyList())
     override suspend fun recent() = emptyList<PastSession>()
-    override suspend fun newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, holder: String?, host: String?) = "new"
+    override suspend fun newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, holder: String?, spaceName: String?, host: String?) = "new"
     override suspend fun transcribe(path: String, session: String, languages: List<String>, listener: TranscribeListener): Heard = throw MauException.Unreachable()
     override suspend fun keepDictation(id: String, at: Long, text: String, engine: String, path: String) {}
 }
