@@ -51,6 +51,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -58,6 +59,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import android.icu.text.DateFormat
 import android.icu.text.MeasureFormat
@@ -145,8 +148,11 @@ fun NewSessionScreen(model: AppModel, preset: NewSessionPreset, close: () -> Uni
     var picked by remember { mutableStateOf<Place?>(null) }
     /** The computer has said where it can start (or that it cannot say): until then a Start would leave the holder and the space to the computer. */
     var placed by remember { mutableStateOf(false) }
-    /** The name of the space made for it; empty: called after its folder. */
-    var spaceName by remember { mutableStateOf("") }
+    /** A draft per computer, kept only while this sheet is open. */
+    val spaceNames = remember { mutableStateMapOf<String, String>() }
+    val draftHost = host
+    val spaceName = spaceNames[draftHost].orEmpty()
+    var focusName by remember(host) { mutableStateOf(false) }
     var modelPick by remember { mutableIntStateOf(0) }
     var past by remember { mutableStateOf<List<PastSession>>(emptyList()) }
     var starting by remember { mutableStateOf(false) }
@@ -229,7 +235,7 @@ fun NewSessionScreen(model: AppModel, preset: NewSessionPreset, close: () -> Uni
     // The Codex app is asked for as an agent, as computers before places know it.
     val holderAsked = if (starts == null || place?.holder == CODEX_APP) null else place?.holder
     /** The name of the space made for it; null: called after its folder. */
-    val nameAsked = spaceName.trim().takeIf { place?.space == NEW_SPACE && it.isNotEmpty() }
+    val nameAsked = spaceName.trim().takeIf { starts != null && place?.space == NEW_SPACE && it.isNotEmpty() }
     /** The next one starts where this one did. */
     fun remember(at: Place?, session: String) {
         // "": a computer from before places picked for itself.
@@ -388,6 +394,7 @@ fun NewSessionScreen(model: AppModel, preset: NewSessionPreset, close: () -> Uni
             BackHandler { picking = null }
             SpaceList(spaces.of(place.holder), canMake(place.holder), place.space, back = { picking = null }) {
                 pick(Place(place.holder, it))
+                focusName = it == NEW_SPACE && starts != null
                 picking = null
             }
             return
@@ -429,7 +436,19 @@ fun NewSessionScreen(model: AppModel, preset: NewSessionPreset, close: () -> Uni
                     Divider()
                     // A computer from before names calls it after its folder.
                     if (space == NEW_SPACE && starts != null) {
-                        NameRow(spaceName, shownFolder?.let { Format.folder(it) } ?: "") { spaceName = it }
+                        val focus = remember { FocusRequester() }
+                        val field = remember { BringIntoViewRequester() }
+                        NameRow(spaceName, shownFolder?.let { Format.folder(it) } ?: "", Modifier.focusRequester(focus).bringIntoViewRequester(field)) {
+                            spaceNames[draftHost] = it
+                        }
+                        // Returning from Folder or Model keeps the draft without reopening the keyboard.
+                        LaunchedEffect(Unit) {
+                            if (focusName) {
+                                focusName = false
+                                focus.requestFocus()
+                                field.bringIntoView()
+                            }
+                        }
                         Divider()
                     }
                 }
@@ -521,7 +540,7 @@ private fun Segments(items: List<Pair<String, String>>, selection: String, tag: 
 
 /** The name of a new space, typed on its row; `hint`: what it is called when left empty. */
 @Composable
-private fun NameRow(name: String, hint: String, change: (String) -> Unit) {
+private fun NameRow(name: String, hint: String, modifier: Modifier, change: (String) -> Unit) {
     val p = LocalPalette.current
     Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(stringResource(R.string.name))
@@ -529,7 +548,7 @@ private fun NameRow(name: String, hint: String, change: (String) -> Unit) {
         TextField(
             name,
             change,
-            Modifier.weight(1f).testTag("space-name"),
+            modifier.weight(1f).testTag("space-name"),
             textStyle = MaterialTheme.typography.bodyLarge.merge(end),
             placeholder = { Text(hint, Modifier.fillMaxWidth(), color = p.secondary, textAlign = TextAlign.End, maxLines = 1, overflow = TextOverflow.Ellipsis) },
             singleLine = true,
