@@ -85,6 +85,10 @@ class ComposerTest {
             compose.waitFor("form-question", "Where should it run?")
             compose.tag("form-option-1").performClick()
             compose.tag("form-option-3").performClick()
+            Ui.model(*launch, "MAU_DEMO_FORM" to "1") { it.store("demo:1").checkQuestion = true }
+            gone("form-next")
+            Ui.model(*launch, "MAU_DEMO_FORM" to "1") { it.store("demo:1").checkQuestion = false }
+            compose.waitFor("form-question", "Where should it run?")
             compose.tag("form-next").performClick()
             Ui.settle(*launch, "MAU_DEMO_FORM" to "1") { it.store("demo:1").form == null }
             gone("form")

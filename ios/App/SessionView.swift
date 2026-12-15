@@ -60,11 +60,16 @@ private struct BottomBar: View {
                     StatusCard(store: store, status: status, plan: PlanCard.shows(store.meta?.plan) ? store.meta?.plan : nil)
                         .transition(Self.card)
                 }
-                if store.checkQuestion {
-                    Loader(size: 18)
-                } else if status == .blocked, let form = store.form, !form.questions.isEmpty {
+                if status == .blocked, let form = store.form, !form.questions.isEmpty {
+                    // A second tap on the same alert must not discard a half-written answer.
                     FormCard(store: store, form: form)
+                        .disabled(store.checkQuestion)
+                        .accessibilityHidden(store.checkQuestion)
+                        .opacity(store.checkQuestion ? 0 : 1)
+                        .overlay { if store.checkQuestion { Loader(size: 18) } }
                         .transition(Self.card)
+                } else if store.checkQuestion {
+                    Loader(size: 18)
                 } else if status == .blocked && !store.choices.isEmpty {
                     QuestionCard(store: store, cap: questionCap)
                         .transition(Self.card)

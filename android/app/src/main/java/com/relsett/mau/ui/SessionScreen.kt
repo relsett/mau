@@ -117,7 +117,7 @@ private fun BottomBar(model: AppModel, store: SessionStore, status: Status, agen
         Card(!planInWorkingLine && Plan.shows(plan)) { plan?.let { PlanCard(it) } }
         Card(showsStatus) { StatusCard(model, store, status, if (Plan.shows(plan)) plan else null, openSubagent) }
         val form = store.form
-        Card(!store.checkQuestion && status == Status.BLOCKED && form != null && form.questions.isNotEmpty()) { form?.let { FormCard(model, store, it) } }
+        Card(status == Status.BLOCKED && form != null && form.questions.isNotEmpty()) { form?.let { FormCard(model, store, it) } }
         // A long question scrolls past half the screen.
         val cap = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp / 2).dp
         Card(!store.checkQuestion && status == Status.BLOCKED && (form == null || form.questions.isEmpty()) && store.choices.isNotEmpty()) { QuestionCard(model, store, cap) }
