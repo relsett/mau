@@ -38,6 +38,7 @@ pub enum Backend {
     /// Herdr's desktop app (its terminals run in herdr-core).
     HerdrGui,
     CodexApp,
+    External,
 }
 
 impl Backend {
@@ -48,6 +49,7 @@ impl Backend {
             Backend::Herdr => "herdr",
             Backend::HerdrGui => "herdr-gui",
             Backend::CodexApp => "codex-app",
+            Backend::External => "external",
         }
     }
 }
@@ -86,6 +88,7 @@ pub struct Backends {
     pub herdr: Option<Herdr>,
     pub herdr_gui: Option<HerdrCore>,
     pub(crate) codex_app: Option<Arc<crate::codex_app::CodexApp>>,
+    pub(crate) external: Option<Arc<crate::external::External>>,
 }
 
 /// What can be done to a session's pane, whichever backend has it.
@@ -104,13 +107,19 @@ impl Backends {
             .ok_or_else(|| anyhow!("Codex app is not connected"))
     }
 
+    fn external(&self) -> Result<&Arc<crate::external::External>> {
+        self.external
+            .as_ref()
+            .ok_or_else(|| anyhow!("external backend is not configured"))
+    }
+
     /// The pane's text with the last `lines` lines above the screen.
     pub async fn screen(&self, s: &Session, lines: u32) -> Result<String> {
         match s.backend {
             Backend::Herdr => self.herdr()?.read(&s.pane, lines, false).await,
             Backend::HerdrGui => self.herdr_gui()?.read(&s.pane, lines).await,
             Backend::Tmux => self.tmux.capture(&s.pane, lines).await,
-            Backend::CodexApp => Ok(String::new()),
+            Backend::CodexApp | Backend::External => Ok(String::new()),
         }
     }
 
@@ -121,6 +130,7 @@ impl Backends {
             Backend::HerdrGui => self.herdr_gui()?.send_text(&s.pane, text, submit).await,
             Backend::Tmux => self.tmux.send_text(&s.pane, text, submit).await,
             Backend::CodexApp => self.codex_app()?.send(&s.pane, text).await,
+            Backend::External => self.external()?.send(&s.pane, text).await,
         }
     }
 
@@ -131,6 +141,7 @@ impl Backends {
             Backend::HerdrGui => self.herdr_gui()?.type_in(&s.pane, text).await,
             Backend::Tmux => self.tmux.send_text(&s.pane, text, true).await,
             Backend::CodexApp => self.codex_app()?.send(&s.pane, text).await,
+            Backend::External => self.external()?.send(&s.pane, text).await,
         }
     }
 
@@ -140,7 +151,7 @@ impl Backends {
             Backend::Herdr => self.herdr()?.kill_rows(&s.pane, times).await,
             Backend::HerdrGui => self.herdr_gui()?.kill_rows(&s.pane, times).await,
             Backend::Tmux => self.tmux.kill_rows(&s.pane, times).await,
-            Backend::CodexApp => Ok(()),
+            Backend::CodexApp | Backend::External => Ok(()),
         }
     }
 
@@ -151,6 +162,7 @@ impl Backends {
             Backend::Tmux => self.tmux.key(&s.pane, key).await,
             Backend::CodexApp if key == "Escape" => self.codex_app()?.stop(&s.pane).await,
             Backend::CodexApp => anyhow::bail!("This key is not available in Codex app"),
+            Backend::External => anyhow::bail!("Keys are not supported for external chat sessions"),
         }
     }
 
@@ -160,6 +172,7 @@ impl Backends {
             Backend::HerdrGui => self.herdr_gui()?.close(&s.pane).await,
             Backend::Tmux => self.tmux.close(&s.pane).await,
             Backend::CodexApp => self.codex_app()?.archive(&s.pane).await,
+            Backend::External => anyhow::bail!("External chat sessions are managed by their own daemon"),
         }
     }
 }
@@ -366,6 +379,11 @@ impl Registry {
                     .into_iter()
                     .map(|thread| (codex_app_session(thread), false)),
             );
+        }
+        if let Some(ext) = &self.backends.external {
+            for s in ext.scan().await {
+                found.push((s, false));
+            }
         }
         let (mut out, looking): (Vec<Session>, Vec<bool>) = found.into_iter().unzip();
         self.add_transcripts(&mut out, &looking).await;
@@ -893,7 +911,7 @@ fn hook_session(path: &std::path::Path, kind: Kind) -> Option<String> {
     match kind {
         Kind::Claude => Some(stem.to_string()),
         Kind::Codex => stem.get(stem.len().checked_sub(36)?..).map(str::to_string),
-        Kind::Omp | Kind::Agy => None,
+        Kind::Omp | Kind::Agy | Kind::External => None,
     }
 }
 
@@ -1252,6 +1270,7 @@ impl IdCache {
                 file.map(|p| (p, Kind::Agy))
             }
             Kind::Omp => self.omp_file(&format!("pid:{pid}"), cwd, title).await.map(|p| (p, Kind::Omp)),
+            Kind::External => None,
         }
     }
 
@@ -1653,7 +1672,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let first = claude_transcript(&dir, "5e55a0e0-0000-4000-8000-00000000000a", "2026-12-01T10:00:00.000Z");
         let second = claude_transcript(&dir, "5e55a0e0-0000-4000-8000-00000000000b", "2026-12-01T11:00:00.000Z");
-        let reg = Registry::new(Backends { tmux: Tmux { socket: None }, herdr: None, herdr_gui: None, codex_app: None });
+        let reg = Registry::new(Backends { tmux: Tmux { socket: None }, herdr: None, herdr_gui: None, codex_app: None, external: None });
         let scan = |s: Session, looking: bool| {
             let reg = reg.clone();
             async move {
@@ -1680,7 +1699,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let first = claude_transcript(&dir, "5e55a0e0-0000-4000-8000-00000000000c", "2026-12-01T10:00:00.000Z");
         let second = claude_transcript(&dir, "5e55a0e0-0000-4000-8000-00000000000d", "2026-12-01T11:00:00.000Z");
-        let reg = Registry::new(Backends { tmux: Tmux { socket: None }, herdr: None, herdr_gui: None, codex_app: None });
+        let reg = Registry::new(Backends { tmux: Tmux { socket: None }, herdr: None, herdr_gui: None, codex_app: None, external: None });
         let scan = |s: Session| {
             let reg = reg.clone();
             async move {
