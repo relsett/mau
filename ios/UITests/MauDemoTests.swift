@@ -316,8 +316,15 @@ final class MauDemoTests: XCTestCase {
             app.descendants(matching: .any)
                 .matching(NSPredicate(format: "identifier == 'project' AND label CONTAINS %@", name)).firstMatch
         }
-        XCTAssertTrue(row("Nightly backup").waitForExistence(timeout: 10), "Recent leaves tmux out")
-        XCTAssertTrue(row("Fix flaky login").exists, "Recent leaves Herdr out")
+        // The quiet tmux card lives in Others, below the three sections on top.
+        func recentHasTmux() -> Bool {
+            let backup = row("Nightly backup")
+            for _ in 0..<3 where !backup.exists { app.swipeUp(velocity: .slow) }
+            return backup.exists
+        }
+        XCTAssertTrue(row("Fix flaky login").waitForExistence(timeout: 10), "Recent leaves Herdr out")
+        XCTAssertTrue(recentHasTmux(), "Recent leaves tmux out")
+        app.swipeDown()
         tmux.tap()
         XCTAssertTrue(header("ops").waitForExistence(timeout: 10), "tmux's session is not a group")
         XCTAssertTrue(row("Disk usage").exists, "tmux's tab is missing a session")
@@ -337,7 +344,7 @@ final class MauDemoTests: XCTestCase {
         XCTAssertFalse(tmux.exists, "a hidden holder keeps its tab")
         app.buttons["tab-recent"].tap()
         XCTAssertTrue(row("Fix flaky login").waitForExistence(timeout: 10))
-        XCTAssertFalse(row("Nightly backup").exists, "a hidden holder's session in Recent")
+        XCTAssertFalse(recentHasTmux(), "a hidden holder's session in Recent")
         // Shown again, for the next run.
         app.buttons["menu"].tap()
         XCTAssertTrue(tmuxSwitch.waitForExistence(timeout: 5))
