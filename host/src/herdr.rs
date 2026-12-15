@@ -67,6 +67,11 @@ pub struct Agent {
 /// other agent's title for a manual rename of this pane.
 fn tab_label(tab: &Value, pane: &Value, agents: &[Value]) -> String {
     let label = tab["label"].as_str().unwrap_or_default();
+    // The pane's optional name below can replace its terminal title. Don't let
+    // a copy of the launch command on the tab take precedence over that name.
+    if pane["agent"] == "agy" && pane["terminal_title_stripped"] == label && label.starts_with("agy ") {
+        return String::new();
+    }
     if tab["pane_count"].as_u64().unwrap_or(0) > 1 && agents.iter().any(|other| {
         other["tab_id"] == pane["tab_id"] && other["pane_id"] != pane["pane_id"]
             && (other["terminal_title_stripped"] == label || other["name"] == label)
@@ -587,10 +592,11 @@ mod tests {
     fn split_tabs_keep_each_agents_title() {
         let agents = [
             json!({"tab_id":"t1","pane_id":"p1","terminal_title_stripped":"Checkout"}),
-            json!({"tab_id":"t1","pane_id":"p2","name":"research","terminal_title_stripped":"agy --add-dir /app"}),
+            json!({"tab_id":"t1","pane_id":"p2","agent":"agy","name":"research","terminal_title_stripped":"agy --add-dir /app"}),
             json!({"tab_id":"t2","pane_id":"p3","terminal_title_stripped":"Team"}),
         ];
         let label = |title: &str, pane: usize| tab_label(&json!({"label":title,"pane_count":2}), &agents[pane], &agents);
+        assert_eq!(label("agy --add-dir /app", 1), "");
         assert_eq!(label("Checkout", 1), "");
         assert_eq!(label("research", 0), "");
         assert_eq!(label("Team", 1), "Team");
