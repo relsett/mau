@@ -14,7 +14,7 @@ import org.json.JSONObject
  * One notification as a computer sealed it (host/src/push.rs `alert_request`): what the agent
  * said, about which session, on which computer (`host`, 16 hex: whose key opened it).
  */
-data class Alert(val title: String, val body: String, val session: String, val host: String) {
+data class Alert(val title: String, val body: String, val session: String, val host: String, val checkQuestion: Boolean = false) {
     /** One notification per session: a newer one takes the place of the one before (APNs' collapse id on iOS). */
     val tag: String get() = "$host/$session"
 
@@ -22,7 +22,7 @@ data class Alert(val title: String, val body: String, val session: String, val h
         /** The sealed part opened. Null if it is not what a computer seals. */
         fun from(plain: ByteArray, host: String): Alert? {
             val o = runCatching { JSONObject(String(plain, Charsets.UTF_8)) }.getOrNull() ?: return null
-            return Alert(o.optString("title").ifEmpty { "Mau" }, o.optString("body"), o.optString("session"), host)
+            return Alert(o.optString("title").ifEmpty { "Mau" }, o.optString("body"), o.optString("session"), host, o.optJSONObject("data")?.optBoolean("checkQuestion") == true)
         }
     }
 }
@@ -34,6 +34,7 @@ data class Alert(val title: String, val body: String, val session: String, val h
 object Notifications {
     const val CHANNEL = "agents"
     const val EXTRA_SESSION = "mau.session"
+    const val EXTRA_QUESTION = "mau.checkQuestion"
     const val EXTRA_HOST = "mau.host"
     /**
      * What a notification opens: `MainActivity` under a name only this app can start (not
@@ -52,6 +53,7 @@ object Notifications {
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             .putExtra(EXTRA_SESSION, alert.session)
             .putExtra(EXTRA_HOST, alert.host)
+            .putExtra(EXTRA_QUESTION, alert.checkQuestion)
         val tap = PendingIntent.getActivity(context, alert.tag.hashCode(), open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         // On a lock screen set to hide what notifications say: only that Mau has news.
         val public = NotificationCompat.Builder(context, CHANNEL)

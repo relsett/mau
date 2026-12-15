@@ -21,6 +21,8 @@ pub enum FormInput {
     /// Oh My Pi: one question, a list with the cursor on its first option and
     /// "Other (type your own)" last.
     Cursor,
+    /// Antigravity shows each page on screen and submits on the last Enter.
+    Agy,
 }
 
 /// Where an agent's "/" commands come from besides its built-in ones.
@@ -36,7 +38,8 @@ impl Kind {
         match self {
             Kind::Claude => FormInput::Keys,
             Kind::Codex => FormInput::Message,
-            Kind::Omp | Kind::Agy => FormInput::Cursor,
+            Kind::Omp => FormInput::Cursor,
+            Kind::Agy => FormInput::Agy,
         }
     }
 

@@ -285,13 +285,13 @@ async fn e2e_tmux_fake_agent() {
     assert!(mau.answer(id.clone(), "1".into(), None).await.is_err(), "one key cannot answer a form");
     use mau_core::proto::FormAnswer;
     let answers = vec![FormAnswer { picks: vec![], text: Some("Teal, please".into()) }, FormAnswer { picks: vec![1, 3], text: None }];
-    mau.answer_form(id.clone(), answers).await.unwrap();
+    mau.answer_form(id.clone(), answers, None).await.unwrap();
     until("form answered", 10, || view.has(Role::Assistant, "FORM: Color=Teal, please; Sizes=S, L")).await;
     until("form gone", 5, || view.form.lock().unwrap().is_none() && view.status() == Some(Status::Idle)).await;
     mau.send(id.clone(), "form".into(), true, now_ms()).await.unwrap();
     until("form again", 10, || view.form.lock().unwrap().is_some()).await;
     let answers = vec![FormAnswer { picks: vec![2], text: None }, FormAnswer { picks: vec![2], text: None }];
-    mau.answer_form(id.clone(), answers).await.unwrap();
+    mau.answer_form(id.clone(), answers, None).await.unwrap();
     until("picked", 10, || view.has(Role::Assistant, "FORM: Color=Blue; Sizes=M")).await;
 
     // Your own name for the session.

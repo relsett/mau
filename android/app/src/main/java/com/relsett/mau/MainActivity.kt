@@ -53,7 +53,7 @@ class MainActivity : ComponentActivity() {
         if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         val session = intent.getStringExtra(Notifications.EXTRA_SESSION) ?: return
         val host = intent.getStringExtra(Notifications.EXTRA_HOST) ?: return
-        model.openFromNotification(host, session)
+        model.openFromNotification(host, session, intent.getBooleanExtra(Notifications.EXTRA_QUESTION, false))
     }
 
     override fun onResume() {

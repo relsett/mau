@@ -61,14 +61,33 @@ private struct BottomBar: View {
                         .transition(Self.card)
                 }
                 if status == .blocked, let form = store.form, !form.questions.isEmpty {
+                    // A second tap on the same alert must not discard a half-written answer.
                     FormCard(store: store, form: form)
+                        .disabled(store.checkQuestion)
+                        .accessibilityHidden(store.checkQuestion)
+                        .opacity(store.checkQuestion ? 0 : 1)
+                        .overlay { if store.checkQuestion { Loader(size: 18) } }
                         .transition(Self.card)
+                } else if store.checkQuestion {
+                    Loader(size: 18)
                 } else if status == .blocked && !store.choices.isEmpty {
                     QuestionCard(store: store, cap: questionCap)
                         .transition(Self.card)
+                } else if status == .blocked && agent == "agy" && !store.gone {
+                    Text("Check on your computer.")
+                        .font(.callout)
+                        .accessibilityIdentifier("check-computer")
+                } else if store.questionClosed {
+                    Text("No answer needed.")
+                        .font(.callout)
+                        .accessibilityIdentifier("question-closed")
+                        .task {
+                            try? await Task.sleep(for: .seconds(4))
+                            store.questionClosed = false
+                        }
                 }
                 Composer(store: store, agent: agent)
-                    .disabled(store.gone)
+                    .disabled(store.gone || store.checkQuestion || (agent == "agy" && status == .blocked))
             }
         }
         .padding(.horizontal, 12)
