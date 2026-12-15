@@ -1670,6 +1670,10 @@ async fn watch_loop(server: &Server, id: &str, chat_from: u64, chat_key: Option<
         tokio::time::sleep(Duration::from_millis(300)).await;
     };
     let desktop = server.reg.backends.codex_app.as_ref().filter(|_| s.backend == sessions::Backend::CodexApp);
+    let debug = desktop.is_some() && std::env::var_os("MAU_DEBUG").is_some();
+    if debug {
+        eprintln!("codex-app: registry {} ms", started.elapsed().as_millis());
+    }
     let mut viewed = Instant::now();
     if let Some(app) = desktop {
         app.viewing(&s.pane);
@@ -1732,11 +1736,15 @@ async fn watch_loop(server: &Server, id: &str, chat_from: u64, chat_key: Option<
             // status line's numbers.
             let due = meta.is_none() || meta_at.elapsed() > Duration::from_secs(3);
             let (kind, stem) = (*kind, sessions::transcript_stem(path));
-            let (_, (fresh_meta, ask)) = feed
+            let first_read = (debug && feed.first).then(Instant::now);
+            let (changed, (fresh_meta, ask)) = feed
                 .pump(&server.reg.transcripts, (path, kind, false), send, move |t, fresh| {
                     ((fresh || due).then(|| crate::meta::meta(kind, &stem, &t.meta)), t.ask().cloned())
                 })
                 .await?;
+            if let Some(read) = first_read.filter(|_| !feed.first) {
+                eprintln!("codex-app: chat {} ms, read and send {} ms changed={changed}", started.elapsed().as_millis(), read.elapsed().as_millis());
+            }
             form = if s.backend == sessions::Backend::CodexApp { s.form.clone() } else { ask };
             if let Some(mut now) = fresh_meta {
                 meta_at = Instant::now();

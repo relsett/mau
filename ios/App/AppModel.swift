@@ -916,7 +916,7 @@ final class AppModel {
         s.fresh = false
         s.watchStarted = Date()
         Self.log.notice("watch \(s.id) from \(s.chatFrom)")
-        Self.trace("watch \(s.id) from \(s.chatFrom)")
+        Self.trace("watch from \(s.chatFrom)")
         s.watcher = watcher
     }
 
@@ -1194,6 +1194,7 @@ final class AppModel {
             if watched.contains(id) { startWatch(s) }
         }
         if path.last != id {
+            Self.trace("open session")
             openingFrom = from
             path = [id]
         }
