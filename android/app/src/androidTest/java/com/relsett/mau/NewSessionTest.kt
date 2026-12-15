@@ -3,7 +3,11 @@ package com.relsett.mau
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.hasText
@@ -32,10 +36,10 @@ class NewSessionTest {
 
     private var started: String? = null
 
-    private fun show(slowRecent: Boolean = false, preset: NewSessionPreset = NewSessionPreset(), flags: Set<String> = emptySet()): AppModel {
+    private fun show(slowRecent: Boolean = false, preset: NewSessionPreset = NewSessionPreset(), flags: Set<String> = emptySet(), hosts: Boolean = false): AppModel {
         lateinit var m: AppModel
         InstrumentationRegistry.getInstrumentation().runOnMainSync {
-            m = AppModel.demoModel(ru = false, slowRecent = slowRecent, flags = flags)
+            m = AppModel.demoModel(ru = false, slowRecent = slowRecent, flags = flags, hosts = hosts)
         }
         compose.setContent { OnPage { NewSessionScreen(m, preset, close = {}, onStart = { started = it }) } }
         return m
@@ -146,13 +150,45 @@ class NewSessionTest {
         compose.waitFor("place-row", "New workspace")
         row("place-row", "New workspace").performScrollTo().performClick()
         compose.waitFor("space-name")
-        compose.tag("space-name").performTextInput("Returns")
+        compose.tag("space-name").assertIsDisplayed().assertIsFocused().performTextInput("Returns")
+        tap("folder")
+        compose.waitFor("folder-row", "~/notes")
+        row("folder-row", "~/notes").performScrollTo().performClick()
+        compose.waitFor("space-name")
+        compose.tag("space-name").assertIsNotFocused().assertTextContains("Returns")
         compose.tag("start").performClick()
         compose.waitUntil(5_000) { started != null }
         // It shows in the list at once, in the space asked for.
         assertEquals("new", m.list.info(started!!)?.space)
         assertEquals("herdr", m.prefs.newSessionHolder)
         assertEquals(listOf(started!!), m.prefs.newSessionLast("|herdr"))
+    }
+
+    @Test fun theWorkspaceNameStaysWithItsComputer() {
+        show(hosts = true)
+        fun newSpace() {
+            compose.waitFor("space")
+            tap("space")
+            compose.waitFor("place-row", "New workspace")
+            row("place-row", "New workspace").performScrollTo().performClick()
+            compose.waitFor("space-name")
+            compose.tag("space-name").assertIsFocused()
+        }
+        fun computer(name: String) {
+            tap("host")
+            compose.waitFor("host-choice", name)
+            row("host-choice", name).performClick()
+            compose.waitFor("host", name)
+        }
+        newSpace()
+        compose.tag("space-name").performTextInput("Returns")
+        computer("Server")
+        newSpace()
+        compose.tag("space-name").performTextInput("Other")
+        compose.tag("space-name").assertTextContains("Other")
+        computer("MacBook")
+        newSpace()
+        compose.tag("space-name").assertTextContains("Returns")
     }
 
     /** Slow past conversations don't hold the folders, models and spaces back, nor does a trip to the Model list lose them. */
