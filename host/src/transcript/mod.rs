@@ -64,7 +64,7 @@ pub struct TailMeta {
     pub limits: Vec<Limit>,
     /// Steps with their task id (Claude's TaskUpdate refers to it).
     pub plan: Vec<(String, PlanStep)>,
-    /// Claude's question form still waiting for its answer, with its call id.
+    /// The agent's question form still waiting for its answer, with its call id.
     pub ask: Option<(String, QuestionForm)>,
     /// Whether a turn runs, when the transcript says (Codex): a subagent's status.
     pub working: Option<bool>,
@@ -99,7 +99,7 @@ fn form_of(input: &Value) -> Option<QuestionForm> {
                 .collect(),
         })
         .collect();
-    (!questions.is_empty()).then_some(QuestionForm { questions })
+    (!questions.is_empty()).then_some(QuestionForm { questions, request_id: None })
 }
 
 /// Tools that only keep the plan: shown as the plan, not as steps.

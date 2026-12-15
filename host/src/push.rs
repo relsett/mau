@@ -188,6 +188,12 @@ fn rank(status: &str) -> u8 {
     }
 }
 
+/// A terminal waiting at an unfamiliar prompt needs a visit to the computer,
+/// not an Answer button (or a reply field that would paste into a dialog).
+fn computer_only(s: &Session) -> bool {
+    s.info.agent == "agy" && s.info.status == Status::Blocked && s.form.is_none() && s.choices.is_empty()
+}
+
 impl Live {
     /// Advances the activity to match `current`; returns what to send, if anything.
     pub fn step(&mut self, current: &[Session], now: Instant) -> Option<LiveSend> {
@@ -551,7 +557,7 @@ impl Push {
             self.paired();
         }
         self.delete_stale_channels();
-        let mine: Vec<Session> = current.iter().filter(|s| s.info.status == Status::Blocked || self.by_phone(&s.info.id)).cloned().collect();
+        let mine: Vec<Session> = current.iter().filter(|s| !computer_only(s) && (s.info.status == Status::Blocked || self.by_phone(&s.info.id))).cloned().collect();
         let live = self.live.lock().unwrap().next(&mine, Instant::now());
         if let Some(job) = live {
             let _ = self.live_sender().send(job);
@@ -842,6 +848,7 @@ impl Push {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         norm(s.question.as_deref().unwrap_or_default()).hash(&mut h);
+        s.form.as_ref().and_then(|f| f.request_id.as_ref()).hash(&mut h);
         for c in &s.choices {
             c.label.hash(&mut h);
         }
@@ -864,12 +871,18 @@ impl Push {
             Some((p, k)) => self.transcripts.read(p, *k, false, |t| (t.last_reply().map(String::from), t.ask().cloned())).await,
             None => (None, None),
         };
-        let form = if s.backend == crate::sessions::Backend::CodexApp {
+        if s.info.agent == "agy" && status == Status::Blocked && s.form.is_some() && s.form != transcript_form {
+            return; // Resolved or replaced since the scan.
+        }
+        let form = if s.backend == crate::sessions::Backend::CodexApp || s.info.agent == "agy" {
             s.form.clone()
         } else {
             transcript_form
         };
         let body = match status {
+            Status::Blocked if computer_only(&s) => {
+                if self.russian { "Проверьте на компьютере".into() } else { "Check on your computer".into() }
+            }
             Status::Blocked => {
                 let q = s.question.clone().unwrap_or_default();
                 let lead = if self.russian { "Нужен ответ" } else { "Needs your answer" };
@@ -880,10 +893,10 @@ impl Push {
         let title = format!("{} · {}", s.info.title, crate::sessions::folder(&s.info.cwd));
         // Buttons on the notification: the choices while it asks, a reply field after.
         let simple = form.as_ref().is_none_or(|f| f.questions.len() == 1 && !f.questions[0].multi);
-        let (category, data) = match status {
+        let (category, mut data) = match status {
             // Codex app forms need their structured answers, not a free-text Send.
             Status::Blocked
-                if s.backend == crate::sessions::Backend::CodexApp && s.choices.is_empty() =>
+                if (s.backend == crate::sessions::Backend::CodexApp || s.info.agent == "agy") && s.choices.is_empty() =>
             {
                 ("", serde_json::json!({}))
             }
@@ -895,7 +908,11 @@ impl Push {
             }
             _ => ("mau.reply", serde_json::json!({})),
         };
+        if status == Status::Blocked && s.info.agent == "agy" {
+            data["checkQuestion"] = true.into();
+        }
         let fallback = match (status, self.russian) {
+            (Status::Blocked, _) if computer_only(&s) => body.as_str(),
             (Status::Blocked, true) => "Нужен ответ",
             (Status::Blocked, false) => "Needs your answer",
             (_, true) => "Готово",
@@ -1426,6 +1443,25 @@ mod tests {
         p.register_live(dev("ua2", "sandbox", Some("A")), false);
         let updates = p.live.lock().unwrap().update_tokens.iter().map(|d| d.token.clone()).collect::<Vec<_>>();
         assert_eq!(updates, ["ub", "ua2"]);
+    }
+
+    #[test]
+    fn agy_needs_a_live_question_for_phone_actions() {
+        let p = Push::load(std::env::temp_dir().join("mau-agy-asked.json"), pairing("agy", 0), Default::default(), None);
+        let mut q = s("a", Status::Blocked);
+        q.info.agent = "agy".into();
+        q.question = None;
+        assert!(computer_only(&q));
+        p.transition(&q, Status::Working);
+        assert!(p.due(&[q.clone()]).is_empty());
+        p.transition(&s("a", Status::Working), Status::Blocked);
+        assert!(p.pending.lock().unwrap().is_empty());
+        q.form = Some(mau_core::proto::QuestionForm { questions: vec![], request_id: Some("first".into()) });
+        assert!(!computer_only(&q));
+        assert!(p.new_question(&q));
+        assert!(!p.new_question(&q));
+        q.form.as_mut().unwrap().request_id = Some("second".into());
+        assert!(p.new_question(&q));
     }
 
     #[test]

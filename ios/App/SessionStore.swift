@@ -79,6 +79,9 @@ final class SessionStore {
     var form: QuestionForm?
     /// The form's answers are on their way.
     var formSending = false
+    /// A tap on an agy alert. Wait for the watch, never reconstruct a form from a push.
+    var checkQuestion = false
+    var questionClosed = false
     /// Stop was tapped; cleared when the agent stops working.
     var stopping = false
     var gone = false
@@ -189,6 +192,10 @@ final class SessionStore {
                 chatChanged = true
             case .state(let s, let c, let a, let q, let f):
                 if s != .working { stopping = false }
+                if checkQuestion || s == .blocked {
+                    questionClosed = checkQuestion && (s == .idle || s == .working)
+                    checkQuestion = false
+                }
                 if f != form { formSending = false }
                 form = f
                 status = s
@@ -200,6 +207,13 @@ final class SessionStore {
                 meta = m
             case .gone:
                 gone = true
+                checkQuestion = false
+                questionClosed = false
+                formSending = false
+                pendingChoice = nil
+                choices = []
+                question = nil
+                form = nil
             }
         }
         if chatChanged {

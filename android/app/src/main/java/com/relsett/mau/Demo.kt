@@ -145,7 +145,7 @@ class DemoBackend(
     }
 
     override suspend fun answer(key: String, question: String?, session: String) = key(key, session)
-    override suspend fun answerForm(answers: List<FormAnswer>, session: String) = key("1", session)
+    override suspend fun answerForm(answers: List<FormAnswer>, requestId: String?, session: String) = key("1", session)
 
     override suspend fun setMode(mode: String, session: String) {
         val c = chat(session)
@@ -565,6 +565,11 @@ object Demo {
             seeds["demo:3"] = third.copy(items = items)
         }
         if ("FORM" in flags) seeds["demo:1"] = seeds.getValue("demo:1").copy(form = form(ru))
+        if ("AGY" in flags) {
+            list = list.map { if (it.id == "demo:1") it.copy(agent = "agy") else it }
+            val s = seeds.getValue("demo:1")
+            seeds["demo:1"] = s.copy(choices = emptyList(), question = null, form = s.form?.copy(requestId = "test-request"))
+        }
         return list to seeds
     }
 

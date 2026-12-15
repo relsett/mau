@@ -314,6 +314,8 @@ pub fn read_agent(lines: &[Line], title: &str, agent: &str) -> Reading {
             reading.question = Some(question);
             reading.choices = choices;
         }
+    } else if crate::agy::asking(lines) {
+        reading.status = Status::Blocked;
     } else if rows.last().is_some_and(|s| s.starts_with("esc to cancel"))
         && rows.iter().rev().skip(1).take(12).any(|s| s.starts_with(is_spinner))
     {

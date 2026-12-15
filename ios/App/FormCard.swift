@@ -46,7 +46,7 @@ struct FormCard: View {
                 ForEach(Array(q.options.enumerated()), id: \.offset) { i, o in
                     option(q, index: UInt32(i + 1), o)
                 }
-                if !q.multi {
+                if !q.multi || form.requestId != nil {
                     TextField("Your answer", text: textBinding, axis: .vertical)
                         .lineLimit(1...3)
                         .focused($typing)
@@ -162,6 +162,7 @@ struct FormCard: View {
     private func pick(_ q: FormQuestion, _ index: UInt32) {
         guard picks.indices.contains(page) else { return }
         if q.multi {
+            texts[page] = ""
             if let i = picks[page].firstIndex(of: index) { picks[page].remove(at: i) } else { picks[page].append(index) }
         } else {
             picks[page] = [index]
@@ -189,7 +190,7 @@ struct FormCard: View {
         failed = nil
         Haptic.tap(.medium)
         Task {
-            do { try await model.answerForm(answers, in: store) } catch { failed = error.userMessage }
+            do { try await model.answerForm(answers, for: form, in: store) } catch { if store.form == form { failed = error.userMessage } }
         }
     }
 

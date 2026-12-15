@@ -209,6 +209,8 @@ fun FormCard(model: AppModel, store: SessionStore, form: QuestionForm) {
     val texts = remember(form) { mutableStateListOf<String>().apply { repeat(count) { add("") } } }
     /** The answers did not reach the computer: why, above the button that sends them again. */
     var failed by remember(form) { mutableStateOf<String?>(null) }
+    // Hide the controls during a push refresh, keeping this request's draft.
+    if (store.checkQuestion) return
     fun answered(i: Int) = picks.getOrNull(i)?.isNotEmpty() == true || texts.getOrNull(i)?.isNotBlank() == true
     fun next() {
         if (store.formSending || !answered(page)) return
@@ -270,7 +272,7 @@ fun FormCard(model: AppModel, store: SessionStore, form: QuestionForm) {
                     }
                 }
             }
-            if (!q.multi) {
+            if (!q.multi || form.requestId != null) {
                 Box(Modifier.fillMaxWidth().heightIn(min = 44.dp).clip(RoundedCornerShape(Radius.inner)).background(p.sunken).padding(horizontal = 14.dp, vertical = 11.dp)) {
                     if (texts[page].isEmpty()) Text(stringResource(R.string.your_answer), style = ChatFont.text, color = p.secondary)
                     BasicTextField(
@@ -326,6 +328,7 @@ private fun pick(
     focus: androidx.compose.ui.focus.FocusManager, go: (Int) -> Unit,
 ) {
     if (q.multi) {
+        texts[page] = ""
         picks[page] = if (index in picks[page]) picks[page] - index else picks[page] + index
     } else {
         picks[page] = listOf(index)

@@ -973,7 +973,7 @@ class AppModel(
 
     /** False when the computer took the answers but the question stayed open. */
     suspend fun answerForm(form: QuestionForm, answers: List<com.relsett.mau.core.FormAnswer>, s: SessionStore): Boolean =
-        s.submitForm(form) { offMain { backend.answerForm(answers, s.id) } }
+        s.submitForm(form) { offMain { backend.answerForm(answers, form.requestId, s.id) } }
 
     /** Claude takes your queued messages now instead of when its turn ends: what it runs moves to the background. */
     fun sendNow(s: SessionStore) {
@@ -1116,8 +1116,13 @@ class AppModel(
     }
 
     /** A notification was tapped: its session opens over the list. `host`: the computer whose key opened it. */
-    fun openFromNotification(host: String, session: String) {
+    fun openFromNotification(host: String, session: String, checkQuestion: Boolean = false) {
         val id = notificationTarget(host, session) ?: return
+        if (checkQuestion) {
+            val s = store(id)
+            s.checkQuestion = true
+            if (id in watched) startWatch(s)
+        }
         if (onTop != id) toOpenAlone.value = id
     }
 

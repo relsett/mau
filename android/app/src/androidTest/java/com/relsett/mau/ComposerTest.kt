@@ -73,6 +73,29 @@ class ComposerTest {
         }
     }
 
+    @Test fun antigravityQuestions() {
+        val launch = arrayOf("MAU_DEMO" to "1", "MAU_DEMO_OPEN" to "demo:1", "MAU_DEMO_AGY" to "1")
+        Ui.launch(*launch).use {
+            compose.waitFor("check-computer")
+            gone("choice-1")
+        }
+        Ui.launch(*launch, "MAU_DEMO_FORM" to "1").use {
+            compose.waitFor("form-question", "Which login flow")
+            compose.tag("form-option-2").performClick()
+            compose.waitFor("form-question", "Where should it run?")
+            compose.tag("form-option-1").performClick()
+            compose.tag("form-option-3").performClick()
+            Ui.model(*launch, "MAU_DEMO_FORM" to "1") { it.store("demo:1").checkQuestion = true }
+            gone("form-next")
+            Ui.model(*launch, "MAU_DEMO_FORM" to "1") { it.store("demo:1").checkQuestion = false }
+            compose.waitFor("form-question", "Where should it run?")
+            compose.tag("form-next").performClick()
+            Ui.settle(*launch, "MAU_DEMO_FORM" to "1") { it.store("demo:1").form == null }
+            gone("form")
+            gone("check-computer")
+        }
+    }
+
     /** test14_questionForm: one question at a time, a single pick moves on, several picks, then Answer. */
     @Test fun questionForm() {
         val launch = arrayOf("MAU_DEMO" to "1", "MAU_DEMO_OPEN" to "demo:1", "MAU_DEMO_FORM" to "1")
