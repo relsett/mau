@@ -1179,8 +1179,14 @@ final class AppModel {
     }
 
     /// `from`: what `session_opened` reports.
-    func open(_ id: String, from: Telemetry.OpenSource) {
+    func open(_ id: String, from: Telemetry.OpenSource, checkQuestion: Bool = false) {
         guard ticket != nil || !extras.isEmpty else { return }
+        if checkQuestion {
+            let s = store(id)
+            s.checkQuestion = true
+            // Returning from the background can leave this same chat open.
+            if watched.contains(id) { startWatch(s) }
+        }
         if path.last != id {
             openingFrom = from
             path = [id]

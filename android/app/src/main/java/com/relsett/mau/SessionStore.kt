@@ -59,8 +59,8 @@ class SessionStore(val id: String, val storage: MacStorage?) {
     var choices by mutableStateOf<List<Choice>>(emptyList())
     /** What the agent is doing right now ("Billowing… 7m 26s"), while it works. */
     var activity by mutableStateOf<String?>(null)
-    /** The agent's question while it waits for an answer. */
-    var checkQuestion = false
+    /** A notification tap waits for the current watch, even if the chat was already open. */
+    var checkQuestion by mutableStateOf(false)
     var questionClosed by mutableStateOf(false)
     var question by mutableStateOf<String?>(null)
     /** Model, context, limits and the agent's plan. */
@@ -214,7 +214,17 @@ class SessionStore(val id: String, val storage: MacStorage?) {
                     pendingChoice = null
                 }
                 is SessionEvent.Meta -> meta = event.meta
-                SessionEvent.Gone -> gone = true
+                SessionEvent.Gone -> {
+                    gone = true
+                    checkQuestion = false
+                    questionClosed = false
+                    pendingForm?.cancel()
+                    pendingForm = null
+                    pendingChoice = null
+                    choices = emptyList()
+                    question = null
+                    form = null
+                }
             }
         }
         if (chatChanged) {

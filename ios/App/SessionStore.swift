@@ -207,6 +207,13 @@ final class SessionStore {
                 meta = m
             case .gone:
                 gone = true
+                checkQuestion = false
+                questionClosed = false
+                formSending = false
+                pendingChoice = nil
+                choices = []
+                question = nil
+                form = nil
             }
         }
         if chatChanged {

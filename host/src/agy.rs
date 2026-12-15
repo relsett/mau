@@ -274,7 +274,24 @@ pub async fn answer(
         "An answer is already being sent."
     );
     let _guard = Guard(session.info.id.clone());
-    Picker { reg, session, form }.fill(answers).await
+    Picker { reg, session, form }.fill(answers).await?;
+    // The last Enter can be lost. Do not let a checked box, another page or the
+    // write-in field look like success just because it is no longer the first page.
+    let (path, kind) = session
+        .transcript
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!(CHANGED))?;
+    for _ in 0..50 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let pending = reg
+            .transcripts
+            .read(path, *kind, false, |t| t.ask().cloned())
+            .await;
+        if pending.as_ref() != Some(form) {
+            return Ok(());
+        }
+    }
+    anyhow::bail!(CHECK)
 }
 
 #[cfg(test)]

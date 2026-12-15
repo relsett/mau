@@ -1118,10 +1118,12 @@ class AppModel(
     /** A notification was tapped: its session opens over the list. `host`: the computer whose key opened it. */
     fun openFromNotification(host: String, session: String, checkQuestion: Boolean = false) {
         val id = notificationTarget(host, session) ?: return
-        if (onTop != id) {
-            store(id).checkQuestion = checkQuestion
-            toOpenAlone.value = id
+        if (checkQuestion) {
+            val s = store(id)
+            s.checkQuestion = true
+            if (id in watched) startWatch(s)
         }
+        if (onTop != id) toOpenAlone.value = id
     }
 
     /** The id here of session `session` of computer `host` (16 hex); null for a computer no longer paired. */
