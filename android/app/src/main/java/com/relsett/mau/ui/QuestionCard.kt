@@ -209,6 +209,8 @@ fun FormCard(model: AppModel, store: SessionStore, form: QuestionForm) {
     val texts = remember(form) { mutableStateListOf<String>().apply { repeat(count) { add("") } } }
     /** The answers did not reach the computer: why, above the button that sends them again. */
     var failed by remember(form) { mutableStateOf<String?>(null) }
+    // Hide the controls during a push refresh, keeping this request's draft.
+    if (store.checkQuestion) return
     fun answered(i: Int) = picks.getOrNull(i)?.isNotEmpty() == true || texts.getOrNull(i)?.isNotBlank() == true
     fun next() {
         if (store.formSending || !answered(page)) return
