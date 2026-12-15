@@ -170,15 +170,19 @@ final class MauLiveTests: XCTestCase {
         guard let folder = env["NEW_FOLDER"] ?? env["TEST_RUNNER_NEW_FOLDER"] else { throw XCTSkip("Set TEST_RUNNER_NEW_FOLDER") }
         XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 30), "no sessions")
         app.buttons["new-session"].tap()
+        let folders = app.descendants(matching: .any).matching(identifier: "folder").firstMatch
+        XCTAssertTrue(folders.waitForExistence(timeout: 20), "no Folder row")
+        folders.tap()
         let row = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'folder-row' AND label CONTAINS %@", folder)).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 20), "no folder \(folder)")
         row.tap()
-        let prompt = app.descendants(matching: .any).matching(identifier: "prompt").firstMatch
-        var n = 0
-        while !prompt.exists && n < 15 { app.swipeUp(); n += 1 }
-        prompt.tap()
-        prompt.typeText("Ответь одним словом: привет")
         app.buttons["start"].tap()
+        // The first message is typed in the session, like any other.
+        let field = app.descendants(matching: .any).matching(identifier: "composer").firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 30), "the new session did not open")
+        field.tap()
+        field.typeText("Ответь одним словом: привет")
+        app.buttons["send"].tap()
         let started = Date()
         for i in 0..<10 {
             sleep(3)

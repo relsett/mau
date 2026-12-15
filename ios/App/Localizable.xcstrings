@@ -823,16 +823,6 @@
         }
       }
     },
-    "First message": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Первое сообщение"
-          }
-        }
-      }
-    },
     "Folder": {
       "localizations": {
         "ru": {
@@ -2818,12 +2808,22 @@
         }
       }
     },
-    "Where": {
+    "Workspace": {
       "localizations": {
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Где"
+            "value": "Пространство"
+          }
+        }
+      }
+    },
+    "New": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Новое"
           }
         }
       }
