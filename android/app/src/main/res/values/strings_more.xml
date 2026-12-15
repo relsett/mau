@@ -15,10 +15,10 @@
     <string name="other_folder">Other…</string>
     <string name="ns_model">Model</string>
     <string name="model_default">Default</string>
-    <string name="where">Where</string>
+    <string name="workspace">Workspace</string>
+    <string name="space_new">New</string>
     <string name="automatic">Automatic</string>
     <string name="new_workspace">New workspace</string>
-    <string name="first_message">First message</string>
     <string name="continue_past">Continue</string>
     <string name="ns_retry">Retry</string>
     <string name="start_agent">Start agent</string>

@@ -226,7 +226,8 @@ final class MauPhoneTour: XCTestCase {
                     note("the new space isn't on the row: \(shown)")
                 }
                 let name = element("space-name")
-                if wait(name, 3) { name.tap(); name.typeText("Just looking"); shot("new-space-named"); dismissKeyboard() } else { note("no Name for a new space") }
+                // Done puts the keyboard away.
+                if wait(name, 3) { name.tap(); name.typeText("Just looking\n"); sleep(1); shot("new-space-named") } else { note("no Name for a new space") }
             } else { note("no New workspace among the spaces"); back() }
         } else { note("no Workspace row") }
         let folder = element("folder")

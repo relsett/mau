@@ -55,7 +55,7 @@ interface Backend {
     suspend fun dir(path: String): Dir
     suspend fun recent(): List<PastSession>
     /** Starts an agent; returns its session's id, qualified by `host`. */
-    suspend fun newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, holder: String?, host: String?): String
+    suspend fun newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, holder: String?, spaceName: String?, host: String?): String
     /** The computer `session` is on reads the take at `path` (`languages`: the phone's, BCP 47). */
     suspend fun transcribe(path: String, session: String, languages: List<String>, listener: TranscribeListener): Heard
     /** Kept dictations go to the primary computer. */
@@ -160,8 +160,8 @@ class LiveBackend(private val connection: Connection) : Backend {
     override suspend fun dir(path: String): Dir = mau(newSessionHost).dir(path)
     override suspend fun recent(): List<PastSession> = mau(newSessionHost).recent()
 
-    override suspend fun newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, holder: String?, host: String?): String {
-        val id = mau(host).newSession(agent, cwd, prompt, resume, space, model, holder)
+    override suspend fun newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, holder: String?, spaceName: String?, host: String?): String {
+        val id = mau(host).newSession(agent, cwd, prompt, resume, space, model, holder, spaceName)
         return HostID.qualify(id, host)
     }
 

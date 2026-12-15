@@ -1,9 +1,13 @@
 package com.relsett.mau.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -16,6 +20,10 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -33,9 +41,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
@@ -52,6 +57,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import android.icu.text.DateFormat
 import android.icu.text.MeasureFormat
@@ -65,6 +71,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -89,8 +96,6 @@ data class NewSessionPreset(
     val folder: String? = null,
     /** The Herdr space to open it in. */
     val space: String? = null,
-    /** The group's name. */
-    val name: String? = null,
     /** The computer it is on (`HostID`; null: the primary). */
     val host: String? = null,
     /** The holder to open it in (`SessionInfo.backend`): the list's tab or the group's. */
@@ -100,18 +105,20 @@ data class NewSessionPreset(
 private const val CODEX_APP = "codex-app"
 private const val NEW_SPACE = "new"
 
-/** A holder and its space; space null: the folder's own, else the holder's first choice. */
+/** A holder and the space in it; space null: the one last started in, else its first. */
 private data class Place(val holder: String, val space: String? = null)
 
 /** A computer from before holders on spaces has only Herdr TUI's. */
 private fun List<Space>.of(holder: String) = filter { (it.holder ?: "herdr") == holder || (holder == "" && it.holder == null) }
 
 /**
- * New Session (ios/App/NewSessionView.swift): the computer, the agent, a folder (recent ones, or
- * any through the browser), the model, where it runs (a holder and its space), a first message; or a past conversation
- * to continue. Folders, models, spaces and past conversations load side by side, each section
- * filling as its answer comes; the pages over it (folders, models, spaces) do not stop them.
- * `onStart` gets the new session's id.
+ * New Session (ios/App/NewSessionView.swift): the computer, the agent and, under it, where it
+ * runs (the holder; for Codex its app first), then the workspace (the holder's own spaces, or a
+ * new one named here), the folder (the workspace's own, or any through the browser) and the
+ * model; or a past conversation to continue. The first message is typed in the session.
+ * Folders, models, spaces and past conversations load side by side, each part filling as its
+ * answer comes; the pages over it (folders, models, spaces) do not stop them. `onStart` gets the
+ * new session's id.
  */
 @Composable
 fun NewSessionScreen(model: AppModel, preset: NewSessionPreset, close: () -> Unit, onStart: (String) -> Unit) {
@@ -127,20 +134,24 @@ fun NewSessionScreen(model: AppModel, preset: NewSessionPreset, close: () -> Uni
     var savedAgent by remember { mutableStateOf(model.prefs.newSessionAgent) }
     var folders by remember { mutableStateOf<List<String>?>(null) }
     var loadFailed by remember { mutableStateOf<String?>(null) }
+    /** The folder picked by hand; null: the space's own. */
     var folder by remember { mutableStateOf<String?>(null) }
     var spaces by remember { mutableStateOf<List<Space>>(emptyList()) }
     /** The holders a session can start in now; null from a computer before them, which picks. */
     var starts by remember { mutableStateOf<List<String>?>(null) }
-    /** Picked on Where; null: the preset's, else the one last started in. */
+    /** The holders a space can be made in now; null from a computer before them: Herdr TUI. */
+    var makes by remember { mutableStateOf<List<String>?>(null) }
+    /** Picked on the switch or in the list of spaces; null: the preset's, else the last. */
     var picked by remember { mutableStateOf<Place?>(null) }
+    /** The name of the space made for it; empty: called after its folder. */
+    var spaceName by remember { mutableStateOf("") }
     var modelPick by remember { mutableIntStateOf(0) }
     var past by remember { mutableStateOf<List<PastSession>>(emptyList()) }
-    var prompt by remember { mutableStateOf("") }
     var starting by remember { mutableStateOf(false) }
     var startFailed by remember { mutableStateOf<String?>(null) }
     var resuming by remember { mutableStateOf<String?>(null) }
     var resumeFailed by remember { mutableStateOf<Pair<String, String>?>(null) }
-    /** The pages over the form: the folder browser's way down, or the model or space list. */
+    /** The pages over the form: the folder browser's way down, or the folder, model or space list. */
     val browsing = remember { mutableStateListOf<String>() }
     var picking by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableIntStateOf(0) }
@@ -150,40 +161,63 @@ fun NewSessionScreen(model: AppModel, preset: NewSessionPreset, close: () -> Uni
     val chosenHost = host.ifEmpty { null }
     /** The agents the chosen computer starts, in its order. */
     val agents = Catalog.shared.starting(chosenHost)
-    /** The agents to pick from: the Codex app is a place for Codex, picked on Where. */
+    /** The agents to pick from: the Codex app is a place for Codex, picked on the switch below. */
     val pickable = agents.filter { it.id != CODEX_APP }
     // Codex picked in the Codex app before it was a place is Codex.
     val want = if (savedAgent == CODEX_APP) "codex" else savedAgent
     val agent = if (pickable.any { it.id == want }) want else pickable.firstOrNull()?.id ?: want
-    /** The holders this agent can start in, in the list's order. "": a computer from before them, which picks for itself. */
+    /** The holders this agent can start in, in the list's order; for Codex its app first. "": a computer from before them, which picks for itself. */
     val places = run {
         val order = Catalog.shared.holderOrder
         val list = (starts ?: listOf(if (spaces.isEmpty()) "" else "herdr")).withIndex()
             .sortedBy { (i, h) -> order.indexOf(h).takeIf { it >= 0 } ?: (order.size + i) }.map { it.value }
-        // Last: Codex starts in a terminal unless the Codex app is picked.
-        if (agent == "codex" && agents.any { it.id == CODEX_APP }) list + CODEX_APP else list
+        if (agent == "codex" && agents.any { it.id == CODEX_APP }) listOf(CODEX_APP) + list else list
     }
-    // Where it starts: picked on Where, else the preset's holder (its tab or group), else the one
-    // last started in, else the first.
-    val place = picked?.takeIf { it.holder in places } ?: run {
+    val sessions by model.sessions.collectAsState()
+    /** A computer from before it said so makes a space only in Herdr TUI. */
+    fun canMake(holder: String) = makes?.contains(holder) ?: (holder == "herdr" && spaces.of(holder).isNotEmpty())
+    /** The space of the session last started in the holder, then the one kept with it: for once that session is gone, or not listed yet with its space. */
+    fun lastSpaces(holder: String): List<String> {
+        val last = model.prefs.newSessionLast("$host|$holder")
+        val session = last.firstOrNull() ?: return emptyList()
+        return listOfNotNull(sessions.firstOrNull { it.id == session }?.space, last.getOrNull(1))
+    }
+    /** The space it opens in: the one picked, else the group's, else the one last started in, else the first; a new one where there is none yet. null: the holder has no spaces. */
+    fun spaceIn(holder: String, picked: Place?): String? {
+        val here = spaces.of(holder)
+        val new = if (canMake(holder)) NEW_SPACE else null
+        fun real(id: String?) = here.firstOrNull { it.id == id }?.id
+        picked?.takeIf { it.holder == holder }?.space?.let { id -> (if (id == NEW_SPACE) new else real(id))?.let { return it } }
+        if (chosenHost == preset.host) real(preset.space)?.let { return it }
+        return lastSpaces(holder).firstNotNullOfOrNull { real(it) } ?: here.firstOrNull()?.id ?: new
+    }
+    /**
+     * Where it starts with `picked`. The holder: picked on the switch, else the preset's (its tab
+     * or group), else the one this agent was last started in, else the one last started in, else
+     * the first. With the space it opens in there.
+     */
+    fun placeWith(picked: Place?): Place? {
         val mine = chosenHost == preset.host
         // Codex picked in the Codex app before it was a place starts there still.
         val last = model.prefs.newSessionHolder.ifEmpty { if (savedAgent == CODEX_APP) CODEX_APP else "" }
-        val holder = listOfNotNull(if (mine) preset.holder else null, last).firstOrNull { it in places } ?: places.firstOrNull()
-        holder?.let { h -> Place(h, if (mine) preset.space?.takeIf { id -> spaces.of(h).any { it.id == id } } else null) }
+        val known = listOfNotNull(picked?.holder, if (mine) preset.holder else null, model.prefs.newSessionHolderOf(agent).ifEmpty { null }, last)
+        val holder = known.firstOrNull { it in places } ?: places.firstOrNull() ?: return null
+        return Place(holder, spaceIn(holder, picked))
     }
-    val sessions by model.sessions.collectAsState()
-    /** The space the computer is asked for: the one picked, else the one the folder's sessions are in; null lets the computer find the folder's own (it sees all of them), else make one. */
-    fun askedFor(p: Place): String? {
-        p.space?.let { return it }
-        val here = spaces.of(p.holder)
-        return sessions.firstOrNull { s -> s.cwd == folder && HostID.host(s.id) == chosenHost && here.any { it.id == s.space } }?.space
+    val place = placeWith(picked)
+    /** The folder the place's space works in: the computer's word, else its sessions' here. */
+    fun ownFolder(p: Place?): String? {
+        val space = p?.let { at -> spaces.of(at.holder).firstOrNull { it.id == at.space } } ?: return null
+        return space.folder ?: sessions.firstOrNull { it.space == space.id && HostID.host(it.id) == chosenHost }?.cwd
     }
-    /** The space shown: the one asked for, else a new workspace in Herdr TUI and the first space in Herdr GUI, as the computer does. */
-    fun spaceFor(p: Place): String? {
-        val here = spaces.of(p.holder)
-        if (here.isEmpty()) return null
-        return askedFor(p) ?: if (p.holder == "herdr-gui") here.first().id else NEW_SPACE
+    // Where it starts: the folder picked by hand, else the group's, else the space's own, else
+    // the one last worked in.
+    val shownFolder = folder ?: (if (picked == null && chosenHost == preset.host) preset.folder else null) ?: ownFolder(place) ?: folders?.firstOrNull()
+    /** Another holder or space: the folder follows to the space's own; with none to follow (a new space, tmux) it stays where it was. */
+    fun pick(p: Place) {
+        val before = shownFolder
+        picked = p
+        folder = if (ownFolder(placeWith(p)) == null) before else null
     }
     /** The agent the computer is asked for: Codex in the Codex app is its own. */
     val started = if (place?.holder == CODEX_APP) CODEX_APP else agent
@@ -192,16 +226,21 @@ fun NewSessionScreen(model: AppModel, preset: NewSessionPreset, close: () -> Uni
     val chosenModel = remember(started, modelsHere, modelPick) { model.prefs.newSessionModel(started).takeIf { m -> modelsHere.any { it.id == m } } ?: "" }
     // The Codex app is asked for as an agent, as computers before places know it.
     val holderAsked = if (starts == null || place?.holder == CODEX_APP) null else place?.holder
+    /** The name of the space made for it; null: called after its folder. */
+    val nameAsked = spaceName.trim().takeIf { place?.space == NEW_SPACE && it.isNotEmpty() }
+    /** The next one starts where this one did. */
+    fun remember(at: Place?, session: String) {
+        at ?: return
+        model.prefs.newSessionHolder = at.holder
+        model.prefs.setNewSessionHolder(agent, at.holder)
+        // A new space's id is the session's to tell, once it is listed.
+        at.space?.let { model.prefs.setNewSessionLast("$host|${at.holder}", session, it.takeIf { id -> id != NEW_SPACE }) }
+    }
 
     suspend fun loadFolders() {
         loadFailed = null
-        // The preset's folder is on the preset's computer only.
-        val presetFolder = if (chosenHost == preset.host) preset.folder else null
         try {
-            var list = model.folders()
-            if (presetFolder != null && presetFolder !in list) list = listOf(presetFolder) + list
-            folders = list
-            if (folder == null) folder = presetFolder ?: list.firstOrNull()
+            folders = model.folders()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -210,7 +249,7 @@ fun NewSessionScreen(model: AppModel, preset: NewSessionPreset, close: () -> Uni
     }
 
     // Everything here is the chosen computer's: another computer starts over. All four at once,
-    // each section filled as its answer comes: the past conversations take the computer longest
+    // each part filled as its answer comes: the past conversations take the computer longest
     // (it reads their transcripts) and must not hold the rest up.
     LaunchedEffect(host) {
         model.newSessionHost = chosenHost
@@ -218,6 +257,7 @@ fun NewSessionScreen(model: AppModel, preset: NewSessionPreset, close: () -> Uni
         folder = null
         spaces = emptyList()
         starts = null
+        makes = null
         past = emptyList()
         picked = null
         done.clear()
@@ -230,6 +270,7 @@ fun NewSessionScreen(model: AppModel, preset: NewSessionPreset, close: () -> Uni
                 val p = model.places()
                 spaces = p.spaces
                 starts = p.starts
+                makes = p.makes
                 done += Loads.SPACES
             }
         }
@@ -247,19 +288,23 @@ fun NewSessionScreen(model: AppModel, preset: NewSessionPreset, close: () -> Uni
                 if (model.newSessionHost != h) return@launch
                 spaces = p.spaces
                 starts = p.starts
+                makes = p.makes
             }
             if (past.isEmpty() && Loads.PAST in done) launch { model.recent().let { if (model.newSessionHost == h) past = it } }
         }
     }
 
+    /** Picks a past conversation up where it was: in its own folder, in the place shown. */
     fun resume(p: PastSession) {
         if (resuming != null || starting) return
         resuming = p.id
         resumeFailed = null
+        val at = place
+        val (holder, name) = holderAsked to nameAsked
         scope.launch(Dispatchers.Main) {
             try {
-                // In the place picked, its own folder's space there.
-                val id = model.newSession(p.agent, p.cwd, null, resume = p.id, holder = holderAsked, host = chosenHost)
+                val id = model.newSession(p.agent, p.cwd, null, resume = p.id, space = at?.space, holder = holder, spaceName = name, host = chosenHost)
+                remember(at, id)
                 resuming = null
                 onStart(id)
             } catch (e: CancellationException) {
@@ -272,16 +317,17 @@ fun NewSessionScreen(model: AppModel, preset: NewSessionPreset, close: () -> Uni
     }
 
     fun start() {
-        val f = folder ?: return
+        val f = shownFolder ?: return
         if (starting || resuming != null) return
         starting = true
         startFailed = null
-        val text = prompt.trim()
+        val at = place
+        val (holder, name) = holderAsked to nameAsked
+        val (agentAsked, modelAsked) = started to chosenModel
         scope.launch(Dispatchers.Main) {
             try {
-                val at = place
-                val id = model.newSession(started, f, text.ifEmpty { null }, space = at?.let { askedFor(it) }, model = chosenModel.ifEmpty { null }, holder = holderAsked, host = chosenHost)
-                if (at != null) model.prefs.newSessionHolder = at.holder
+                val id = model.newSession(agentAsked, f, null, space = at?.space, model = modelAsked.ifEmpty { null }, holder = holder, spaceName = name, host = chosenHost)
+                remember(at, id)
                 starting = false
                 onStart(id)
             } catch (e: CancellationException) {
@@ -302,12 +348,25 @@ fun NewSessionScreen(model: AppModel, preset: NewSessionPreset, close: () -> Uni
                 browsing.last(),
                 back = { browsing.removeAt(browsing.lastIndex) },
                 open = { browsing.add(it) },
-                pick = { picked ->
-                    folders?.let { if (picked !in it) folders = listOf(picked) + it }
-                    folder = picked
+                pick = { chosen ->
+                    folders?.let { if (chosen !in it) folders = listOf(chosen) + it }
+                    folder = chosen
                     browsing.clear()
+                    picking = null
                 },
             )
+            return
+        }
+        picking == "folders" -> {
+            BackHandler { picking = null }
+            SubPage(stringResource(R.string.folder), back = { picking = null }) {
+                Section {
+                    FolderRows(folders, shownFolder, loadFailed, pick = {
+                        folder = it
+                        picking = null
+                    }, other = { browsing.add("") }, retry = { reload++ })
+                }
+            }
             return
         }
         picking == "model" -> {
@@ -319,10 +378,10 @@ fun NewSessionScreen(model: AppModel, preset: NewSessionPreset, close: () -> Uni
             }
             return
         }
-        picking == "space" && place != null -> {
+        picking == "space" && place?.space != null -> {
             BackHandler { picking = null }
-            PlaceList(places, spaces, Place(place.holder, spaceFor(place)), { placeName(it) }, back = { picking = null }) {
-                picked = it
+            SpaceList(spaces.of(place.holder), canMake(place.holder), place.space, back = { picking = null }) {
+                pick(Place(place.holder, it))
                 picking = null
             }
             return
@@ -332,9 +391,6 @@ fun NewSessionScreen(model: AppModel, preset: NewSessionPreset, close: () -> Uni
     val p = LocalPalette.current
     Column(Modifier.fillMaxSize().testTag("new-session-sheet")) {
         TopBar(stringResource(R.string.new_session), close, close = stringResource(R.string.cancel))
-        preset.name?.let {
-            Text(it, Modifier.fillMaxWidth().padding(bottom = 4.dp), color = p.secondary, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
-        }
         Column(
             Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
@@ -345,25 +401,51 @@ fun NewSessionScreen(model: AppModel, preset: NewSessionPreset, close: () -> Uni
                     Picker(stringResource(R.string.computer), names.firstOrNull { it.first == host }?.second ?: "", names, Modifier.testTag("host")) { host = it }
                 }
             }
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().testTag("agent")) {
-                pickable.forEachIndexed { i, a ->
-                    val id = a.id
-                    SegmentedButton(
-                        selected = agent == id,
-                        onClick = {
-                            savedAgent = id
-                            model.prefs.newSessionAgent = id
-                        },
-                        shape = SegmentedButtonDefaults.itemShape(i, pickable.size),
-                        modifier = Modifier.testTag("agent-$id"),
-                        colors = raisedSegment(),
-                        icon = {},
-                    ) { Text(Catalog.shared.word(a.name), maxLines = 1) }
+            // Who, and under it where.
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Segments(pickable.map { it.id to Catalog.shared.word(it.name) }, agent, "agent", Modifier.testTag("agent")) {
+                    savedAgent = it
+                    model.prefs.newSessionAgent = it
+                }
+                if (place != null && places.size > 1) {
+                    val names = places.map { it to placeName(it) }
+                    Segments(names, place.holder, "holder") { pick(Place(it)) }
                 }
             }
-            Section(stringResource(R.string.folder)) { FolderRows(folders, folder, loadFailed, pick = { folder = it }, other = { browsing.add("") }, retry = { reload++ }) }
-            if (modelsHere.isNotEmpty()) {
-                Section {
+            Section {
+                place?.space?.let { space ->
+                    SettingRow(
+                        stringResource(R.string.workspace),
+                        Modifier.testTag("space"),
+                        value = if (space == NEW_SPACE) stringResource(R.string.space_new) else spaces.firstOrNull { it.id == space }?.name ?: space,
+                        onClick = { picking = "space" },
+                    )
+                    Divider()
+                    // A computer from before names calls it after its folder.
+                    if (space == NEW_SPACE && starts != null) {
+                        NameRow(spaceName, shownFolder?.let { Format.folder(it) } ?: "") { spaceName = it }
+                        Divider()
+                    }
+                }
+                when {
+                    shownFolder != null -> Row(
+                        Modifier.fillMaxWidth().clickable { picking = "folders" }.heightIn(min = 52.dp).padding(horizontal = 16.dp).testTag("folder"),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(stringResource(R.string.folder))
+                        Text(shortPath(shownFolder), Modifier.weight(1f).padding(start = 12.dp), color = p.secondary, textAlign = TextAlign.End, maxLines = 1, overflow = TextOverflow.StartEllipsis)
+                    }
+                    loadFailed != null -> Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                        Text(loadFailed!!, color = p.secondary, style = MaterialTheme.typography.bodySmall)
+                        TextButton({ reload++ }, Modifier.heightIn(min = 44.dp)) { Text(stringResource(R.string.ns_retry)) }
+                    }
+                    else -> Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(stringResource(R.string.folder), Modifier.weight(1f))
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    }
+                }
+                if (modelsHere.isNotEmpty()) {
+                    Divider()
                     SettingRow(
                         stringResource(R.string.ns_model),
                         Modifier.testTag("model"),
@@ -371,29 +453,6 @@ fun NewSessionScreen(model: AppModel, preset: NewSessionPreset, close: () -> Uni
                         onClick = { picking = "model" },
                     )
                 }
-            }
-            if (place != null && (places.size > 1 || spaces.of(place.holder).isNotEmpty())) {
-                Section {
-                    // "Herdr GUI · mau"; with one holder, the space alone.
-                    val newSpace = stringResource(R.string.new_workspace)
-                    val space = spaceFor(place)?.let { id -> if (id == NEW_SPACE) newSpace else spaces.firstOrNull { it.id == id }?.name ?: id }
-                    val shown = if (places.size == 1 && space != null) space else listOfNotNull(placeName(place.holder), space).joinToString(" · ")
-                    SettingRow(stringResource(R.string.where), Modifier.testTag("space"), value = shown, onClick = { picking = "space" })
-                }
-            }
-            Section {
-                TextField(
-                    prompt,
-                    { prompt = it },
-                    Modifier.fillMaxWidth().testTag("prompt"),
-                    placeholder = { Text(stringResource(R.string.first_message)) },
-                    minLines = 2,
-                    maxLines = 6,
-                    colors = TextFieldDefaults.colors(
-                        focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
-                        focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
-                    ),
-                )
             }
             val continuable = past.filter { it.agent == started }.take(15)
             if (continuable.isNotEmpty()) {
@@ -413,7 +472,7 @@ fun NewSessionScreen(model: AppModel, preset: NewSessionPreset, close: () -> Uni
         ) {
             startFailed?.let { Text(it, Modifier.testTag("start-error"), color = p.danger, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center) }
             // Not while a past conversation is being picked up: that would make two sessions.
-            Button(::start, Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("start"), enabled = folder != null && agent.isNotEmpty() && !starting && resuming == null) {
+            Button(::start, Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("start"), enabled = shownFolder != null && agent.isNotEmpty() && !starting && resuming == null) {
                 if (starting) {
                     CircularProgressIndicator(Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
                 } else {
@@ -424,9 +483,60 @@ fun NewSessionScreen(model: AppModel, preset: NewSessionPreset, close: () -> Uni
     }
 }
 
+/**
+ * One of a few, as a segmented control: they share the width while they fit, and more than fit
+ * scroll sideways, each as wide as the widest, so the type keeps its size. Each is "<tag>-<id>"
+ * to the tests.
+ */
+@Composable
+private fun Segments(items: List<Pair<String, String>>, selection: String, tag: String, modifier: Modifier = Modifier, pick: (String) -> Unit) {
+    val p = LocalPalette.current
+    val scroll = rememberScrollState()
+    val chosen = remember { BringIntoViewRequester() }
+    // The chosen one is on screen when the row scrolls.
+    LaunchedEffect(selection, items.size) { runCatching { chosen.bringIntoView() } }
+    BoxWithConstraints(modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.sunken)) {
+        Row(Modifier.horizontalScroll(scroll).widthIn(min = maxWidth).width(IntrinsicSize.Max).padding(3.dp)) {
+            for ((id, name) in items) {
+                val on = id == selection
+                Box(
+                    Modifier.weight(1f).then(if (on) Modifier.bringIntoViewRequester(chosen) else Modifier)
+                        .clip(RoundedCornerShape(9.dp)).background(if (on) p.surface else Color.Transparent)
+                        .semantics { selected = on }.clickable { pick(id) }.heightIn(min = 38.dp).padding(horizontal = 16.dp).testTag("$tag-$id"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(name, maxLines = 1, softWrap = false, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        }
+    }
+}
+
+/** The name of a new space, typed on its row; `hint`: what it is called when left empty. */
+@Composable
+private fun NameRow(name: String, hint: String, change: (String) -> Unit) {
+    val p = LocalPalette.current
+    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(stringResource(R.string.name))
+        val end = TextStyle(textAlign = TextAlign.End)
+        TextField(
+            name,
+            change,
+            Modifier.weight(1f).testTag("space-name"),
+            textStyle = MaterialTheme.typography.bodyLarge.merge(end),
+            placeholder = { Text(hint, Modifier.fillMaxWidth(), color = p.secondary, textAlign = TextAlign.End, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            singleLine = true,
+            colors = TextFieldDefaults.colors(
+                focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
+                focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
+            ),
+        )
+    }
+}
+
 private enum class Loads { MODELS, SPACES, PAST }
 
-/** A few recent folders, the chosen one always among them, and "Other…" for the browser. */
+/** The folder page's rows: a few recent folders, the chosen one always among them, and "Other…" for the browser. */
 @Composable
 private fun ColumnScope.FolderRows(folders: List<String>?, folder: String?, failed: String?, pick: (String) -> Unit, other: () -> Unit, retry: () -> Unit) {
     val p = LocalPalette.current
@@ -543,12 +653,12 @@ private fun SubPage(title: String, back: () -> Unit, action: (@Composable () -> 
 
 /** A row that is picked, with a tick when it is the one. */
 @Composable
-private fun PickRow(name: String, picked: Boolean, tag: String, tap: () -> Unit) {
+private fun PickRow(name: String, picked: Boolean, tag: String, color: Color = Color.Unspecified, tap: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().semantics { selected = picked }.clickable(onClick = tap).heightIn(min = 48.dp).padding(horizontal = 16.dp).testTag(tag),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(name, Modifier.weight(1f))
+        Text(name, Modifier.weight(1f), color = color)
         if (picked) Icon(Icons.Filled.Check, null, tint = LocalPalette.current.accent)
     }
 }
@@ -571,7 +681,7 @@ private fun ModelList(models: List<AgentModel>, selection: String, back: () -> U
     }
 }
 
-/** The holder's name on Where: the Codex app by its agent's, a computer that picks for itself "Automatic". */
+/** The holder's name on the switch: the Codex app by its agent's, a computer that picks for itself "Automatic". */
 @Composable
 private fun placeName(holder: String): String = when (holder) {
     "" -> stringResource(R.string.automatic)
@@ -579,27 +689,18 @@ private fun placeName(holder: String): String = when (holder) {
     else -> Holders.name(holder)
 }
 
-/** Where a new session opens: each holder's spaces under its name (Herdr TUI's after New workspace), then the holders without spaces. */
+/** The holder's spaces as its sidebar has them, then a new one where it can be made. */
 @Composable
-private fun PlaceList(places: List<String>, spaces: List<Space>, selection: Place, name: @Composable (String) -> String, back: () -> Unit, pick: (Place) -> Unit) {
-    SubPage(stringResource(R.string.where), back) {
-        for (holder in places.filter { spaces.of(it).isNotEmpty() }) {
-            Section(if (places.size > 1) name(holder) else null) {
-                val rows = (if (holder == "herdr-gui") emptyList() else listOf(Place(holder, NEW_SPACE) to stringResource(R.string.new_workspace))) +
-                    spaces.of(holder).map { Place(holder, it.id) to it.name }
-                rows.forEachIndexed { i, (p, label) ->
-                    if (i > 0) Divider()
-                    PickRow(label, selection == p, "place-row") { pick(p) }
-                }
+private fun SpaceList(spaces: List<Space>, makes: Boolean, selection: String, back: () -> Unit, pick: (String) -> Unit) {
+    SubPage(stringResource(R.string.workspace), back) {
+        Section {
+            spaces.forEachIndexed { i, s ->
+                if (i > 0) Divider()
+                PickRow(s.name, selection == s.id, "place-row") { pick(s.id) }
             }
-        }
-        val bare = places.filter { spaces.of(it).isEmpty() }
-        if (bare.isNotEmpty()) {
-            Section {
-                bare.forEachIndexed { i, holder ->
-                    if (i > 0) Divider()
-                    PickRow(name(holder), selection == Place(holder), "place-row") { pick(Place(holder)) }
-                }
+            if (makes) {
+                if (spaces.isNotEmpty()) Divider()
+                PickRow(stringResource(R.string.new_workspace), selection == NEW_SPACE, "place-row", color = LocalPalette.current.accent) { pick(NEW_SPACE) }
             }
         }
     }
