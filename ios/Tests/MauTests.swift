@@ -77,6 +77,11 @@ final class SessionStoreTests: XCTestCase {
         s.checkQuestion = true
         s.apply([.state(.blocked, [], nil, nil, nil), .state(.working, [], nil, nil, nil)])
         XCTAssertFalse(s.questionClosed)
+        s.checkQuestion = true
+        s.apply([.gone])
+        XCTAssertFalse(s.checkQuestion)
+        XCTAssertTrue(s.gone)
+        XCTAssertNil(s.form)
     }
 
     func testMergeReplacesByIndexKeepsOrderAndStartsOverOnReset() {

@@ -90,6 +90,11 @@ class OutboxTest {
         s.checkQuestion = true
         s.apply(listOf(idle.copy(status = Status.BLOCKED), idle))
         assertFalse(s.questionClosed)
+        s.checkQuestion = true
+        s.apply(listOf(SessionEvent.Gone))
+        assertTrue(s.gone)
+        assertFalse(s.checkQuestion)
+        assertTrue(s.form == null)
     }
 
     @Test fun onlyAChangedFormConfirmsAnAnswer() = runBlocking {

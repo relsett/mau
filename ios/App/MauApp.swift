@@ -97,8 +97,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             } else if action == "reply", let typed {
                 await model.replyFromNotification(session: session, text: typed)
             } else if action == UNNotificationDefaultActionIdentifier {
-                if checkQuestion && model.visible != session { model.store(session).checkQuestion = true }
-                model.open(session, from: .notification)
+                model.open(session, from: .notification, checkQuestion: checkQuestion)
             }
         }
     }

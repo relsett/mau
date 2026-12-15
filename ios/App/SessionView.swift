@@ -60,7 +60,9 @@ private struct BottomBar: View {
                     StatusCard(store: store, status: status, plan: PlanCard.shows(store.meta?.plan) ? store.meta?.plan : nil)
                         .transition(Self.card)
                 }
-                if status == .blocked, let form = store.form, !form.questions.isEmpty {
+                if store.checkQuestion {
+                    Loader(size: 18)
+                } else if status == .blocked, let form = store.form, !form.questions.isEmpty {
                     FormCard(store: store, form: form)
                         .transition(Self.card)
                 } else if status == .blocked && !store.choices.isEmpty {
@@ -80,7 +82,7 @@ private struct BottomBar: View {
                         }
                 }
                 Composer(store: store, agent: agent)
-                    .disabled(store.gone || (agent == "agy" && status == .blocked))
+                    .disabled(store.gone || store.checkQuestion || (agent == "agy" && status == .blocked))
             }
         }
         .padding(.horizontal, 12)
