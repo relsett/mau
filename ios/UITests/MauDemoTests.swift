@@ -783,8 +783,10 @@ final class MauDemoTests: XCTestCase {
         app.buttons["tab-recent"].tap()
         let created = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier == 'session-row' AND label CONTAINS 'mau · Codex'")).firstMatch
-        let labels = app.descendants(matching: .any).matching(identifier: "session-row").allElementsBoundByIndex.map(\.label)
-        XCTAssertTrue(created.waitForExistence(timeout: 5), "the new session is not listed: \(labels)")
+        // A new, idle thread is first in Others, below the three active sections.
+        // List only exposes the row to XCTest once it scrolls into view.
+        if !created.waitForExistence(timeout: 2) { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(created.waitForExistence(timeout: 5), "the new session is not listed in Recent")
         app.buttons["tab-codex-app"].tap()
         let holderRow = app.descendants(matching: .any).matching(identifier: "session-row").firstMatch
         XCTAssertTrue(holderRow.waitForExistence(timeout: 5), "the new session is not under the Codex app holder")
