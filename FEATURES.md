@@ -399,6 +399,11 @@ Everything under ~/.config/mau, 0700/0600, cross-process lock on phones.json. se
 - Flag: `MAU_CONFIG_DIR`
 - Tests: paths.rs `private_files_and_folders`; pairing.rs `another_process_waits_for_the_lock`; server.rs `the_first_frame_is_small`
 
+### External chat sessions
+Headless chat daemons register a JSON manifest in `~/.config/mau/external/*.json` (`id`, `title`, optional `group`, `transcript` JSONL path, localhost/HTTPS `send_url`, optional `status_url` and bearer `token`). `mau-host` tails the append-only JSONL (`{"role":"user"|"assistant"|"system","content":"…","timestamp":"…"}`), forwards phone messages to `send_url` with `{"text":"…","async":true}`, polls `status_url` for `working`, and fires a sealed push whenever a new assistant reply lands.
+- Code: `host/src/external.rs`, `host/src/transcript/external.rs`, `host/src/sessions.rs` (`Backend::External`), `host/src/push.rs` (`external_reply`)
+- Tests: external.rs `scans_manifest_and_ignores_invalid_urls`; transcript/external.rs `parses_external_jsonl_roles_and_timestamps`
+
 ## Infra
 
 ### Relay license: 14 free days, then lifetime

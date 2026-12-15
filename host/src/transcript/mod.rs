@@ -8,6 +8,7 @@ mod agy;
 mod claude;
 pub mod codex;
 mod discovery;
+mod external;
 mod omp;
 mod tail;
 
@@ -26,6 +27,8 @@ pub enum Kind {
     Omp,
     /// Antigravity CLI.
     Agy,
+    /// External JSONL chat daemon.
+    External,
 }
 
 impl Kind {
@@ -36,6 +39,7 @@ impl Kind {
             "codex" => Some(Kind::Codex),
             "omp" => Some(Kind::Omp),
             "agy" => Some(Kind::Agy),
+            "external" => Some(Kind::External),
             _ => None,
         }
     }
@@ -48,6 +52,7 @@ impl Kind {
             Kind::Codex => codex::items(v),
             Kind::Omp => omp::items(v),
             Kind::Agy => agy::items(v),
+            Kind::External => external::items(v),
         }
     }
 }
@@ -155,7 +160,7 @@ fn chrono_like_ms(s: &str) -> Option<i64> {
     let (date, time) = s.split_once('T')?;
     let mut d = date.split('-').map(|x| x.parse::<i64>());
     let (y, m, day) = (d.next()?.ok()?, d.next()?.ok()?, d.next()?.ok()?);
-    let time = time.trim_end_matches('Z');
+    let time = time.trim_end_matches('Z').trim_end_matches("+00:00");
     let (hms, frac) = time.split_once('.').unwrap_or((time, "0"));
     let mut t = hms.split(':').map(|x| x.parse::<i64>());
     let (hh, mm, ss) = (t.next()?.ok()?, t.next()?.ok()?, t.next()?.ok()?);
@@ -435,6 +440,7 @@ impl TailMeta {
             Kind::Codex => self.codex(v),
             Kind::Omp => self.omp(v),
             Kind::Agy => self.agy(v),
+            Kind::External => {}
         }
     }
 }
