@@ -1,9 +1,10 @@
 //! Agents' own transcript files → chat items. Each agent's format has a module of its own
-//! (`claude`, `codex`, `omp`) that turns a line into items (`P`) and reads what else it says
+//! (`claude`, `codex`, `omp`, `agy`) that turns a line into items (`P`) and reads what else it says
 //! into `TailMeta`; `discovery` finds the files, `tail` reads one as it grows. The files are
 //! append-only, so an item's index in the parsed sequence is stable and the phone can resume
 //! from it.
 
+mod agy;
 mod claude;
 pub mod codex;
 mod discovery;
@@ -23,6 +24,8 @@ pub enum Kind {
     Codex,
     /// Oh My Pi (`omp`).
     Omp,
+    /// Antigravity CLI.
+    Agy,
 }
 
 impl Kind {
@@ -32,6 +35,7 @@ impl Kind {
             "claude" => Some(Kind::Claude),
             "codex" => Some(Kind::Codex),
             "omp" => Some(Kind::Omp),
+            "agy" => Some(Kind::Agy),
             _ => None,
         }
     }
@@ -43,6 +47,7 @@ impl Kind {
             Kind::Claude => claude::items(v, sub),
             Kind::Codex => codex::items(v),
             Kind::Omp => omp::items(v),
+            Kind::Agy => agy::items(v),
         }
     }
 }
@@ -329,6 +334,7 @@ impl TailMeta {
             Kind::Claude => self.claude(v),
             Kind::Codex => self.codex(v),
             Kind::Omp => self.omp(v),
+            Kind::Agy => self.agy(v),
         }
     }
 }
