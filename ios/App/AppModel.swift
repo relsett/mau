@@ -910,6 +910,7 @@ final class AppModel {
     private func startWatch(_ s: SessionStore) {
         s.watcher?.stop()
         s.generation += 1
+        s.beginHistory()
         guard let watcher = backend.watch(s) else { return }
         s.gone = false
         s.fresh = false
@@ -917,6 +918,11 @@ final class AppModel {
         Self.log.notice("watch \(s.id) from \(s.chatFrom)")
         Self.trace("watch \(s.id) from \(s.chatFrom)")
         s.watcher = watcher
+    }
+
+    func retryHistory(_ s: SessionStore) {
+        guard watched.contains(s.id), s.desktopHistory == .failed else { return }
+        startWatch(s)
     }
 
     /// "Earlier" past what is kept: the watch starts over further back, and what it brings
@@ -1248,10 +1254,13 @@ final class AppModel {
     func newSession(agent: String, cwd: String, prompt: String?, resume: String? = nil, space: String? = nil, model: String? = nil, holder: String? = nil, spaceName: String? = nil, host: String? = nil) async throws -> String {
         let id = try await backend.newSession(agent: agent, cwd: cwd, prompt: prompt, resume: resume, space: space, model: model, holder: holder, spaceName: spaceName, host: host)
         Telemetry.shared.track(.sessionCreated(agent: Telemetry.Agent(agent), resumed: resume != nil, withPrompt: !(prompt ?? "").isEmpty))
-        // A new session: what is kept under its id belongs to an earlier one (Herdr gives pane
-        // ids out again).
+        // Desktop ids belong to the thread. Continuing it must keep its outbox.
+        // A pane id, on the other hand, may have been used for an earlier session.
         let store = list.store(id)
-        store.startedAnew()
+        let desktop = agent == "codex-app"
+        let emptyDesktop = desktop && resume == nil && (prompt ?? "").isEmpty
+        if emptyDesktop { store.newDesktopThread() }
+        if !desktop { store.startedAnew() }
         // The first message shows at once, as one already on the Mac; the transcript's copy
         // takes its place when the agent has written it.
         if let prompt, !prompt.isEmpty, resume == nil {
@@ -1262,8 +1271,8 @@ final class AppModel {
         let neighbour = sessions.first { $0.space != nil && $0.space == space && HostID.split($0.id).host == onHost?.host }
         let folder = onHost.map { "\($0.name) · \(Format.folder(cwd))" } ?? Format.folder(cwd)
         list.addProvisional(SessionInfo(
-            id: id, backend: "", agent: agent, title: Format.folder(cwd), cwd: cwd,
-            status: .working, activityMs: now, hasChat: false, lastMessageMs: now, lastReplyMs: 0, seenMs: 0,
+            id: id, backend: desktop ? "codex-app" : "", agent: desktop ? "codex" : agent, title: Format.folder(cwd), cwd: cwd,
+            status: emptyDesktop ? .idle : .working, activityMs: now, hasChat: false, lastMessageMs: now, lastReplyMs: 0, seenMs: 0,
             group: neighbour?.group ?? folder, space: space, spaceOrder: neighbour?.spaceOrder ?? 0))
         return id
     }

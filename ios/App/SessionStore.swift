@@ -87,6 +87,26 @@ final class SessionStore {
     var gone = false
     /// The watch has delivered since it (re)started: what is shown is current.
     var fresh = false
+
+    // A Desktop thread may report its status before the Mac can read its history.
+    // Only Chat settles that wait. Older hosts send nothing for an unchanged cache
+    // or a thread we just started without a first message.
+    enum DesktopHistory: Equatable { case new, loading(Int), failed, ready }
+    private(set) var desktopHistory: DesktopHistory?
+
+    func beginHistory() {
+        let local = HostID.split(id).id
+        guard local.hasPrefix("codex-app:"), !local.contains("#"), desktopHistory != .new else { return }
+        desktopHistory = items.isEmpty ? .loading(generation) : .ready
+    }
+
+    func historyTimedOut(_ watch: Int) {
+        guard generation == watch, desktopHistory == .loading(watch) else { return }
+        desktopHistory = .failed
+    }
+
+    func newDesktopThread() { desktopHistory = .new }
+
     var outbox: [Outgoing] = [] { didSet { saveOutbox() } }
     var pendingChoice: String?
     /// Text handed back to the composer (Edit on an unsent message).
@@ -181,6 +201,7 @@ final class SessionStore {
         for event in events {
             switch event {
             case .chat(let new, let reset, let key, let resume):
+                if desktopHistory != nil { desktopHistory = .ready }
                 if let key { chatKey = key }
                 self.resume = resume
                 chatDirty = true
@@ -206,6 +227,7 @@ final class SessionStore {
             case .meta(let m):
                 meta = m
             case .gone:
+                desktopHistory = nil
                 gone = true
                 checkQuestion = false
                 questionClosed = false

@@ -67,6 +67,53 @@ private func step(_ idx: UInt64, running: Bool) -> ChatItem {
 
 @MainActor
 final class SessionStoreTests: XCTestCase {
+    func testDesktopHistoryIsIndependentOfStatusAndWake() {
+        let s = SessionStore(id: HostID.qualify("codex-app:one", host: "1234567890abcdef"), storage: nil)
+        s.beginHistory()
+        s.apply([.state(.working, [], nil, nil, nil), .meta(Meta(model: nil, contextPct: nil, limits: [], plan: [], background: [], mode: nil))])
+        s.fresh = true
+        XCTAssertEqual(s.desktopHistory, .loading(0))
+        s.historyTimedOut(0)
+        XCTAssertEqual(s.desktopHistory, .failed)
+        // The slow watch can still recover on its own.
+        s.apply([.chat([msg(0, .assistant, "loaded")], true, "key", 1)])
+        XCTAssertEqual(s.desktopHistory, .ready)
+        s.generation += 1
+        s.beginHistory()
+        s.historyTimedOut(1)
+        XCTAssertEqual(s.desktopHistory, .ready)
+        s.apply([.chat([], false, "key", 1)])
+        XCTAssertEqual(s.items.map(\.text), ["loaded"])
+    }
+
+    func testDesktopHistoryRetryAndConfirmedEmptyChat() {
+        let s = SessionStore(id: "codex-app:two", storage: nil)
+        s.beginHistory()
+        s.generation += 1
+        s.beginHistory()
+        s.historyTimedOut(0)
+        XCTAssertEqual(s.desktopHistory, .loading(1))
+        s.apply([.chat([], true, nil, 0)])
+        s.historyTimedOut(1)
+        XCTAssertEqual(s.desktopHistory, .ready)
+        s.apply([.gone])
+        XCTAssertNil(s.desktopHistory)
+    }
+
+    func testDesktopHistoryLeavesOtherChatsAndNewThreadsAlone() {
+        for id in ["herdr:w:p", "tmux:%1", "codex-app:three#sub"] {
+            let s = SessionStore(id: id, storage: nil)
+            s.beginHistory()
+            XCTAssertNil(s.desktopHistory)
+        }
+        let s = SessionStore(id: "codex-app:new", storage: nil)
+        s.newDesktopThread()
+        s.beginHistory()
+        XCTAssertEqual(s.desktopHistory, .new)
+        s.apply([.chat([msg(0, .user, "first")], false, "key", 1)])
+        XCTAssertEqual(s.desktopHistory, .ready)
+    }
+
     func testQuestionTapUsesTheCurrentState() {
         let s = SessionStore(id: "s", storage: nil)
         s.checkQuestion = true
