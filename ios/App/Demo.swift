@@ -9,6 +9,9 @@ import UserNotifications
 @MainActor
 final class DemoBackend: Backend {
     private let list: SessionList
+    #if DEBUG
+    private var lostStart: String?
+    #endif
 
     init(list: SessionList) {
         self.list = list
@@ -122,9 +125,22 @@ final class DemoBackend: Backend {
         ]
     }
 
-    func newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, holder: String?, spaceName: String?, host: String?) async throws -> String {
+    func newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, holder: String?, spaceName: String?, host: String?, desktopToken: String?) async throws -> String {
         let id = "demo:\(UUID().uuidString.prefix(4))"
         if agent == "codex-app" {
+            #if DEBUG
+            switch ProcessInfo.processInfo.environment["MAU_DEMO_START"] {
+            case "lost":
+                guard let desktopToken else { throw MauError.Failed(message: "Missing token") }
+                if lostStart == nil {
+                    lostStart = desktopToken
+                    throw MauError.TimedOut
+                }
+                guard lostStart == desktopToken else { throw MauError.Failed(message: "Second start") }
+            case "uncertain": throw MauError.Rejected(message: "Codex did not confirm the new thread.")
+            default: break
+            }
+            #endif
             let now = AppModel.nowMs
             let info = SessionInfo(id: id, backend: "codex-app", agent: "codex", title: Format.folder(cwd), cwd: cwd,
                                    status: prompt?.isEmpty == false ? .working : .idle, activityMs: now, hasChat: false,

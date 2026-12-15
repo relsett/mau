@@ -662,6 +662,36 @@ final class MauDemoTests: XCTestCase {
         XCTAssertFalse(loading.exists)
     }
 
+    func testCodexAppLostStartReply() {
+        continueAfterFailure = false
+        for outcome in ["lost", "uncertain"] {
+            let app = XCUIApplication()
+            app.launchEnvironment["MAU_DEMO"] = "1"
+            app.launchEnvironment["MAU_DEMO_CODEX_APP"] = "only"
+            app.launchEnvironment["MAU_DEMO_START"] = outcome
+            app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+            app.launch()
+            let plus = app.buttons["new-session"]
+            XCTAssertTrue(plus.waitForExistence(timeout: 10))
+            plus.tap()
+            let codex = app.buttons["agent-codex"]
+            XCTAssertTrue(codex.waitForExistence(timeout: 5))
+            codex.tap()
+            let start = app.buttons["start"]
+            XCTAssertTrue(start.waitForExistence(timeout: 5))
+            start.tap()
+            XCTAssertTrue(app.staticTexts["start-error"].waitForExistence(timeout: 5))
+            if outcome == "lost" {
+                XCTAssertTrue(start.isEnabled)
+                start.tap()
+                XCTAssertTrue(app.descendants(matching: .any)["bottom-bar"].waitForExistence(timeout: 5))
+            } else {
+                XCTAssertFalse(start.isEnabled)
+            }
+            app.terminate()
+        }
+    }
+
     func testCodexAppWithoutCLIOrPlaces() {
         continueAfterFailure = false
         let app = XCUIApplication()

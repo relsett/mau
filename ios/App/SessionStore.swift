@@ -91,7 +91,16 @@ final class SessionStore {
     // A Desktop thread may report its status before the Mac can read its history.
     // Only Chat settles that wait. Older hosts send nothing for an unchanged cache
     // or a thread we just started without a first message.
-    enum DesktopHistory: Equatable { case new, loading(Int), failed, ready }
+    enum DesktopHistory: Equatable {
+        case new, loading(Int), failed, ready
+
+        var pending: Bool {
+            switch self {
+            case .loading, .failed: true
+            case .new, .ready: false
+            }
+        }
+    }
     private(set) var desktopHistory: DesktopHistory?
 
     func beginHistory() {
@@ -125,7 +134,9 @@ final class SessionStore {
     init(id: String, storage: MacStorage?) {
         self.id = id
         self.storage = storage
+        AppModel.trace("cache read")
         loadChat()
+        AppModel.trace("cache loaded items=\(items.count)")
         if let data = storage?.outbox(id), let saved = try? JSONDecoder().decode([Outgoing].self, from: data) {
             // Whatever was in flight when the app died did not get a confirmation. One still on
             // its way in this run (this store was let go and made again meanwhile) is not failed:
@@ -209,8 +220,13 @@ final class SessionStore {
                     watchStarted = nil
                     AppModel.log.notice("first chat \(self.id, privacy: .private): \(new.count) items after \(Date().timeIntervalSince(t), format: .fixed(precision: 2)) s")
                 }
-                merge(new, reset: reset)
-                chatChanged = true
+                // An unchanged cursor only acknowledges the cache. Avoid rebuilding
+                // hundreds of blocks on the main thread for an empty delta.
+                if reset || !new.isEmpty {
+                    AppModel.trace("history items=\(new.count) reset=\(reset)")
+                    merge(new, reset: reset)
+                    chatChanged = true
+                }
             case .state(let s, let c, let a, let q, let f):
                 if s != .working { stopping = false }
                 if checkQuestion || s == .blocked {
@@ -423,7 +439,8 @@ final class SessionStore {
     // MARK: On-disk chat cache
 
     func saveChat() {
-        guard chatDirty, !items.isEmpty, let storage else { return }
+        // A confirmed empty reset must replace the old snapshot on disk too.
+        guard chatDirty, let storage else { return }
         chatDirty = false
         let kept = items.suffix(Self.cached)
         let first = kept.first?.idx ?? 0

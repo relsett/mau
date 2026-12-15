@@ -24,7 +24,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungsten
 use super::proc::Process;
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
-pub(super) const UNCONFIRMED_START: &str = "Codex did not confirm the new thread.";
+pub(crate) const UNCONFIRMED_START: &str = "Codex did not confirm the new thread.";
 
 #[derive(Debug)]
 pub(super) enum Event {

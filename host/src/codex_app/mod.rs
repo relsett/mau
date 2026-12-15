@@ -7,6 +7,8 @@ mod attach;
 mod proc;
 mod ws;
 
+pub(crate) use ws::UNCONFIRMED_START;
+
 use std::{path::PathBuf, sync::Arc};
 
 use mau_core::proto::{Choice, QuestionForm, SessionInfo};

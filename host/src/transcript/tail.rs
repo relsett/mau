@@ -38,6 +38,8 @@ pub struct Tail {
     /// A subagent's transcript: Claude marks all of it as a side chain.
     sub: bool,
     offset: u64,
+    /// A failed read must not look like the first, empty snapshot of a chat.
+    pub readable: bool,
     /// The start of a line not finished yet.
     partial: Vec<u8>,
     /// Every item so far, clipped; `items[i].idx == i`.
@@ -67,6 +69,7 @@ impl Tail {
             kind,
             sub,
             offset: 0,
+            readable: false,
             partial: Vec::new(),
             items: Vec::new(),
             origins: Vec::new(),
@@ -83,6 +86,7 @@ impl Tail {
 
     /// Reads what was added to the file since the last call.
     pub fn advance(&mut self) {
+        self.readable = false;
         let Ok(mut f) = std::fs::File::open(&self.path) else { return };
         let Ok(meta) = f.metadata() else { return };
         let len = meta.len();
@@ -92,7 +96,11 @@ impl Tail {
             *self = Tail { generation, ..Tail::new(self.path.clone(), self.kind, self.sub) };
         }
         self.modified_ms = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as i64);
-        if len == self.offset || f.seek(SeekFrom::Start(self.offset)).is_err() {
+        if len == self.offset {
+            self.readable = true;
+            return;
+        }
+        if f.seek(SeekFrom::Start(self.offset)).is_err() {
             return;
         }
         loop {
@@ -100,9 +108,16 @@ impl Tail {
             let start = self.offset - buf.len() as u64;
             match (&mut f).take(CHUNK).read_to_end(&mut buf) {
                 Ok(n) if n > 0 => self.offset += n as u64,
-                _ => {
+                Ok(_) => {
                     self.partial = buf;
+                    self.readable = self.offset >= len;
                     break;
+                }
+                Err(_) => {
+                    // Retry at the same offset, including any previous partial line.
+                    buf.truncate((self.offset - start) as usize);
+                    self.partial = buf;
+                    return;
                 }
             }
             let Some(end) = buf.iter().rposition(|&b| b == b'\n') else {

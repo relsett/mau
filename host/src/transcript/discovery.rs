@@ -183,7 +183,7 @@ fn agy_saved(home: &Path, id: &str) -> Option<PathBuf> {
 
 /// Past conversations, newest first: transcripts written in the
 /// last 30 days, with their folder and first message. Subagents' own files are left out.
-pub fn recent(limit: usize) -> Vec<mau_core::proto::PastSession> {
+pub fn recent(limit: usize, desktop_enabled: bool) -> Vec<mau_core::proto::PastSession> {
     use mau_core::proto::PastSession;
     let month = std::time::SystemTime::now() - std::time::Duration::from_secs(30 * 86_400);
     let mtime = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
@@ -227,6 +227,7 @@ pub fn recent(limit: usize) -> Vec<mau_core::proto::PastSession> {
         }
         let Ok(f) = std::fs::File::open(&p) else { continue };
         let (mut cwd, mut id, mut title, mut sub) = (String::new(), String::new(), String::new(), false);
+        let mut desktop = false;
         if let Some(workspace) = agy.remove(&p) {
             (id, cwd) = workspace;
         }
@@ -247,6 +248,7 @@ pub fn recent(limit: usize) -> Vec<mau_core::proto::PastSession> {
                         id = pl.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
                         cwd = pl.get("cwd").and_then(Value::as_str).unwrap_or_default().to_string();
                         sub = pl.get("thread_source").and_then(Value::as_str) == Some("subagent");
+                        desktop = desktop_enabled && desktop_rollout(pl);
                     }
                 }
             }
@@ -273,6 +275,7 @@ pub fn recent(limit: usize) -> Vec<mau_core::proto::PastSession> {
         let last_ms = t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
         let agent = match kind {
             Kind::Claude => "claude",
+            Kind::Codex if desktop => "codex-app",
             Kind::Codex => "codex",
             Kind::Agy => "agy",
             Kind::Omp => continue,
@@ -280,6 +283,11 @@ pub fn recent(limit: usize) -> Vec<mau_core::proto::PastSession> {
         out.push(PastSession { agent: agent.into(), id, cwd, title, last_ms });
     }
     out
+}
+
+// Shared-server terminal sessions can also have source "vscode".
+fn desktop_rollout(meta: &Value) -> bool {
+    matches!(meta["originator"].as_str(), Some("Codex Desktop" | "codex_desktop" | "mau-app"))
 }
 
 /// The Codex rollout written most recently (today's or yesterday's).
@@ -328,6 +336,13 @@ unfinished"#);
     }
 
     #[test]
+    fn desktop_history_does_not_include_terminal_threads() {
+        for (originator, expected) in [("Codex Desktop", true), ("mau-app", true), ("codex-tui", false), ("", false)] {
+            assert_eq!(desktop_rollout(&serde_json::json!({"originator":originator, "source":"vscode"})), expected);
+        }
+    }
+
+    #[test]
     fn omp_new_session_does_not_take_an_old_one() {
         let root = std::env::temp_dir().join(format!("mau-omp-{}", std::process::id()));
         let cwd = "/opt/work/proj";
@@ -354,7 +369,7 @@ unfinished"#);
     #[test]
     #[ignore]
     fn real_recent() {
-        for p in recent(12) {
+        for p in recent(12, true) {
             eprintln!("{} {} {} | {}", p.agent, &p.id[..8.min(p.id.len())], p.cwd, p.title);
         }
     }

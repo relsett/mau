@@ -35,7 +35,7 @@ protocol Backend: AnyObject {
     func places() async throws -> Places
     func dir(_ path: String) async throws -> Dir
     func recent() async throws -> [PastSession]
-    func newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, holder: String?, spaceName: String?, host: String?) async throws -> String
+    func newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, holder: String?, spaceName: String?, host: String?, desktopToken: String?) async throws -> String
     func registerLive(token: String, start: Bool) async throws
     // The speech model and kept dictations go through the Mac.
     func modelInfo(_ name: String) async throws -> ModelInfo
@@ -148,8 +148,13 @@ final class LiveBackend: Backend {
     func dir(_ path: String) async throws -> Dir { try await mau(newSessionHost).dir(path: path) }
     func recent() async throws -> [PastSession] { try await mau(newSessionHost).recent() }
 
-    func newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, holder: String?, spaceName: String?, host: String?) async throws -> String {
-        let id = try await mau(host).newSession(agent: agent, cwd: cwd, prompt: prompt, resume: resume, space: space, model: model, holder: holder, spaceName: spaceName)
+    func newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, holder: String?, spaceName: String?, host: String?, desktopToken: String?) async throws -> String {
+        let id: String
+        if let desktopToken, agent == "codex-app", prompt == nil, resume == nil {
+            id = try await mau(host).newCodexSession(cwd: cwd, model: model, token: desktopToken)
+        } else {
+            id = try await mau(host).newSession(agent: agent, cwd: cwd, prompt: prompt, resume: resume, space: space, model: model, holder: holder, spaceName: spaceName)
+        }
         return HostID.qualify(id, host: host)
     }
 
