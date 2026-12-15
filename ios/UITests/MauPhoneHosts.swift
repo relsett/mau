@@ -62,11 +62,15 @@ final class MauPhoneHosts: XCTestCase {
         XCTAssertTrue(option.waitForExistence(timeout: 5), "\(name) is not among the computers")
         option.tap()
         // Its folders, not the Mac's.
+        let folders = app.descendants(matching: .any).matching(identifier: "folder").firstMatch
+        XCTAssertTrue(folders.waitForExistence(timeout: long), "no Folder row")
+        folders.tap()
         let serverFolder = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier == 'folder-row' AND label CONTAINS %@", folder)).firstMatch
         let listed = serverFolder.waitForExistence(timeout: long)
         shot("new-session")
         XCTAssertTrue(listed, "the server's folders are not offered")
+        app.navigationBars.buttons.firstMatch.tap()
         app.buttons["Cancel"].firstMatch.tap()
         // The server's session is in the same list: found by its folder (only the server has
         // /home/agent), and its card says the server's name.

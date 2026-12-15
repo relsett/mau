@@ -718,6 +718,9 @@ final class MauDemoTests: XCTestCase {
         let plus = app.buttons["new-session"]
         XCTAssertTrue(plus.waitForExistence(timeout: 10))
         plus.tap()
+        // A run before may have left another holder as the last one.
+        XCTAssertTrue(app.buttons["holder-herdr"].waitForExistence(timeout: 5), "no switch of places")
+        app.buttons["holder-herdr"].tap()
         let space = app.descendants(matching: .any)["space"]
         XCTAssertTrue(space.waitForExistence(timeout: 5), "no Space row")
         space.tap()
@@ -744,7 +747,10 @@ final class MauDemoTests: XCTestCase {
         let claude = app.buttons["Claude"]
         XCTAssertTrue(claude.waitForExistence(timeout: 5))
         claude.tap()
-        XCTAssertTrue(app.descendants(matching: .any)["space"].waitForExistence(timeout: 4), "spaces waited for the past conversations")
+        // The switch of places comes with the spaces; Herdr, whichever holder was the last one.
+        XCTAssertTrue(app.buttons["holder-herdr"].waitForExistence(timeout: 4), "spaces waited for the past conversations")
+        app.buttons["holder-herdr"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["space"].waitForExistence(timeout: 2), "no Workspace row in Herdr")
         XCTAssertTrue(app.descendants(matching: .any)["folder"].firstMatch.exists, "the folder waited for the past conversations")
         let model = app.descendants(matching: .any)["model"]
         XCTAssertTrue(model.exists, "models waited for the past conversations")

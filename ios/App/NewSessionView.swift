@@ -40,6 +40,9 @@ struct NewSessionView: View {
     @AppStorage("newSessionLast") private var savedLast = "{}"
     /// Picked on the switch or in the list of spaces; nil: the preset's, else the last.
     @State private var picked: Place?
+    /// The computer has said where it can start (or that it cannot say): until then a Start
+    /// would leave the holder and the space to the computer.
+    @State private var placed = false
     /// The name of the space made for it; empty: called after its folder.
     @State private var spaceName = ""
     /// The model each agent starts with ("" = its own default), remembered.
@@ -151,7 +154,7 @@ struct NewSessionView: View {
                             }
                             .buttonStyle(.plain)
                             // One at a time: two taps made two sessions.
-                            .disabled(resuming != nil || starting)
+                            .disabled(resuming != nil || starting || !placed)
                             .accessibilityIdentifier("past-session")
                         }
                     }
@@ -197,6 +200,7 @@ struct NewSessionView: View {
                     spaces = []
                     starts = nil
                     makes = nil
+                    placed = false
                     past = []
                     picked = nil
                 }
@@ -350,12 +354,13 @@ struct NewSessionView: View {
     }
 
     @ViewBuilder private var folderRow: some View {
-        if let shown = shownFolder {
+        // With no folder yet (a computer that has worked in none), the way to Other….
+        if shownFolder != nil || folders != nil {
             NavigationLink(value: Page.folders) {
                 HStack {
                     Text("Folder")
                     Spacer(minLength: 12)
-                    Text(verbatim: Format.shortPath(shown))
+                    Text(verbatim: shownFolder.map(Format.shortPath) ?? "")
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.head)
@@ -394,7 +399,7 @@ struct NewSessionView: View {
             }
             .glassButton(prominent: true)
             // Not while a past conversation is being picked up: that would make two sessions.
-            .disabled(shownFolder == nil || agent.isEmpty || starting || resuming != nil)
+            .disabled(shownFolder == nil || !placed || agent.isEmpty || starting || resuming != nil)
             .accessibilityIdentifier("start")
         }
         .padding(.horizontal)
@@ -404,15 +409,17 @@ struct NewSessionView: View {
     /// The chosen computer (nil: the Mac).
     private var chosenHost: String? { host.isEmpty ? nil : host }
 
+    /// Kept when it comes after a pushed page (the folders' own too) cancelled the load; only
+    /// another computer's answer is dropped: its own load fills it in.
     private func load() async {
+        let host = model.newSessionHost
         loadFailed = nil
         do {
             let list = try await model.folders()
-            // Another computer was chosen meanwhile: its own load fills it in.
-            guard !Task.isCancelled else { return }
+            guard model.newSessionHost == host else { return }
             folders = list
         } catch {
-            guard !Task.isCancelled else { return }
+            guard model.newSessionHost == host, !(error is CancellationError) else { return }
             loadFailed = error.userMessage
         }
     }
@@ -435,10 +442,11 @@ struct NewSessionView: View {
     private func loadSpaces(on host: String?) async {
         guard spaces.isEmpty, starts == nil else { return }
         let p = await model.places()
-        guard !Task.isCancelled, model.newSessionHost == host else { return }
+        guard model.newSessionHost == host else { return }
         spaces = p.spaces
         starts = p.starts
         makes = p.makes
+        placed = true
     }
 
     /// What the computer is asked for besides the agent and the folder: the holder (nil for
@@ -453,7 +461,8 @@ struct NewSessionView: View {
 
     /// The next one starts where this one did.
     private func remember(_ place: Place?, session: String) {
-        guard let place else { return }
+        // "": a computer from before places picked for itself.
+        guard let place, !place.holder.isEmpty else { return }
         savedHolder = place.holder
         var holders: [String: String] = Self.kept(savedHolders)
         holders[agent] = place.holder

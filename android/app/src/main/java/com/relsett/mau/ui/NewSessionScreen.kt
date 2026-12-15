@@ -143,6 +143,8 @@ fun NewSessionScreen(model: AppModel, preset: NewSessionPreset, close: () -> Uni
     var makes by remember { mutableStateOf<List<String>?>(null) }
     /** Picked on the switch or in the list of spaces; null: the preset's, else the last. */
     var picked by remember { mutableStateOf<Place?>(null) }
+    /** The computer has said where it can start (or that it cannot say): until then a Start would leave the holder and the space to the computer. */
+    var placed by remember { mutableStateOf(false) }
     /** The name of the space made for it; empty: called after its folder. */
     var spaceName by remember { mutableStateOf("") }
     var modelPick by remember { mutableIntStateOf(0) }
@@ -230,7 +232,8 @@ fun NewSessionScreen(model: AppModel, preset: NewSessionPreset, close: () -> Uni
     val nameAsked = spaceName.trim().takeIf { place?.space == NEW_SPACE && it.isNotEmpty() }
     /** The next one starts where this one did. */
     fun remember(at: Place?, session: String) {
-        at ?: return
+        // "": a computer from before places picked for itself.
+        if (at == null || at.holder.isEmpty()) return
         model.prefs.newSessionHolder = at.holder
         model.prefs.setNewSessionHolder(agent, at.holder)
         // A new space's id is the session's to tell, once it is listed.
@@ -258,6 +261,7 @@ fun NewSessionScreen(model: AppModel, preset: NewSessionPreset, close: () -> Uni
         spaces = emptyList()
         starts = null
         makes = null
+        placed = false
         past = emptyList()
         picked = null
         done.clear()
@@ -271,6 +275,7 @@ fun NewSessionScreen(model: AppModel, preset: NewSessionPreset, close: () -> Uni
                 spaces = p.spaces
                 starts = p.starts
                 makes = p.makes
+                placed = true
                 done += Loads.SPACES
             }
         }
@@ -289,6 +294,7 @@ fun NewSessionScreen(model: AppModel, preset: NewSessionPreset, close: () -> Uni
                 spaces = p.spaces
                 starts = p.starts
                 makes = p.makes
+                placed = true
             }
             if (past.isEmpty() && Loads.PAST in done) launch { model.recent().let { if (model.newSessionHost == h) past = it } }
         }
@@ -296,7 +302,7 @@ fun NewSessionScreen(model: AppModel, preset: NewSessionPreset, close: () -> Uni
 
     /** Picks a past conversation up where it was: in its own folder, in the place shown. */
     fun resume(p: PastSession) {
-        if (resuming != null || starting) return
+        if (resuming != null || starting || !placed) return
         resuming = p.id
         resumeFailed = null
         val at = place
@@ -428,12 +434,13 @@ fun NewSessionScreen(model: AppModel, preset: NewSessionPreset, close: () -> Uni
                     }
                 }
                 when {
-                    shownFolder != null -> Row(
+                    // With no folder yet (a computer that has worked in none), the way to Other….
+                    shownFolder != null || folders != null -> Row(
                         Modifier.fillMaxWidth().clickable { picking = "folders" }.heightIn(min = 52.dp).padding(horizontal = 16.dp).testTag("folder"),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(stringResource(R.string.folder))
-                        Text(shortPath(shownFolder), Modifier.weight(1f).padding(start = 12.dp), color = p.secondary, textAlign = TextAlign.End, maxLines = 1, overflow = TextOverflow.StartEllipsis)
+                        Text(shownFolder?.let { shortPath(it) } ?: "", Modifier.weight(1f).padding(start = 12.dp), color = p.secondary, textAlign = TextAlign.End, maxLines = 1, overflow = TextOverflow.StartEllipsis)
                     }
                     loadFailed != null -> Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
                         Text(loadFailed!!, color = p.secondary, style = MaterialTheme.typography.bodySmall)
@@ -472,7 +479,7 @@ fun NewSessionScreen(model: AppModel, preset: NewSessionPreset, close: () -> Uni
         ) {
             startFailed?.let { Text(it, Modifier.testTag("start-error"), color = p.danger, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center) }
             // Not while a past conversation is being picked up: that would make two sessions.
-            Button(::start, Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("start"), enabled = shownFolder != null && agent.isNotEmpty() && !starting && resuming == null) {
+            Button(::start, Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("start"), enabled = shownFolder != null && placed && agent.isNotEmpty() && !starting && resuming == null) {
                 if (starting) {
                     CircularProgressIndicator(Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
                 } else {
