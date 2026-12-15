@@ -274,13 +274,17 @@ final class MauDemoTests: XCTestCase {
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(deep.waitForExistence(timeout: 5))
         XCTAssertEqual(deep.frame.minY, y, accuracy: 3)
-        XCTAssertTrue(recent.isHittable)
-        recent.tap()
-        XCTAssertTrue(recent.isSelected)
-        herdr.tap()
+        // A pinned tab can report isHittable == false on return. Tap the visible
+        // centre without letting XCTest scroll the list to expose it.
+        func tapTab(_ tab: XCUIElement) {
+            tab.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            XCTAssertTrue(tab.wait(for: \.isSelected, toEqual: true, timeout: 4))
+        }
+        tapTab(recent)
+        tapTab(herdr)
         XCTAssertTrue(deep.waitForExistence(timeout: 5))
         XCTAssertEqual(deep.frame.minY, y, accuracy: 3)
-        recent.tap()
+        tapTab(recent)
     }
 
     /// Sessions in Herdr and in tmux: a tab for each, each holding only its own sessions in its

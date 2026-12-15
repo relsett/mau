@@ -1100,6 +1100,19 @@ final class HoldersTests: XCTestCase {
         XCTAssertFalse(keys.contains(SessionsView.groups([tui], demo: true)[0].key))
     }
 
+    @MainActor func testMountingAListCannotEraseItsSavedPosition() {
+        var gesture = SessionPositions.Gesture()
+        XCTAssertFalse(gesture.shouldSave(.idle)) // Before the first layout on a tab switch.
+        XCTAssertFalse(gesture.shouldSave(.animating))
+        XCTAssertFalse(gesture.shouldSave(.idle))
+        XCTAssertFalse(gesture.shouldSave(.interacting))
+        XCTAssertTrue(gesture.shouldSave(.decelerating))
+        XCTAssertTrue(gesture.shouldSave(.idle))
+        XCTAssertFalse(gesture.shouldSave(.idle))
+        XCTAssertFalse(gesture.shouldSave(.interacting))
+        XCTAssertTrue(gesture.shouldSave(.idle))
+    }
+
     @MainActor func testSessionPositionsFollowSurvivingRowsOnlyOnTheirPage() {
         let positions = SessionPositions()
         let herdr = SessionPositions.Page(tab: "herdr", host: "", searching: false)

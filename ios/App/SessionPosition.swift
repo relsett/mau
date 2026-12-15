@@ -29,6 +29,18 @@ final class SessionPositions {
         let offset: CGFloat
     }
 
+    /// A newly mounted List can report idle at offset zero before its first layout.
+    /// Only a gesture or the glide following it can replace the saved position.
+    struct Gesture {
+        private(set) var scrolling = false
+
+        mutating func shouldSave(_ phase: ScrollPhase) -> Bool {
+            let wasScrolling = scrolling
+            scrolling = phase == .tracking || phase == .interacting || phase == .decelerating
+            return phase == .decelerating || (phase == .idle && wasScrolling)
+        }
+    }
+
     private var marks: [Page: [Mark]] = [:]
 
     func save(_ page: Page, _ rows: [Mark]) {
@@ -52,7 +64,8 @@ final class SessionPositions {
 /// showing above it. Measure the actual gap to the bar after List has laid the rows out.
 @MainActor private final class VisibleSessions {
     let markers = NSHashTable<Marker>.weakObjects()
-    var scrolling = false
+    var gesture = SessionPositions.Gesture()
+    var scrolling: Bool { gesture.scrolling }
 
     final class Marker: UIView {
         var row: SessionPositions.Row?
@@ -136,20 +149,20 @@ struct KeepSessionPosition: ViewModifier {
             content
                 .environment(\.visibleSessions, visible)
                 .onScrollPhaseChange { _, phase, context in
-                    visible.scrolling = phase != .idle
-                    if phase == .idle || phase == .decelerating {
+                    let wasScrolling = visible.scrolling
+                    if visible.gesture.shouldSave(phase) {
                         let geo = context.geometry
                         let atTop = geo.contentOffset.y + geo.contentInsets.top <= 1
                         model.list.positions.save(page, atTop ? [] : visible.marks())
                     }
-                    model.freezeList(visible.scrolling)
+                    if wasScrolling != visible.scrolling { model.freezeList(visible.scrolling) }
                 }
                 .onDisappear {
                     if visible.scrolling {
                         // A tab can be tapped while the list still glides.
                         let marks = visible.marks()
                         if !marks.isEmpty { model.list.positions.save(page, marks) }
-                        visible.scrolling = false
+                        visible.gesture = .init()
                         model.freezeList(false)
                     }
                 }
