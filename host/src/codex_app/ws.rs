@@ -24,6 +24,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungsten
 use super::proc::Process;
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
+pub(super) const UNCONFIRMED_START: &str = "Codex did not confirm the new thread.";
 
 #[derive(Debug)]
 pub(super) enum Event {
@@ -64,6 +65,7 @@ type Pending = HashMap<u64, oneshot::Sender<Result<Value>>>;
 struct Outgoing {
     epoch: u64,
     frame: Value,
+    deadline: tokio::time::Instant,
 }
 
 pub(super) struct Ws {
@@ -149,20 +151,40 @@ impl Ws {
         let (done, result) = oneshot::channel();
         lock(&self.pending).insert(id, done);
         let frame = json!({"jsonrpc":"2.0", "id":id, "method":method, "params":params});
-        if self.outgoing.send(Outgoing { epoch, frame }).is_err() {
+        let deadline = tokio::time::Instant::now() + RPC_TIMEOUT;
+        if self
+            .outgoing
+            .send(Outgoing {
+                epoch,
+                frame,
+                deadline,
+            })
+            .is_err()
+        {
             lock(&self.pending).remove(&id);
             bail!("Codex app-server client stopped");
         }
-        match tokio::time::timeout(RPC_TIMEOUT, result).await {
+        let outcome = match tokio::time::timeout_at(deadline, result).await {
             Ok(Ok(reply)) => reply,
             Ok(Err(_)) => {
                 lock(&self.pending).remove(&id);
-                bail!("Codex app-server disconnected during {method}");
+                Err(anyhow::anyhow!(
+                    "Codex app-server disconnected during {method}"
+                ))
             }
             Err(_) => {
                 lock(&self.pending).remove(&id);
-                bail!("Codex app-server request {method} timed out");
+                Err(anyhow::anyhow!(
+                    "Codex app-server request {method} timed out"
+                ))
             }
+        };
+        // After enqueue only an explicit server rejection is safe to retry.
+        match outcome {
+            Err(error) if method == "thread/start" && !error.is::<RpcError>() => {
+                bail!(UNCONFIRMED_START)
+            }
+            other => other,
         }
     }
 
@@ -176,6 +198,7 @@ impl Ws {
         self.outgoing.send(Outgoing {
             epoch,
             frame: json!({"jsonrpc":"2.0", "id":id, "result":result}),
+            deadline: tokio::time::Instant::now() + RPC_TIMEOUT,
         })?;
         Ok(())
     }
@@ -360,7 +383,21 @@ async fn connected(
                     }
                     continue;
                 }
-                Ws::write(socket, outgoing.frame).await?;
+                // A request can time out in the queue behind a blocked write. Never
+                // start a late turn or thread after its caller has already given up.
+                if outgoing.frame.get("method").is_some()
+                    && let Some(id) = outgoing.frame.get("id").and_then(Value::as_u64)
+                {
+                    let mut pending = lock(&ws.pending);
+                    if outgoing.deadline <= tokio::time::Instant::now()
+                        || pending.get(&id).is_none_or(oneshot::Sender::is_closed)
+                    {
+                        pending.remove(&id);
+                        continue;
+                    }
+                }
+                tokio::time::timeout_at(outgoing.deadline, Ws::write(socket, outgoing.frame))
+                    .await.context("Codex app-server write timed out")??;
             }
             incoming = socket.next() => {
                 let Some(incoming) = incoming else { bail!("Codex app-server disconnected") };

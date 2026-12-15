@@ -17,7 +17,7 @@ use mau_core::proto::{
 };
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use tokio::sync::mpsc;
+use tokio::{sync::mpsc, time::Instant};
 
 use super::{
     CodexApp, CodexThread,
@@ -41,6 +41,8 @@ fn catalog_params() -> Value {
 }
 const SEEN_ITEMS: usize = 4096;
 const CREATED_SESSIONS: usize = 32;
+const CATALOG_GRACE: Duration = Duration::from_secs(120);
+const START_READY_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(super) struct Shared {
     state: Mutex<State>,
@@ -63,6 +65,11 @@ struct State {
     threads: HashMap<String, ThreadData>,
     pending: BTreeMap<(String, String), Pending>,
     replay: HashSet<String>,
+    replaying: HashMap<String, u64>,
+    // Empty threads may have neither a rollout nor an index entry until the first turn.
+    drafts: HashMap<String, Draft>,
+    // A resumed thread may be older than every page in the catalog.
+    viewing: HashMap<String, Instant>,
     /// Threads Mau subscribed to for a turn of its own: released when that turn completes,
     /// so Codex Desktop can write to them again.
     held: HashSet<String>,
@@ -72,6 +79,11 @@ struct State {
     limits: Vec<Limit>,
     seen_items: HashSet<(String, String, String)>,
     seen_order: VecDeque<(String, String, String)>,
+}
+
+struct Draft {
+    until: Instant,
+    indexed: bool,
 }
 
 #[derive(Clone)]
@@ -283,6 +295,24 @@ struct QuestionSpec {
 }
 
 impl State {
+    fn first_turn(&mut self, id: &str) {
+        if self.drafts.remove(id).is_some() {
+            self.viewing
+                .insert(id.to_string(), Instant::now() + CATALOG_GRACE);
+        }
+    }
+
+    fn needs_replay(&self, id: &str) -> bool {
+        // A held thread is already subscribed on this connection.
+        !self.held.contains(id)
+            && (self.replay.contains(id)
+                || self.pending_for(id).is_some()
+                || self
+                    .threads
+                    .get(id)
+                    .is_some_and(|thread| thread.approval_waiting))
+    }
+
     fn ensure_thread(&mut self, id: &str) -> &mut ThreadData {
         self.threads
             .entry(id.to_string())
@@ -296,6 +326,12 @@ impl State {
         self.connected_epoch = None;
         // The server drops a connection's subscriptions with it.
         self.held.clear();
+        // An unpublished draft only existed in the old server's memory.
+        for (id, draft) in std::mem::take(&mut self.drafts) {
+            if !draft.indexed {
+                self.remove_thread(&id);
+            }
+        }
         self.replay
             .extend(self.pending.keys().map(|(thread, _)| thread.clone()));
         self.pending.clear();
@@ -309,6 +345,8 @@ impl State {
 
     fn remove_thread(&mut self, id: &str) {
         self.threads.remove(id);
+        self.viewing.remove(id);
+        self.drafts.remove(id);
         self.held.remove(id);
         self.pending.retain(|(thread, _), _| thread != id);
         self.replay.remove(id);
@@ -434,6 +472,7 @@ pub(super) async fn run(app: Weak<CodexApp>, mut events: mpsc::UnboundedReceiver
         tokio::select! {
             _ = refresh.tick() => {
                 if let Some(app) = app.upgrade() {
+                    app.expire_grace();
                     app.request_refresh();
                 } else {
                     return;
@@ -463,6 +502,28 @@ pub(super) async fn run(app: Weak<CodexApp>, mut events: mpsc::UnboundedReceiver
 }
 
 impl CodexApp {
+    fn expire_grace(self: &Arc<Self>) {
+        let mut state = lock(&self.shared.state);
+        state.viewing.retain(|_, until| *until > Instant::now());
+        let expired: Vec<_> = state
+            .drafts
+            .iter()
+            .filter(|(_, draft)| draft.until <= Instant::now())
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in expired {
+            let held = state.held.remove(&id);
+            // Without the subscription, an unpublished draft can no longer be trusted.
+            // A later catalog entry brings it back if the server persisted it.
+            if state.drafts.remove(&id).is_some_and(|draft| !draft.indexed) {
+                state.remove_thread(&id);
+            }
+            if held {
+                self.release_later(id);
+            }
+        }
+    }
+
     fn request_refresh(self: &Arc<Self>) {
         if self.ws.current_epoch().is_none() {
             return;
@@ -489,16 +550,9 @@ impl CodexApp {
             let state = lock(&self.shared.state);
             state.replay.iter().cloned().collect()
         };
-        if threads.is_empty() {
-            return;
+        for thread in threads {
+            self.request_replay(&thread);
         }
-        let app = Arc::downgrade(self);
-        tokio::spawn(async move {
-            let Some(app) = app.upgrade() else { return };
-            for thread in threads {
-                let _ = app.replay(&thread).await;
-            }
-        });
     }
 
     /// The app's own threads (source `vscode`; CLI sessions belong to tmux and Herdr), the
@@ -542,6 +596,11 @@ impl CodexApp {
             .map(|(thread, _)| thread.clone())
             .collect();
         pending.extend(state.replay.iter().cloned());
+        pending.extend(state.viewing.keys().cloned());
+        for (id, draft) in &mut state.drafts {
+            draft.indexed = fresh.contains(id);
+            pending.insert(id.clone());
+        }
         // A thread Mau holds stays until its turn completes and releases it, even when the
         // index has not listed it yet (just created) or never will (older than the page).
         pending.extend(state.held.iter().cloned());
@@ -643,6 +702,8 @@ impl CodexApp {
                 thread.approval_waiting = false;
                 thread.working_since = now_ms();
                 thread.info.activity_ms = now_ms();
+                // This may be Desktop's first turn in a thread the phone opened.
+                state.first_turn(id);
             }
             "turn/completed" => {
                 let Some(id) = thread_id(params) else { return };
@@ -669,6 +730,7 @@ impl CodexApp {
                     None => true,
                 };
                 if matches_live && state.held.remove(id) {
+                    state.drafts.remove(id);
                     drop(state);
                     self.release_later(id.to_string());
                 }
@@ -721,7 +783,20 @@ impl CodexApp {
                     thread.seen_ms = Some(seen);
                 }
             }
-            "thread/archived" | "thread/deleted" | "thread/closed" => {
+            "thread/closed" => {
+                // Unloaded is not deleted. Let the index catch up, including a new
+                // draft whose first write may have to resume it.
+                if let Some(id) = thread_id(params) {
+                    let mut state = lock(&self.shared.state);
+                    if state.drafts.contains_key(id) || state.viewing.contains_key(id) {
+                        state.held.remove(id);
+                    } else {
+                        state.remove_thread(id);
+                    }
+                }
+                self.request_refresh();
+            }
+            "thread/archived" | "thread/deleted" => {
                 if let Some(id) = thread_id(params) {
                     lock(&self.shared.state).remove_thread(id);
                 }
@@ -786,6 +861,34 @@ impl CodexApp {
         }
     }
 
+    pub fn thread(&self, thread_id: &str) -> Option<CodexThread> {
+        let id = raw_id(thread_id);
+        let state = lock(&self.shared.state);
+        Some(state.view(id, state.threads.get(id)?))
+    }
+
+    /// Keep a conversation on screen even when it falls off the catalog. No resume
+    /// or subscription is needed to continue reading its local transcript.
+    pub fn viewing(&self, thread_id: &str) {
+        let id = raw_id(thread_id);
+        let mut state = lock(&self.shared.state);
+        let until = Instant::now() + CATALOG_GRACE;
+        if let Some(draft) = state.drafts.get_mut(id)
+            && !draft.indexed
+        {
+            // Don't unload a not-yet-persisted thread during a long first dictation.
+            draft.until = until;
+        } else if state.threads.contains_key(id) {
+            state.viewing.insert(id.to_string(), until);
+        }
+    }
+
+    pub fn is_new_empty(&self, thread_id: &str) -> bool {
+        lock(&self.shared.state)
+            .drafts
+            .contains_key(raw_id(thread_id))
+    }
+
     pub fn threads(&self) -> Vec<CodexThread> {
         let state = lock(&self.shared.state);
         let mut threads: Vec<_> = state
@@ -802,27 +905,41 @@ impl CodexApp {
         threads
     }
 
-    /// Replays pending approvals/questions with a short writer lease. An ordinary watch or
-    /// rollout read never calls this method implicitly and a thread without pending requests
-    /// does not even touch the socket.
+    /// The chat can stream while questions are recovered. Closing a phone's Watch must
+    /// never cancel a resume halfway through, before its matching unsubscribe.
+    pub fn request_replay(self: &Arc<Self>, thread_id: &str) {
+        let thread_id = raw_id(thread_id);
+        let mut state = lock(&self.shared.state);
+        let Some(epoch) = state.connected_epoch else {
+            return;
+        };
+        if !state.needs_replay(thread_id) || state.replaying.get(thread_id) == Some(&epoch) {
+            return;
+        }
+        let id = thread_id.to_string();
+        state.replaying.insert(id.clone(), epoch);
+        let app = self.clone();
+        tokio::spawn(async move {
+            if app.replay(&id).await.is_err() {
+                eprintln!("codex-app: could not recover a pending request");
+            }
+            let mut state = lock(&app.shared.state);
+            if state.replaying.get(&id) == Some(&epoch) {
+                state.replaying.remove(&id);
+            }
+        });
+    }
+
+    /// Replays pending approvals/questions with a short writer lease.
     pub async fn replay(&self, thread_id: &str) -> Result<()> {
         let thread_id = raw_id(thread_id);
-        let needs_replay = {
+        let epoch = {
             let state = lock(&self.shared.state);
-            // A held thread is subscribed on this connection: its requests are live already,
-            // and a replay's release would drop the subscription in the middle of the turn.
-            !state.held.contains(thread_id)
-                && (state.replay.contains(thread_id)
-                    || state.pending_for(thread_id).is_some()
-                    || state
-                        .threads
-                        .get(thread_id)
-                        .is_some_and(|thread| thread.approval_waiting))
+            if !state.needs_replay(thread_id) {
+                return Ok(());
+            }
+            state.connected_epoch
         };
-        if !needs_replay {
-            return Ok(());
-        }
-        let epoch = lock(&self.shared.state).connected_epoch;
         let result = self.with_lease(thread_id, false, async { Ok(()) }).await;
         if result.is_ok() {
             let mut state = lock(&self.shared.state);
@@ -869,7 +986,11 @@ impl CodexApp {
             None => {}
         }
         let (turn_id, model, effort) = {
-            let state = lock(&self.shared.state);
+            let mut state = lock(&self.shared.state);
+            if let Some(draft) = state.drafts.get_mut(thread_id) {
+                // Don't release the subscription while the first turn is starting.
+                draft.until = Instant::now() + CATALOG_GRACE;
+            }
             let thread = state.threads.get(thread_id);
             (
                 thread.and_then(|t| t.turn_id.clone()),
@@ -930,6 +1051,7 @@ impl CodexApp {
                 .and_then(Value::as_str)
             {
                 let mut state = lock(&self.shared.state);
+                state.first_turn(thread_id);
                 let thread = state.ensure_thread(thread_id);
                 thread.turn_id = Some(turn.to_string());
                 thread.socket_status = Some(Status::Working);
@@ -945,7 +1067,38 @@ impl CodexApp {
             .threads
             .get(thread_id)
             .and_then(|t| t.turn_id.clone());
-        let turn_id = turn_id.context("Codex has no live turn to stop")?;
+        let turn_id = match turn_id {
+            Some(id) => id,
+            None => {
+                // A turn started in Desktop before we connected has no turn/started
+                // notification. Only interrupt the server's own last, still-live turn.
+                let reply = self
+                    .ws
+                    .request(
+                        "thread/read",
+                        json!({"threadId":thread_id,"includeTurns":true}),
+                    )
+                    .await?;
+                let thread = &reply["thread"];
+                let turn = thread["turns"]
+                    .as_array()
+                    .and_then(|turns| turns.last())
+                    .filter(|turn| thread["id"] == thread_id && turn["status"] == "inProgress")
+                    .and_then(|turn| turn["id"].as_str())
+                    .filter(|id| !id.is_empty())
+                    .context("Codex has no live turn to stop")?;
+                let state = lock(&self.shared.state);
+                let current = state
+                    .threads
+                    .get(thread_id)
+                    .context("Codex thread closed")?;
+                anyhow::ensure!(
+                    current.turn_id.as_deref().is_none_or(|id| id == turn),
+                    "The Codex turn changed"
+                );
+                turn.to_string()
+            }
+        };
         let interrupted = self
             .request_with_resume_retry(
                 thread_id,
@@ -1060,6 +1213,7 @@ impl CodexApp {
     /// A held thread's turn completed: unsubscribe, unless a new turn of ours holds it again.
     fn release_later(self: &Arc<Self>, thread_id: String) {
         let app = Arc::downgrade(self);
+        let epoch = self.ws.current_epoch();
         tokio::spawn(async move {
             let Some(app) = app.upgrade() else { return };
             let lease = app.lease(&thread_id);
@@ -1076,11 +1230,16 @@ impl CodexApp {
                 }
                 !new_turn && !state.held.contains(&thread_id)
             };
-            if release {
-                let _ = app
+            if release
+                && epoch.is_some()
+                && app.ws.current_epoch() == epoch
+                && app
                     .ws
                     .request("thread/unsubscribe", json!({"threadId":thread_id}))
-                    .await;
+                    .await
+                    .is_err()
+            {
+                eprintln!("codex-app: could not release a thread subscription");
             }
             drop(guard);
             app.prune_lease(&thread_id, &lease);
@@ -1181,20 +1340,26 @@ impl CodexApp {
             anyhow::ensure!(plain_model(model), "Invalid model name");
         }
         let prompt = prompt.filter(|prompt| !prompt.trim().is_empty());
-        let cached = token.as_deref().and_then(|token| {
-            lock(&self.shared.state)
-                .created_sessions
-                .get(token)
-                .cloned()
-        });
-        if let Some(created) = cached.as_ref()
-            && created.initial_prompt_completed
-        {
-            return Ok(format!("codex-app:{}", created.thread_id));
-        }
+        let cached = {
+            let state = lock(&self.shared.state);
+            let cached = token
+                .as_ref()
+                .and_then(|token| state.created_sessions.get(token));
+            if let Some(created) = cached
+                && created.initial_prompt_completed
+            {
+                anyhow::ensure!(
+                    state.threads.contains_key(&created.thread_id),
+                    super::ws::UNCONFIRMED_START
+                );
+                return Ok(format!("codex-app:{}", created.thread_id));
+            }
+            cached.cloned()
+        };
 
-        // `thread/start` subscribes Mau: with a first prompt the thread stays held until that
-        // turn completes; without one it is released at once.
+        let epoch = self.ws.wait_ready(START_READY_TIMEOUT).await?;
+        // A new thread may not be persisted until its first message. Keep the start
+        // subscription until that turn completes, or briefly while the user types.
         let mut started = false;
         let id = if let Some(created) = cached.as_ref() {
             created.thread_id.clone()
@@ -1206,7 +1371,17 @@ impl CodexApp {
                 .request("thread/read", json!({"threadId":id}))
                 .await?;
             let thread = result.get("thread").unwrap_or(&result);
-            lock(&self.shared.state).upsert_catalog(thread);
+            let mut state = lock(&self.shared.state);
+            anyhow::ensure!(
+                thread.get("id").and_then(Value::as_str) == Some(id.as_str()),
+                "Unexpected Codex thread"
+            );
+            state
+                .upsert_catalog(thread)
+                .context("Not a Codex Desktop thread")?;
+            state
+                .viewing
+                .insert(id.clone(), Instant::now() + CATALOG_GRACE);
             id
         } else {
             let mut params = Map::new();
@@ -1225,23 +1400,32 @@ impl CodexApp {
             let id = thread
                 .get("id")
                 .and_then(Value::as_str)
-                .context("thread/start returned no thread id")?
+                .filter(|id| !id.is_empty())
+                .context(super::ws::UNCONFIRMED_START)?
                 .to_string();
             {
                 let mut state = lock(&self.shared.state);
-                state.upsert_catalog(thread);
-                if prompt.is_some() {
-                    state.held.insert(id.clone());
+                anyhow::ensure!(
+                    self.ws.current_epoch() == Some(epoch),
+                    super::ws::UNCONFIRMED_START
+                );
+                state
+                    .upsert_catalog(thread)
+                    .context(super::ws::UNCONFIRMED_START)?;
+                state.held.insert(id.clone());
+                if prompt.is_none() {
+                    state.drafts.insert(
+                        id.clone(),
+                        Draft {
+                            until: Instant::now() + CATALOG_GRACE,
+                            indexed: false,
+                        },
+                    );
                 }
             }
             started = true;
             id
         };
-        if started && prompt.is_none() {
-            self.ws
-                .request("thread/unsubscribe", json!({"threadId":id}))
-                .await?;
-        }
         if let Some(token) = token.as_ref()
             && cached.is_none()
         {
@@ -1251,8 +1435,10 @@ impl CodexApp {
                 prompt.is_none(),
             );
         }
-        if let Some(model) = model {
-            lock(&self.shared.state).ensure_thread(&id).next_model = Some(model);
+        if let Some(model) = model
+            && let Some(thread) = lock(&self.shared.state).threads.get_mut(&id)
+        {
+            thread.next_model = Some(model);
         }
         if let Some(prompt) = prompt {
             let message_id = token.as_deref().map(stable_client_message_id);
@@ -1621,7 +1807,12 @@ fn from_terminal(thread: &Value) -> bool {
     thread
         .get("originator")
         .and_then(Value::as_str)
-        .is_some_and(|o| matches!(o, "codex-tui" | "codex_cli_rs" | "codex_exec" | "codex-exec"))
+        .is_some_and(|o| {
+            matches!(
+                o,
+                "codex-tui" | "codex_cli_rs" | "codex_exec" | "codex-exec"
+            )
+        })
 }
 
 fn timestamp_ms(timestamp: i64) -> i64 {
@@ -2613,49 +2804,249 @@ mod tests {
         server.await.unwrap();
     }
 
-    #[tokio::test]
-    async fn new_session_without_prompt_releases_the_thread() {
+    async fn fake_app() -> (Arc<CodexApp>, TestSocket) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let listed = Arc::new(Notify::new());
-        let server_listed = listed.clone();
-        let server = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut socket = accept_async(stream).await.unwrap();
-            handshake(&mut socket).await;
-            let list = request(&mut socket, "thread/list").await;
-            result(&mut socket, &list, json!({"data":[], "nextCursor":null})).await;
-            server_listed.notify_one();
-            let start = request_after_refreshes(
-                &mut socket,
-                "thread/start",
-                json!({"data":[], "nextCursor":null}),
-            )
-            .await;
-            result(&mut socket, &start, json!({"thread":thread("empty")})).await;
-            let released = request_after_refreshes(
-                &mut socket,
-                "thread/unsubscribe",
-                json!({"data":[], "nextCursor":null}),
-            )
-            .await;
-            assert_eq!(released["params"]["threadId"], "empty");
-            result(&mut socket, &released, json!({})).await;
-        });
-        let app = CodexApp::start_test(format!("ws://{address}"));
-        app.ws.wait_ready(Duration::from_secs(2)).await.unwrap();
-        // The catalog request goes first on connect; the test server answers in that order.
-        tokio::time::timeout(Duration::from_secs(3), listed.notified())
-            .await
-            .unwrap();
-        let id = app
-            .new_session("/Users/me/project", None, None, None, None)
-            .await
-            .unwrap();
-        assert_eq!(id, "codex-app:empty");
-        assert!(lock(&app.shared.state).held.is_empty());
+        let app = CodexApp::start_test(format!("ws://{}", listener.local_addr().unwrap()));
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut socket = accept_async(stream).await.unwrap();
+        handshake(&mut socket).await;
+        let list = request(&mut socket, "thread/list").await;
+        result(&mut socket, &list, json!({"data":[]})).await;
+        wait_for(|| !app.shared.refreshing.load(Ordering::SeqCst)).await;
+        (app, socket)
+    }
+
+    async fn draft(app: &Arc<CodexApp>, socket: &mut TestSocket) -> String {
+        let start = app.new_session("/fake", None, None, None, Some("token".into()));
+        let reply = async {
+            let req = request_after_refreshes(socket, "thread/start", json!({"data":[]})).await;
+            result(socket, &req, json!({"thread":{"id":"new","cwd":"/fake"}})).await;
+        };
+        let (id, ()) = tokio::join!(start, reply);
+        let id = id.unwrap();
+        assert_eq!(id, "codex-app:new");
+        assert!(app.is_new_empty(&id));
+        assert!(app.thread(&id).is_some());
+        id
+    }
+
+    #[tokio::test]
+    async fn draft_survives_stale_catalog_and_is_released_after_desktop_turn() {
+        let (app, mut socket) = fake_app().await;
+        let id = draft(&app, &mut socket).await;
+        // A list that missed the creation must not hide it before its first turn.
+        app.request_refresh();
+        let list = request(&mut socket, "thread/list").await;
+        result(&mut socket, &list, json!({"data":[]})).await;
+        wait_for(|| !app.shared.refreshing.load(Ordering::SeqCst)).await;
+        assert!(app.thread(&id).is_some());
+        lock(&app.shared.state).drafts.get_mut("new").unwrap().until = Instant::now();
+        app.viewing(&id);
+        app.expire_grace();
+        assert!(app.is_new_empty(&id));
+        assert_eq!(
+            app.new_session("/fake", None, None, None, Some("token".into()))
+                .await
+                .unwrap(),
+            id
+        );
+        app.handle_notification(
+            1,
+            "turn/started",
+            &json!({"threadId":"new","turn":{"id":"first"}}),
+        );
+        assert!(!app.is_new_empty(&id));
+        assert!(lock(&app.shared.state).held.contains("new"));
+        app.handle_notification(
+            1,
+            "turn/completed",
+            &json!({"threadId":"new","turn":{"id":"first"}}),
+        );
+        let released = request(&mut socket, "thread/unsubscribe").await;
+        assert_eq!(released["params"]["threadId"], "new");
+        result(&mut socket, &released, json!({})).await;
         app.shutdown().await;
-        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn draft_expiry_and_failed_unsubscribe_do_not_repeat_start() {
+        let (app, mut socket) = fake_app().await;
+        let id = draft(&app, &mut socket).await;
+        app.request_refresh();
+        let list = request(&mut socket, "thread/list").await;
+        result(&mut socket, &list, json!({"data":[thread("new")]})).await;
+        wait_for(|| !app.shared.refreshing.load(Ordering::SeqCst)).await;
+        lock(&app.shared.state).drafts.get_mut("new").unwrap().until = Instant::now();
+        app.viewing(&id);
+        app.expire_grace();
+        let released = request(&mut socket, "thread/unsubscribe").await;
+        send_json(
+            &mut socket,
+            json!({"id":released["id"],"error":{"code":-1,"message":"already gone"}}),
+        )
+        .await;
+        wait_for(|| lock(&app.shared.leases).is_empty()).await;
+        assert!(!app.is_new_empty(&id));
+        assert!(lock(&app.shared.state).held.is_empty());
+        assert_eq!(
+            app.new_session("/fake", None, None, None, Some("token".into()))
+                .await
+                .unwrap(),
+            id
+        );
+        app.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn closed_draft_can_resume_on_first_send_but_archive_removes_it() {
+        let (app, mut socket) = fake_app().await;
+        let id = draft(&app, &mut socket).await;
+        app.handle_notification(1, "thread/closed", &json!({"threadId":"new"}));
+        let list = request(&mut socket, "thread/list").await;
+        result(&mut socket, &list, json!({"data":[]})).await;
+        wait_for(|| !app.shared.refreshing.load(Ordering::SeqCst)).await;
+        assert!(app.is_new_empty(&id));
+        let send = app.send(&id, "hello");
+        let reply = async {
+            let first = request(&mut socket, "turn/start").await;
+            send_json(
+                &mut socket,
+                json!({"id":first["id"],"error":{"code":-1,"message":"thread not found"}}),
+            )
+            .await;
+            let resume = request(&mut socket, "thread/resume").await;
+            result(&mut socket, &resume, json!({})).await;
+            let turn = request(&mut socket, "turn/start").await;
+            result(&mut socket, &turn, json!({"turn":{"id":"first"}})).await;
+        };
+        tokio::join!(send, reply).0.unwrap();
+        assert!(!app.is_new_empty(&id));
+        assert!(lock(&app.shared.state).held.contains("new"));
+        app.viewing(&id);
+        app.handle_notification(1, "thread/archived", &json!({"threadId":"new"}));
+        assert!(app.thread(&id).is_none());
+        assert!(lock(&app.shared.state).viewing.is_empty());
+        app.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn disconnect_discards_unpublished_draft_even_while_viewing() {
+        let (app, mut socket) = fake_app().await;
+        let id = draft(&app, &mut socket).await;
+        app.viewing(&id);
+        drop(socket);
+        wait_for(|| app.thread(&id).is_none()).await;
+        assert!(!app.is_new_empty(&id));
+        assert!(
+            app.new_session("/fake", None, None, None, Some("token".into()))
+                .await
+                .is_err()
+        );
+        app.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn viewing_old_thread_keeps_it_without_subscription_until_grace_ends() {
+        let (app, mut socket) = fake_app().await;
+        let resume = app.new_session("/fake", None, None, Some("old".into()), None);
+        let reply = async {
+            let req = request(&mut socket, "thread/read").await;
+            result(&mut socket, &req, json!({"thread":thread("old")})).await;
+        };
+        let (id, ()) = tokio::join!(resume, reply);
+        let id = id.unwrap();
+        app.viewing(&id);
+        app.handle_notification(1, "thread/closed", &json!({"threadId":"old"}));
+        let list = request(&mut socket, "thread/list").await;
+        result(&mut socket, &list, json!({"data":[]})).await;
+        wait_for(|| !app.shared.refreshing.load(Ordering::SeqCst)).await;
+        assert!(app.thread(&id).is_some());
+        assert!(lock(&app.shared.state).held.is_empty());
+        lock(&app.shared.state)
+            .viewing
+            .insert("old".into(), Instant::now());
+        app.expire_grace();
+        app.request_refresh();
+        let list = request(&mut socket, "thread/list").await;
+        result(&mut socket, &list, json!({"data":[]})).await;
+        wait_for(|| app.thread(&id).is_none()).await;
+        app.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn stop_reads_the_live_turn_if_desktop_started_it_before_connect() {
+        let (app, mut socket) = fake_app().await;
+        lock(&app.shared.state).upsert_catalog(&active_thread("t"));
+        let stop = app.stop("t");
+        let reply = async {
+            let req = request(&mut socket, "thread/read").await;
+            assert_eq!(req["params"], json!({"threadId":"t","includeTurns":true}));
+            result(&mut socket,&req,json!({"thread":{"id":"t","turns":[{"id":"done","status":"completed"},{"id":"live","status":"inProgress"}]}})).await;
+            let stop = request(&mut socket, "turn/interrupt").await;
+            assert_eq!(stop["params"]["turnId"], "live");
+            result(&mut socket, &stop, json!({})).await;
+        };
+        tokio::join!(stop, reply).0.unwrap();
+        app.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn simultaneous_watches_share_one_replay_through_release() {
+        let (app, mut socket) = fake_app().await;
+        lock(&app.shared.state).ensure_thread("t").approval_waiting = true;
+        app.request_replay("codex-app:t");
+        let resume = request(&mut socket, "thread/resume").await;
+        app.request_replay("t");
+        result(&mut socket, &resume, json!({})).await;
+        let release = request(&mut socket, "thread/unsubscribe").await;
+        app.request_replay("t");
+        result(&mut socket, &release, json!({})).await;
+        wait_for(|| lock(&app.shared.state).replaying.is_empty()).await;
+        assert!(lock(&app.shared.leases).is_empty());
+        app.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn start_waits_for_initialize_and_reports_an_ambiguous_result() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let app = CodexApp::start_test(format!("ws://{}", listener.local_addr().unwrap()));
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut socket = accept_async(stream).await.unwrap();
+        let start = app.new_session("/fake", None, None, None, None);
+        let server = async move {
+            handshake(&mut socket).await;
+            let _ = request_after_refreshes(&mut socket, "thread/start", json!({"data":[]})).await;
+            drop(socket);
+        };
+        let (outcome, ()) = tokio::join!(biased; start,server);
+        assert_eq!(
+            outcome.unwrap_err().to_string(),
+            super::super::ws::UNCONFIRMED_START
+        );
+        app.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn malformed_start_is_ambiguous_but_rejection_is_definitive() {
+        let (app, mut socket) = fake_app().await;
+        for (response, unknown) in [
+            (json!({"result":{"thread":{}}}), true),
+            (json!({"error":{"code":-1,"message":"invalid"}}), false),
+        ] {
+            let start = app.new_session("/fake", None, None, None, None);
+            let server = async {
+                let req = request(&mut socket, "thread/start").await;
+                let mut frame = response;
+                frame["id"] = req["id"].clone();
+                send_json(&mut socket, frame).await;
+            };
+            let (outcome, ()) = tokio::join!(start, server);
+            assert_eq!(
+                outcome.unwrap_err().to_string() == super::super::ws::UNCONFIRMED_START,
+                unknown
+            );
+        }
+        app.shutdown().await;
     }
 
     #[tokio::test]
