@@ -2,6 +2,7 @@ package com.relsett.mau.ui
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -40,9 +41,27 @@ class ListPrefs(private val prefs: SharedPreferences?) {
         private set
 
     fun fold(key: String, on: Boolean) {
+        if (on && key in expanded) expand(key, false)
         folded = if (on) folded + key else folded - key
         prefs?.edit()?.putStringSet(FOLDED, folded)?.apply()
     }
+
+    /** Fully open groups. Closing one returns it to its three latest cards next time. */
+    var expanded by mutableStateOf(prefs?.getStringSet(EXPANDED, null)?.toSet() ?: emptySet())
+        private set
+
+    fun expand(key: String, on: Boolean) {
+        expanded = if (on) expanded + key else expanded - key
+        prefs?.edit()?.putStringSet(EXPANDED, expanded)?.apply()
+    }
+
+    // Keep the first visible item's key and offset even when navigation removes the list from
+    // composition. LazyColumn follows that key through inserts and falls back to its index
+    // when the row goes away. Search has its own, temporary list.
+    private val positions = mutableMapOf<Pair<String, String>, LazyListState>()
+
+    fun position(host: String, tab: String): LazyListState =
+        positions.getOrPut(host to tab) { LazyListState() }
 
     /** Sessions of one computer only: "" every computer, "mac" the primary's, else a computer's 16 hex digits. */
     var host by mutableStateOf(prefs?.getString(HOST, null) ?: "")
@@ -74,6 +93,7 @@ class ListPrefs(private val prefs: SharedPreferences?) {
         private const val TAB = "sessionsTab2"
         private const val HIDDEN = "hiddenHolders"
         private const val FOLDED = "foldedGroups"
+        private const val EXPANDED = "expandedGroups"
         private const val HOST = "hostFilter"
         const val FILE = "list"
         /** The demo's, apart: trying it leaves the list of your computers as it was. */

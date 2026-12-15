@@ -24,7 +24,7 @@ struct SessionsView: View {
     /// Groups folded to their header, by `Group.key`, one per line.
     @AppStorage("foldedGroups") private var foldedRaw = ""
     /// Groups showing all their sessions, not only the latest few.
-    @State private var unfolded: Set<String> = []
+    @AppStorage("expandedGroups") private var expandedRaw = ""
     /// "recent": what ran lately by status, or a holder's sessions grouped its way
     /// (`Holders`). "spaces", from before the holders had tabs, is the first holder's. A new
     /// key once: Recent became the default, and a choice made while it was not should not keep it.
@@ -145,9 +145,13 @@ struct SessionsView: View {
             let recent = current == Self.recentTab
             let sections = Self.sections(shown, recent: recent, searching: !query.isEmpty,
                                          status: model.steadyStatus, unread: model.isUnread)
+            // Untouched for days: out of the spaces, into one folded section at the bottom.
+            let old = !recent && query.isEmpty ? sections.others.filter(Self.isOld) : []
+            let oldIds = Set(old.map(\.id))
+            let groups = recent ? [] : Self.groups(sections.others.filter { !oldIds.contains($0.id) }, demo: model.isDemo)
+            let page = SessionPositions.Page(tab: current, host: chosenHost, searching: !query.isEmpty)
+            let rows = visibleRows(sections, recent: recent, groups: groups, old: old)
             List {
-                tabPicker(holders, current: current)
-                hostRow
                 // The limits are the Mac's: not over another host's sessions alone.
                 if query.isEmpty, chosenHost == "" || chosenHost == "mac", LimitsLine.shows(model.usage) {
                     LimitsLine(usage: model.usage)
@@ -168,21 +172,17 @@ struct SessionsView: View {
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
                 }
-                top("Waiting for you", sections.waiting)
-                top("New replies", sections.unread)
-                top("Working", sections.working)
+                top("Waiting for you", sections.waiting, key: "top:waiting")
+                top("New replies", sections.unread, key: "top:unread")
+                top("Working", sections.working, key: "top:working")
                 if recent {
                     if sections.isEmpty && !shown.isEmpty {
                         ContentUnavailableView("Nothing in the last 24 hours", systemImage: "clock")
                             .listRowBackground(Color.clear)
                             .listRowSeparator(.hidden)
                     }
-                    top("Others", sections.others)
+                    top("Others", sections.others, key: "top:others")
                 } else {
-                    // Untouched for days: out of the spaces, into one folded section at the bottom.
-                    let old = query.isEmpty ? sections.others.filter(Self.isOld) : []
-                    let oldIds = Set(old.map(\.id))
-                    let groups = Self.groups(sections.others.filter { !oldIds.contains($0.id) })
                     ForEach(groups, id: \.key) { group($0) }
                     if !old.isEmpty { older(old) }
                 }
@@ -193,7 +193,17 @@ struct SessionsView: View {
             // Rows under the search field fade out instead of peeking out beside it (a blue
             // "1" of "1 more" next to the field); the top keeps the large title's soft edge.
             .solidEdges(.bottom)
-            .modifier(FreezeWhileScrolling())
+            .modifier(KeepSessionPosition(page: page, rows: rows))
+            .id(page)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                VStack(spacing: 0) {
+                    tabPicker(holders, current: current)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 4)
+                    hostRow
+                }
+                .background(Palette.page)
+            }
         }
     }
 }
@@ -304,7 +314,7 @@ extension SessionsView {
     /// A holder's sessions by its own groups (`holderGroup`: Herdr's spaces, tmux's sessions)
     /// in its own order; from an older host, by Herdr space, else by folder, the latest news
     /// first.
-    fileprivate struct Group {
+    struct Group {
         let key: String
         let name: String
         let space: String?
@@ -314,7 +324,7 @@ extension SessionsView {
         var sessions: [SessionInfo]
     }
 
-    fileprivate static func groups(_ list: [SessionInfo]) -> [Group] {
+    static func groups(_ list: [SessionInfo], demo: Bool) -> [Group] {
         var out: [Group] = []
         var at: [String: Int] = [:]
         // The list comes newest first, so first seen is the order where the holder has none.
@@ -323,8 +333,9 @@ extension SessionsView {
             let host = HostID.split(s.id).host.map { "\($0)/" } ?? ""
             let folder = s.cwd.count > 1 && s.cwd.hasSuffix("/") ? String(s.cwd.dropLast()) : s.cwd
             // A Herdr space by its id: two spaces may share a name, and folded ones stay folded.
-            let own = s.space.map { "space:\($0)" } ?? s.holderGroup.map { "\(s.backend):\($0)" }
-            let key = host + (own ?? "folder:\(folder)")
+            let spacePrefix = s.backend == "herdr" ? "space:" : "\(s.backend):space:"
+            let own = s.space.map { spacePrefix + $0 } ?? s.holderGroup.map { "\(s.backend):\($0)" }
+            let key = (demo ? "demo/" : "") + host + (own ?? "folder:\(folder)")
             if let i = at[key] { out[i].sessions.append(s) } else {
                 at[key] = out.count
                 let name = s.holderGroup ?? (s.group.isEmpty ? Format.folder(s.cwd) : s.group)
@@ -373,9 +384,6 @@ extension SessionsView {
         .padding(2)
         .background(Palette.sunken, in: Capsule())
         .accessibilityElement(children: .contain)
-        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 6, trailing: 16))
-        .listRowSeparator(.hidden)
-        .listRowBackground(Color.clear)
         .accessibilityIdentifier("sessions-tab")
     }
 
@@ -440,15 +448,42 @@ extension SessionsView {
         nonmutating set { foldedRaw = newValue.sorted().joined(separator: "\n") }
     }
 
+    private var unfolded: Set<String> {
+        get { Set(expandedRaw.split(separator: "\n").map(String.init)) }
+        nonmutating set { expandedRaw = newValue.sorted().joined(separator: "\n") }
+    }
+
+    private func cards(_ g: Group) -> [SessionInfo] {
+        if !query.isEmpty { return g.sessions }
+        if folded.contains(g.key) { return [] }
+        return unfolded.contains(g.key) ? g.sessions : Array(g.sessions.prefix(Self.latest))
+    }
+
+    private func visibleRows(_ sections: Sections, recent: Bool, groups: [Group], old: [SessionInfo]) -> [SessionPositions.Row] {
+        var result = sections.waiting.map { SessionPositions.Row($0, in: "top:waiting") }
+        result += sections.unread.map { SessionPositions.Row($0, in: "top:unread") }
+        result += sections.working.map { SessionPositions.Row($0, in: "top:working") }
+        if recent { result += sections.others.map { SessionPositions.Row($0, in: "top:others") } }
+        for group in groups {
+            result.append(.group(group.key))
+            result += cards(group).map { SessionPositions.Row($0, in: group.key) }
+        }
+        if !old.isEmpty {
+            result.append(.group(olderKey))
+            if unfolded.contains(olderKey) { result += old.map { SessionPositions.Row($0, in: olderKey) } }
+        }
+        return result
+    }
+
     /// Where a session is, for a card outside its group: its space, or its folder.
     private func place(_ s: SessionInfo) -> String {
         s.group.isEmpty ? Format.folder(s.cwd) : s.group
     }
 
-    @ViewBuilder fileprivate func top(_ title: LocalizedStringKey, _ list: [SessionInfo]) -> some View {
+    @ViewBuilder fileprivate func top(_ title: LocalizedStringKey, _ list: [SessionInfo], key: String) -> some View {
         if !list.isEmpty {
             Section {
-                ForEach(list, id: \.id) { row($0, place: place($0)) }
+                ForEach(list, id: \.id) { row($0, place: place($0), in: key) }
             } header: {
                 header(Text(title))
                     .padding(.top, 6)
@@ -461,14 +496,13 @@ extension SessionsView {
     @ViewBuilder fileprivate func group(_ g: Group) -> some View {
         let searching = !query.isEmpty
         let isFolded = folded.contains(g.key) && !searching
-        let all = searching || unfolded.contains(g.key)
-        let visible = all ? g.sessions : Array(g.sessions.prefix(Self.latest))
+        let visible = cards(g)
         Section {
             if !isFolded {
                 ForEach(visible, id: \.id) { s in
                     // A space can hold several folders: the card names its own.
                     let folder = Format.folder(s.cwd)
-                    row(s, place: !g.byFolder && folder.caseInsensitiveCompare(g.name) != .orderedSame ? folder : nil)
+                    row(s, place: !g.byFolder && folder.caseInsensitiveCompare(g.name) != .orderedSame ? folder : nil, in: g.key)
                 }
                 if visible.count < g.sessions.count {
                     Button {
@@ -502,25 +536,27 @@ extension SessionsView {
                 } label: { Label("New session here", systemImage: "plus") }
             }
             .accessibilityIdentifier("project")
+            .sessionAnchor(.group(g.key))
         }
     }
 
     /// Sessions nobody touched for days, folded until asked for.
     @ViewBuilder fileprivate func older(_ list: [SessionInfo]) -> some View {
-        let open = unfolded.contains(Self.olderKey)
+        let open = unfolded.contains(olderKey)
         Section {
             if open {
-                ForEach(list, id: \.id) { row($0, place: place($0)) }
+                ForEach(list, id: \.id) { row($0, place: place($0), in: olderKey) }
             }
         } header: {
             foldHeader(Text("Inactive"), count: list.count, folded: !open) {
-                if open { unfolded.remove(Self.olderKey) } else { _ = unfolded.insert(Self.olderKey) }
+                if open { unfolded.remove(olderKey) } else { _ = unfolded.insert(olderKey) }
             }
             .accessibilityIdentifier("older")
+            .sessionAnchor(.group(olderKey))
         }
     }
 
-    fileprivate static let olderKey = "older"
+    private var olderKey: String { (model.isDemo ? "demo/" : "") + "\(tab)/older" }
 
     /// A section's header that folds it: its name, how many it holds, the chevron.
     fileprivate func foldHeader(_ title: Text, count: Int, folded: Bool, toggle: @escaping () -> Void) -> some View {
@@ -569,9 +605,7 @@ extension SessionsView {
                 }
                 .padding(.horizontal, 16)
             }
-            .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 6, trailing: 0))
-            .listRowSeparator(.hidden)
-            .listRowBackground(Color.clear)
+            .padding(.bottom, 6)
             .accessibilityIdentifier("host-filter")
         }
     }
@@ -633,7 +667,7 @@ extension SessionsView {
         }
     }
 
-    fileprivate func row(_ s: SessionInfo, place: String?) -> some View {
+    fileprivate func row(_ s: SessionInfo, place: String?, in group: String) -> some View {
         // Asked of the Mac: offered only while it answers.
         let live = model.reaches(s.id)
         return SessionCard(session: s, unread: model.isUnread(s), place: place)
@@ -654,6 +688,7 @@ extension SessionsView {
             }
             .accessibilityIdentifier("session-row")
             .modifier(TestID(id: s.id))
+            .sessionAnchor(.init(s, in: group))
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                 Button { closing = s } label: { Label("Close", systemImage: "xmark") }
                     .tint(Palette.danger)
@@ -811,20 +846,5 @@ private struct TestID: ViewModifier {
         #else
         content
         #endif
-    }
-}
-
-/// Holds the sessions list still while it is scrolled (iOS 18 reports the scroll phase).
-private struct FreezeWhileScrolling: ViewModifier {
-    @Environment(AppModel.self) private var model
-
-    func body(content: Content) -> some View {
-        if #available(iOS 18.0, *) {
-            content.onScrollPhaseChange { _, phase in
-                model.freezeList(phase != .idle)
-            }
-        } else {
-            content
-        }
     }
 }

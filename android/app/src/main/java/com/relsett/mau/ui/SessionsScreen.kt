@@ -43,8 +43,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -176,8 +174,6 @@ fun SessionsScreen(
     var renaming by remember { mutableStateOf<Pair<String, String>?>(null) }
     var closing by remember { mutableStateOf<SessionInfo?>(null) }
     var failure by remember { mutableStateOf<Pair<Int, Throwable>?>(null) }
-    /** Groups showing all their sessions, not only the latest few; "older" opens Inactive. */
-    var unfolded by remember { mutableStateOf(emptySet<String>()) }
 
     // Each computer: does it answer now, and has it been away a while (its sessions as they were).
     val primaryLink = links(model.connection)
@@ -231,8 +227,9 @@ fun SessionsScreen(
 
     // The card swiped open to its actions: one at a time, put back as the list scrolls.
     var swiped by remember { mutableStateOf<String?>(null) }
-    val rows: LazyListScope.(List<SessionInfo>, (SessionInfo) -> String?) -> Unit = { list, place ->
-        items(list, key = { it.id }) { s ->
+    fun LazyListScope.rows(list: List<SessionInfo>, section: String, place: (SessionInfo) -> String?) {
+        // If a session starts working and moves to the top, stay in the workspace.
+        items(list, key = { "$section/${it.id}/${it.instance}" }) { s ->
             val link = linkOf(s.id)
             SessionCard(
                 s, place(s), unread = isUnread(s), status = status(s), stale = link.lost, live = link.answers,
@@ -246,7 +243,8 @@ fun SessionsScreen(
         }
     }
 
-    val listState = rememberLazyListState()
+    val listState = if (query.isEmpty() && sessions.isNotEmpty()) prefs.position(chosen, current)
+        else key(chosen, current) { rememberLazyListState() }
     // While you scroll the list, nothing in it moves: the news waits for you to stop.
     LaunchedEffect(listState) {
         snapshotFlow { listState.isScrollInProgress }.collect {
@@ -254,16 +252,16 @@ fun SessionsScreen(
             if (it) swiped = null
         }
     }
-    DisposableEffect(Unit) { onDispose { model.list.freeze(false) } }
+    DisposableEffect(listState) { onDispose { model.list.freeze(false) } }
 
-    Box(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize().statusBarsPadding()) {
         LazyColumn(
             Modifier.fillMaxSize().testTag("sessions"),
             state = listState,
             contentPadding = PaddingValues(bottom = 16.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()),
         ) {
             item(key = "top") {
-                Column(Modifier.statusBarsPadding().padding(horizontal = 8.dp)) {
+                Column(Modifier.padding(horizontal = 8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton(openSettings, Modifier.testTag("menu")) {
                             Icon(Icons.Filled.Settings, stringResource(R.string.settings), tint = p.accent)
@@ -298,12 +296,14 @@ fun SessionsScreen(
                 }
                 else -> {
                     item(key = "search") { SearchField(query) { query = it } }
-                    item(key = "tabs") { TabSwitch(holders, current, prefs::choose) }
-                    if (extras.isNotEmpty()) item(key = "hosts") {
-                        HostRow(chosen, prefs::pick) { chip ->
-                            chip(stringResource(R.string.list_all_computers), "", null)
-                            if (ticket != null) chip(primaryName, "mac", primaryLink.answers)
-                            for (h in extras) chip(h.name.collectAsState().value, h.host, extraLinks[h.host]?.answers ?: false)
+                    stickyHeader(key = "tabs") {
+                        Column(Modifier.fillMaxWidth().background(p.page)) {
+                            TabSwitch(holders, current, prefs::choose)
+                            if (extras.isNotEmpty()) HostRow(chosen, prefs::pick) { chip ->
+                                chip(stringResource(R.string.list_all_computers), "", null)
+                                if (ticket != null) chip(primaryName, "mac", primaryLink.answers)
+                                for (h in extras) chip(h.name.collectAsState().value, h.host, extraLinks[h.host]?.answers ?: false)
+                            }
                         }
                     }
                     // The limits are the primary's: not over another computer's sessions alone.
@@ -327,7 +327,7 @@ fun SessionsScreen(
                     for ((title, list) in top) {
                         if (list.isEmpty()) continue
                         item(key = "top:$title") { SectionTitle(stringResource(title), Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 4.dp)) }
-                        rows(list, place)
+                        rows(list, "top:$title", place)
                     }
                     if (recent) {
                         if (shown.isNotEmpty() && top.all { it.second.isEmpty() }) {
@@ -336,15 +336,12 @@ fun SessionsScreen(
                     } else {
                         for (g in sections.groups) {
                             val isFolded = g.key in prefs.folded && !searching
-                            val all = searching || g.key in unfolded
+                            val all = searching || g.key in prefs.expanded
                             val visible = if (all) g.sessions else g.sessions.take(LATEST)
                             item(key = "group:" + g.key) {
                                 FoldHeader(
                                     g.name, g.sessions.size, isFolded, enabled = !searching, tag = "project",
-                                    toggle = {
-                                        prefs.fold(g.key, !isFolded)
-                                        if (!isFolded) unfolded = unfolded - g.key
-                                    },
+                                    toggle = { prefs.fold(g.key, !isFolded) },
                                     here = {
                                         val first = g.sessions.firstOrNull()
                                         onNewSession(first?.let { HostID.host(it.id) }, first?.cwd, g.space, first?.backend)
@@ -354,10 +351,10 @@ fun SessionsScreen(
                             }
                             if (isFolded) continue
                             // A space can hold several folders: the card names its own.
-                            rows(visible) { s -> Format.folder(s.cwd).takeIf { !g.byFolder && !it.equals(g.name, ignoreCase = true) } }
+                            rows(visible, g.key) { s -> Format.folder(s.cwd).takeIf { !g.byFolder && !it.equals(g.name, ignoreCase = true) } }
                             if (visible.size < g.sessions.size) item(key = "more:" + g.key) {
                                 TextButton(
-                                    { unfolded = unfolded + g.key },
+                                    { prefs.expand(g.key, true) },
                                     Modifier.padding(horizontal = 12.dp).heightIn(min = 44.dp).testTag("more-sessions"),
                                 ) {
                                     val more = g.sessions.size - visible.size
@@ -367,21 +364,19 @@ fun SessionsScreen(
                         }
                         // Sessions nobody touched for days, folded until asked for.
                         if (sections.inactive.isNotEmpty()) {
-                            val openOld = OLDER in unfolded
+                            val openOld = "$current/$OLDER" in prefs.expanded
                             item(key = "older") {
                                 FoldHeader(
                                     stringResource(R.string.list_inactive), sections.inactive.size, folded = !openOld, tag = "older",
-                                    toggle = { unfolded = if (openOld) unfolded - OLDER else unfolded + OLDER },
+                                    toggle = { prefs.expand("$current/$OLDER", !openOld) },
                                 )
                             }
-                            if (openOld) rows(sections.inactive, place)
+                            if (openOld) rows(sections.inactive, OLDER, place)
                         }
                     }
                 }
             }
         }
-        // The list scrolls under the status bar, not through its words.
-        Box(Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars).background(p.page.copy(alpha = 0.94f)))
     }
     if (confirmForget) {
         AlertDialog(
