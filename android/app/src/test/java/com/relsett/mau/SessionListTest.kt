@@ -22,9 +22,30 @@ class SessionListTest {
     private val day = 86_400_000L
     private val now = 100 * day
 
-    @Test fun recentPutsQuestionsOnTop() {
-        val list = listOf(s("old-quiet", 100), s("asks", 200, Status.BLOCKED), s("new", 300, Status.WORKING), s("asks-older", 50, Status.BLOCKED))
-        assertEquals(listOf("asks", "asks-older", "new", "old-quiet"), SessionList.recentOrder(list) { it.status }.map { it.id })
+    @Test fun recentSections() {
+        val list = SessionList()
+        val sessions = listOf(
+            s("asks", 50, Status.BLOCKED), s("read", now - 10), s("old", now - day),
+            s("new", now - 1), s("works", 20, Status.WORKING), s("other", now - day + 1, Status.UNKNOWN),
+            s("asks-later", 200, Status.BLOCKED),
+        )
+        // These four have a new reply, even the ones still working or asking.
+        val replied = setOf("new", "works", "asks", "old")
+        list.set(sessions.map { if (it.id in replied) it.copy(lastReplyMs = 0) else it })
+        list.set(sessions)
+        fun sections(searching: Boolean = false) =
+            SessionList.sections(list.sessions.value, searching, { list.steadyStatus(it) }, { list.isUnread(it) }, now, recent = true)
+        val recent = sections()
+        assertEquals(listOf("asks-later", "asks"), recent.waiting.map { it.id })
+        assertEquals(listOf("new"), recent.unread.map { it.id })
+        assertEquals(listOf("works"), recent.working.map { it.id })
+        assertEquals(listOf("read", "other"), recent.others.map { it.id })
+        assertTrue(recent.groups.isEmpty() && recent.inactive.isEmpty())
+        list.markSeen("new")
+        val read = sections()
+        assertTrue(read.unread.isEmpty())
+        assertEquals(listOf("new", "read", "other"), read.others.map { it.id })
+        assertEquals(listOf("old"), sections(searching = true).unread.map { it.id })
     }
 
     @Test fun recentIsTheLastDayAndWhatIsOpen() {

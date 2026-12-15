@@ -279,42 +279,50 @@ class SessionList(
         fun isRecent(s: SessionInfo, status: Status, now: Long): Boolean =
             status == Status.BLOCKED || status == Status.WORKING || now - s.sortMs < 86_400_000L
 
-        /**
-         * The latest first, and a question above everything: asking is not a message, so a
-         * waiting session's time can be older than a quiet one's.
-         */
-        fun recentOrder(list: List<SessionInfo>, status: (SessionInfo) -> Status): List<SessionInfo> =
-            list.sortedWith(compareBy<SessionInfo> { if (status(it) == Status.BLOCKED) 0 else 1 }.thenByDescending { it.sortMs })
-
-        /** A holder's tab, top to bottom. */
+        /** Recent or a holder's tab, top to bottom. */
         data class Sections(
             /** A question for you. */
             val waiting: List<SessionInfo>,
             /** Quiet, with a reply you have not read. */
             val unread: List<SessionInfo>,
             val working: List<SessionInfo>,
-            /** The rest, in the holder's groups. */
+            /** The rest, all together in Recent, grouped in the holder's tab. */
+            val others: List<SessionInfo>,
             val groups: List<Group>,
             /** Untouched for days: folded at the bottom (none while searching). */
             val inactive: List<SessionInfo>,
         )
 
         /**
-         * On top until you have dealt with them: a question, a reply you have not read, a turn
-         * still running. Read and quiet, a session goes back to its group; untouched for days, into
-         * "Inactive" at the bottom. A search looks in every group of the tab, Inactive too.
+         * Keep the list's newest-first order within each section. Read the status once
+         * per row so a turn settling during the pass cannot put its session in two sections.
+         * A search includes every age, including sessions folded into Inactive.
          */
-        fun sections(shown: List<SessionInfo>, searching: Boolean, status: (SessionInfo) -> Status, unread: (SessionInfo) -> Boolean, now: Long): Sections {
-            val quiet = shown.filter { status(it) != Status.BLOCKED && status(it) != Status.WORKING }
-            val read = quiet.filterNot(unread)
-            val old = if (searching) emptyList() else read.filter { isOld(it, now) }
-            val oldIds = old.mapTo(HashSet()) { it.id }
+        fun sections(
+            shown: List<SessionInfo>, searching: Boolean, status: (SessionInfo) -> Status,
+            unread: (SessionInfo) -> Boolean, now: Long, recent: Boolean = false,
+        ): Sections {
+            val waiting = mutableListOf<SessionInfo>()
+            val replies = mutableListOf<SessionInfo>()
+            val working = mutableListOf<SessionInfo>()
+            val read = mutableListOf<SessionInfo>()
+            val inactive = mutableListOf<SessionInfo>()
+            for (s in shown) {
+                val state = status(s)
+                if (recent && !searching && !isRecent(s, state, now)) continue
+                when {
+                    state == Status.BLOCKED -> waiting.add(s)
+                    state == Status.WORKING -> working.add(s)
+                    unread(s) -> replies.add(s)
+                    !recent && !searching && isOld(s, now) -> inactive.add(s)
+                    else -> read.add(s)
+                }
+            }
             return Sections(
-                waiting = shown.filter { status(it) == Status.BLOCKED },
-                unread = quiet.filter(unread),
-                working = shown.filter { status(it) == Status.WORKING },
-                groups = groups(read.filterNot { it.id in oldIds }),
-                inactive = old,
+                waiting, replies, working,
+                others = if (recent) read else emptyList(),
+                groups = if (recent) emptyList() else groups(read),
+                inactive = inactive,
             )
         }
     }
