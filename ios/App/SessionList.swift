@@ -6,6 +6,7 @@ import SwiftUI
 /// in memory; the rest are on disk).
 @Observable @MainActor
 final class SessionList {
+    @ObservationIgnored private(set) var positions = SessionPositions()
     private(set) var sessions: [SessionInfo] = []
     /// A list is there (from the Mac, or the cache from last time).
     private(set) var loaded = false
@@ -68,6 +69,7 @@ final class SessionList {
         recency.removeAll()
         provisional.removeAll()
         busyAt.removeAll()
+        positions = SessionPositions()
         sessions = []
         usage = []
         loaded = false

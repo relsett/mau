@@ -239,7 +239,8 @@ class SessionList(
                 val host = HostID.host(s.id)?.let { "$it/" } ?: ""
                 val cwd = if (s.cwd.length > 1 && s.cwd.endsWith("/")) s.cwd.dropLast(1) else s.cwd
                 // A Herdr space by its id: two spaces may share a name, and folded ones stay folded.
-                val own = s.space?.let { "space:$it" } ?: s.holderGroup?.let { "${s.backend}:$it" }
+                val spacePrefix = if (s.backend == "herdr") "space:" else "${s.backend}:space:"
+                val own = s.space?.let { spacePrefix + it } ?: s.holderGroup?.let { "${s.backend}:$it" }
                 val key = host + (own ?: "folder:$cwd")
                 val g = out[key]
                 out[key] = g?.copy(sessions = g.sessions + s)

@@ -1090,6 +1090,39 @@ final class HoldersTests: XCTestCase {
         XCTAssertEqual(Holders.present([s("tmux"), s("herdr")], order: []), ["herdr", "tmux"], "none known: by name")
     }
 
+    @MainActor func testGroupKeysKeepHoldersAndDemoApart() {
+        var tui = s("herdr"), gui = s("herdr-gui")
+        tui.space = "w1"
+        gui.space = "w1"
+        let keys = SessionsView.groups([tui, gui], demo: false).map(\.key)
+        XCTAssertEqual(keys.first, "space:w1") // Keep old folds.
+        XCTAssertEqual(Set(keys).count, 2)
+        XCTAssertFalse(keys.contains(SessionsView.groups([tui], demo: true)[0].key))
+    }
+
+    @MainActor func testSessionPositionsFollowSurvivingRowsOnlyOnTheirPage() {
+        let positions = SessionPositions()
+        let herdr = SessionPositions.Page(tab: "herdr", host: "", searching: false)
+        let first = SessionPositions.Row.session("a", "original")
+        let next = SessionPositions.Row.session("b", nil)
+        let group = SessionPositions.Row.group("space:w1")
+        positions.save(herdr, [.init(row: first, offset: 23), .init(row: next, offset: 110), .init(row: group, offset: 0)])
+        XCTAssertEqual(positions.target(herdr, in: [next, first])?.offset, 23)
+        XCTAssertEqual(positions.target(herdr, in: [.session("a", "replacement"), next])?.offset, 110)
+        XCTAssertEqual(positions.target(herdr, in: [group])?.row, group)
+        XCTAssertNil(positions.target(herdr, in: []))
+        XCTAssertNil(positions.target(.init(tab: "recent", host: "", searching: false), in: [first]))
+        XCTAssertNil(positions.target(.init(tab: "herdr", host: "mac", searching: false), in: [first]))
+        XCTAssertNil(positions.target(.init(tab: "herdr", host: "", searching: true), in: [first]))
+        let a = SessionPositions.Row.session("a", "original", group: "space:w1")
+        let b = SessionPositions.Row.session("b", nil, group: "space:w1")
+        positions.save(herdr, [.init(row: a, offset: 23), .init(row: b, offset: 110)])
+        XCTAssertEqual(positions.target(herdr, in: [first, group, b])?.row, b)
+        XCTAssertEqual(positions.target(herdr, in: [first, group])?.row, group)
+        positions.save(herdr, [])
+        XCTAssertNil(positions.target(herdr, in: [first]))
+    }
+
     @MainActor func testTheTabShownFallsBackToRecent() {
         XCTAssertEqual(SessionsView.current("tmux", holders: ["herdr", "tmux"]), "tmux")
         XCTAssertEqual(SessionsView.current("tmux", holders: ["herdr"]), "recent")

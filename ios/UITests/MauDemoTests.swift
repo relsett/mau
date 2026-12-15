@@ -245,6 +245,44 @@ final class MauDemoTests: XCTestCase {
         XCTAssertTrue(recent.isSelected)
     }
 
+    func testKeepsPlaceInLongWorkspace() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["MAU_DEMO"] = "1"
+        app.launchEnvironment["MAU_DEMO_MANY"] = "1"
+        app.launch()
+        let recent = app.buttons["tab-recent"], herdr = app.buttons["tab-herdr"]
+        XCTAssertTrue(herdr.waitForExistence(timeout: 10))
+        herdr.tap()
+        let more = app.buttons["more-sessions"].firstMatch
+        let rows = app.descendants(matching: .any).matching(identifier: "session-row")
+        func row(_ title: String) -> XCUIElement {
+            rows.matching(NSPredicate(format: "label CONTAINS %@", title)).firstMatch
+        }
+        let first = row("Notes #1")
+        for _ in 0..<3 {
+            if more.exists && more.isHittable { more.tap(); break }
+            if first.exists && first.isHittable { break }
+            app.swipeUp()
+        }
+        let deep = row("Notes #20")
+        for _ in 0..<8 where !deep.exists || !deep.isHittable { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(deep.isHittable)
+        let y = deep.frame.minY
+        deep.tap()
+        XCTAssertTrue(app.navigationBars.buttons.firstMatch.waitForExistence(timeout: 5))
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(deep.waitForExistence(timeout: 5))
+        XCTAssertEqual(deep.frame.minY, y, accuracy: 3)
+        XCTAssertTrue(recent.isHittable)
+        recent.tap()
+        XCTAssertTrue(recent.isSelected)
+        herdr.tap()
+        XCTAssertTrue(deep.waitForExistence(timeout: 5))
+        XCTAssertEqual(deep.frame.minY, y, accuracy: 3)
+        recent.tap()
+    }
+
     /// Sessions in Herdr and in tmux: a tab for each, each holding only its own sessions in its
     /// own groups (tmux's by its session's name), Recent with all of them; a holder hidden in
     /// Settings leaves the tabs and Recent, and the last one shown can't be hidden.
