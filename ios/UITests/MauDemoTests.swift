@@ -4,6 +4,27 @@ import XCTest
 /// (MAU_DEMO=1), so it runs without a Mac host.
 @MainActor
 final class MauDemoTests: XCTestCase {
+    func testAntigravityQuestions() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment = ["MAU_DEMO": "1", "MAU_DEMO_OPEN": "demo:1", "MAU_DEMO_AGY": "1"]
+        app.launch()
+        let elements = app.descendants(matching: .any)
+        XCTAssertTrue(elements["check-computer"].waitForExistence(timeout: 10))
+        XCTAssertFalse(elements["choice-1"].exists)
+        app.terminate()
+        app.launchEnvironment["MAU_DEMO_FORM"] = "1"
+        app.launch()
+        XCTAssertTrue(elements["form-option-2"].waitForExistence(timeout: 10))
+        elements["form-option-2"].tap()
+        XCTAssertTrue(elements["form-option-3"].waitForExistence(timeout: 5))
+        elements["form-option-1"].tap()
+        elements["form-option-3"].tap()
+        elements["form-next"].tap()
+        XCTAssertTrue(elements["form-option-3"].waitForNonExistence(timeout: 5))
+        XCTAssertFalse(elements["check-computer"].exists)
+    }
+
     func testDemoScreens() {
         continueAfterFailure = false
         let app = XCUIApplication()

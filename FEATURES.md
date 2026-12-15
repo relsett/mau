@@ -203,7 +203,7 @@ Questions read off the screen (or hooks) show as a card with the agent's options
 - Protocol: `Event::State { choices, question }`, `Answer { key, question }`
 - Tests: screen.rs `claude_permission_dialog*`, `codex_approval`, `trust_dialog_is_a_question`, `numbered_list_without_cursor_is_not_a_question`, `choice_keys`; hooks.rs `the_phone_answers_a_permission_prompt_through_its_waiting_hook`, `decisions_claude_reads`, `hooks_decide_unless_codex_shows_a_prompt`; server.rs `the_cursor_walks_only_to_a_row_there_is`; UI `test3_choicesAnswer`, `MauPhoneTour.testN5_askedWhileAway`
 
-### Question forms (Claude, Codex, Oh My Pi)
+### Question forms (Claude, Codex, Oh My Pi, Antigravity)
 Multi-question forms with single/multiple picks or own text, one question at a time. In Herdr the host accepts one answer at a time per pane and gives Codex time to finish pasting an answer before Enter. If a form reply is still visible in the composer before or after sending, the host asks you to check it on the computer and leaves it alone.
 - Code: `ios/App/FormCard.swift`, `host/src/agent.rs` (form answering per agent), `host/src/herdr.rs` (`type_in`), `host/src/transcript/{claude,codex,omp}.rs`
 - Protocol: `Event::State.form`, `QuestionForm`, `AnswerForm`
@@ -355,6 +355,10 @@ Everything the apps show about agents and the places sessions run in comes from 
 - Tests: capabilities.rs `every_name_has_its_words`, `agents_and_their_models`; proto.rs `capabilities_read_with_fields_left_out`; `CatalogTests`, `HoldersTests`; Android `CatalogTest`, `HoldersTest`
 
 ### Antigravity CLI
+On iOS and Android, an `ask_question` tool call opens a form only when the pending transcript step and the visible picker agree. The phone returns the optional `QuestionForm.request_id` in `AnswerForm.request_id`. Older phones can read the form but need an update to submit it. The host checks the same request and the current page before each key, including write-in, single and multiple choices. Other blocked prompts with no recognized choices say to check the computer, without notification reply actions or a Live Activity asking for an answer. Opening an outdated question alert waits for fresh state and briefly indicates that the answer is no longer needed.
+- Code: `host/src/agy.rs`, `host/src/transcript/agy.rs`, `host/src/sessions.rs`, `host/src/server.rs`, `host/src/push.rs`, `core/src/proto.rs`, `ios/App/{SessionView,FormCard,SessionStore}.swift`, Android `ui/{SessionScreen,QuestionCard}.kt`, `SessionStore.kt`
+- Tests: `only_a_matching_picker_is_actionable`, `writing_is_not_an_empty_picker`, `questions_end_only_with_their_own_result_or_a_new_turn`, `agy_needs_a_live_question_for_phone_actions`, `old_forms_have_no_request_id`, `MauDemoTests.testAntigravityQuestions`, `ComposerTest.antigravityQuestions` (debug `MAU_DEMO_AGY=1` with and without `MAU_DEMO_FORM=1`)
+
 Start `agy` with a model from `agy models`, answer its folder trust prompt, chat, stop and continue. Match Herdr's conversation id or the process's own presence lock to its full transcript. The conversation id separates cache keys even though all logs have the same file name. Each pane keeps its own title when a split tab follows the other agent or shows repeated `--add-dir` flags.
 - Code: `host/src/agent.rs`, `host/src/agent_models.rs`, `host/src/sessions.rs`, `host/src/herdr.rs`, `host/src/screen.rs`, `host/src/server.rs`, `host/src/transcript/{agy,discovery}.rs`
 - Flag: `MAU_AGY_HOME` (defaults to `~/.gemini/antigravity-cli`)

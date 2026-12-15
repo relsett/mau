@@ -1,7 +1,7 @@
 //! Antigravity CLI's transcript_full.jsonl. Each planner step may call several tools.
 //! Their results have no call ids: they occupy the next step indices, in call order.
 
-use mau_core::proto::{PlanStep, Role, ToolState};
+use mau_core::proto::{FormOption, FormQuestion, PlanStep, QuestionForm, Role, ToolState};
 use serde_json::{Value, json};
 
 use super::{P, TailMeta, between, chrono_like_ms, clip_output, edited_file, step_state, tool_detail, tool_summary};
@@ -72,10 +72,52 @@ pub(super) fn items(v: &Value) -> Vec<P> {
     out
 }
 
+/// agy assigns the tool's result the next step number, even for a skipped question.
+/// Never discard an invalid option: it would shift every subsequent answer.
+fn question_form(call: &Value) -> Option<QuestionForm> {
+    let label = |v: &Value| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+    let questions = call.pointer("/args/questions")?.as_array()?.iter().map(|q| {
+        let options = q["options"].as_array()?.iter().map(|o| {
+            Some(FormOption { label: label(o)?, description: String::new() })
+        }).collect::<Option<Vec<_>>>()?;
+        Some(FormQuestion {
+            question: label(&q["question"])?,
+            header: String::new(),
+            multi: q.get("is_multi_select").map_or(Some(false), Value::as_bool)?,
+            options,
+        })
+    }).collect::<Option<Vec<_>>>()?;
+    if questions.is_empty() { return None }
+    // A new call gets a fresh id even with identical words or after a pane is reused.
+    let mut nonce = [0; 16];
+    crate::getrandom(&mut nonce).ok()?;
+    Some(QuestionForm { questions, request_id: Some(format!("{:032x}", u128::from_le_bytes(nonce))) })
+}
+
 impl TailMeta {
     pub(super) fn agy(&mut self, v: &Value) {
-        if v["type"] != "PLANNER_RESPONSE" {
-            return;
+        match v["type"].as_str() {
+            Some("GENERIC") => {
+                if let Some(step) = v["step_index"].as_u64()
+                    && self.ask.as_ref().is_some_and(|(key, _)| *key == step.to_string())
+                {
+                    self.ask = None;
+                }
+                return;
+            }
+            Some("USER_INPUT" | "ERROR_MESSAGE" | "PLANNER_RESPONSE") => self.ask = None,
+            _ => return,
+        }
+        if v["type"] != "PLANNER_RESPONSE" { return }
+        if let (Some(step), Some(calls)) = (v["step_index"].as_u64(), v["tool_calls"].as_array()) {
+            let mut asks = calls.iter().enumerate().filter(|(_, c)| c["name"] == "ask_question");
+            if let Some((i, call)) = asks.next()
+                && asks.next().is_none()
+                && let Some(key) = step.checked_add(1 + i as u64)
+                && let Some(form) = question_form(call)
+            {
+                self.ask = Some((key.to_string(), form));
+            }
         }
         if let Some(model) = v["model"].as_str() {
             self.model = Some(model.into());
@@ -121,6 +163,32 @@ mod tests {
         let reply = items(&json!({"type":"PLANNER_RESPONSE","content":"Answer","thinking":"hidden"}));
         assert_eq!(reply.len(), 1);
         assert_eq!((reply[0].role, reply[0].text.as_str()), (Role::Assistant, "Answer"));
+    }
+
+    #[test]
+    fn questions_end_only_with_their_own_result_or_a_new_turn() {
+        let mut m = TailMeta::default();
+        let mut call = json!({"type":"PLANNER_RESPONSE","step_index":7,"status":"DONE","tool_calls":[
+            {"name":"update_steps"}, {"name":"ask_question","args":{"questions":[
+                {"question":"Fruit?", "options":["Apple","Pear"]},
+                {"question":"Colors?", "is_multi_select":true, "options":["Red","Blue"]}
+            ]}}]});
+        m.agy(&call);
+        let first = m.ask.clone().unwrap().1;
+        assert!(first.request_id.is_some());
+        assert_eq!(first.questions[0].options[1].label, "Pear");
+        assert!(first.questions[1].multi);
+        m.agy(&json!({"type":"GENERIC","step_index":8}));
+        assert_eq!(m.ask.as_ref().unwrap().1, first);
+        m.agy(&json!({"type":"GENERIC","step_index":9,"status":"DONE"}));
+        assert!(m.ask.is_none());
+        m.agy(&call);
+        assert_ne!(m.ask.as_ref().unwrap().1.request_id, first.request_id);
+        m.agy(&json!({"type":"USER_INPUT"}));
+        assert!(m.ask.is_none());
+        call["tool_calls"][1]["args"]["questions"][0]["options"][0] = json!(null);
+        m.agy(&call);
+        assert!(m.ask.is_none());
     }
 
     #[test]

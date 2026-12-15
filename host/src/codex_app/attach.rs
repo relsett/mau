@@ -1437,6 +1437,7 @@ fn form_kind(params: &Value) -> std::result::Result<PendingKind, FormError> {
     Ok(PendingKind::Form {
         form: QuestionForm {
             questions: form_questions,
+            request_id: None,
         },
         questions: specs,
     })

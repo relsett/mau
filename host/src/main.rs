@@ -12,6 +12,7 @@
 
 mod agent;
 mod agent_models;
+mod agy;
 mod capabilities;
 mod codex_app;
 mod codex_daemon;

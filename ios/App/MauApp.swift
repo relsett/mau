@@ -85,7 +85,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         let typed = (response as? UNTextInputNotificationResponse)?.userText
         // Which session and which question: what the Mac sealed, not what the relay passed on.
         let session = PushKey.session(in: info)
-        let question = (PushKey.sealedData(in: info)?["question"]) as? String
+        let data = PushKey.sealedData(in: info)
+        let question = data?["question"] as? String
+        let checkQuestion = data?["checkQuestion"] as? Bool == true
         Task { @MainActor in
             defer { completionHandler() }
             AppModel.trace("notification action \(action) session=\(session != nil) typed=\(typed != nil) state=\(UIApplication.shared.applicationState.rawValue)")
@@ -95,6 +97,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             } else if action == "reply", let typed {
                 await model.replyFromNotification(session: session, text: typed)
             } else if action == UNNotificationDefaultActionIdentifier {
+                if checkQuestion && model.visible != session { model.store(session).checkQuestion = true }
                 model.open(session, from: .notification)
             }
         }

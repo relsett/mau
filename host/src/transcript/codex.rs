@@ -221,7 +221,7 @@ fn async_form(questions: &Value) -> Option<QuestionForm> {
         })
         .filter(|q| !q.question.is_empty())
         .collect();
-    (!questions.is_empty()).then_some(QuestionForm { questions })
+    (!questions.is_empty()).then_some(QuestionForm { questions, request_id: None })
 }
 
 /// Your answers to Codex's questions, as the message it waits for.

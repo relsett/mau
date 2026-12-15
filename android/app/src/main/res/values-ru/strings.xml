@@ -148,4 +148,7 @@
     <string name="done">Готово</string>
     <string name="close">Закрыть</string>
     <string name="back">Назад</string>
+    <string name="check_computer">Проверьте на компьютере.</string>
+    <string name="question_closed">Ответ уже не нужен.</string>
+    <string name="question_changed">Вопрос изменился.</string>
 </resources>

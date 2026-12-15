@@ -463,8 +463,8 @@ impl Mau {
     }
 
     /// Fills in and submits the agent's question form.
-    pub async fn answer_form(&self, id: String, answers: Vec<FormAnswer>) -> Result<()> {
-        self.ask(Request::AnswerForm { id, answers }).await.map(|_| ())
+    pub async fn answer_form(&self, id: String, answers: Vec<FormAnswer>, request_id: Option<String>) -> Result<()> {
+        self.ask(Request::AnswerForm { id, answers, request_id }).await.map(|_| ())
     }
 
     /// Tells the computer to forget this phone and its push registrations (before the app

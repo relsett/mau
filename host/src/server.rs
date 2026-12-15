@@ -578,9 +578,9 @@ async fn one_reply(server: &Server, phone: &str, req: Request, recv: &mut RecvSt
             server.push.from_phone(&id);
             to_reply(answer(server, &id, &key, question.as_deref()).await)
         }
-        Request::AnswerForm { id, answers } => {
+        Request::AnswerForm { id, answers, request_id } => {
             server.push.from_phone(&id);
-            to_reply(answer_form(server, &id, &answers).await)
+            to_reply(answer_form(server, &id, &answers, request_id.as_deref()).await)
         }
         Request::Rename { id, title } => to_reply(rename(server, &id, &title).await),
         Request::Close { id } => to_reply(async { server.reg.backends.close(&session(server, &id)?).await }.await),
@@ -904,23 +904,26 @@ fn cursor_walk(n: usize, choices: &[Choice]) -> Result<(&'static str, usize)> {
 /// Drives Claude's question form the way you would: per question a digit picks an option
 /// (and moves on), digits toggle options of a multiple-choice question and → moves on, own
 /// text goes into "Type something"; then "1" on the review tab submits.
-async fn answer_form(server: &Server, id: &str, answers: &[proto::FormAnswer]) -> Result<()> {
+async fn answer_form(server: &Server, id: &str, answers: &[proto::FormAnswer], request_id: Option<&str>) -> Result<()> {
     let s = session(server, id)?;
     anyhow::ensure!(s.info.status == Status::Blocked, "The agent no longer waits for an answer");
+    anyhow::ensure!(request_id.is_none() || s.info.agent == "agy", "The question has changed");
     if s.backend == sessions::Backend::CodexApp {
         let app = server.reg.backends.codex_app.as_ref().ok_or_else(|| anyhow!("Codex app is not connected"))?;
         return app.answer_form(&s.pane, answers).await;
     }
     let form = ask(server, &s).await.ok_or_else(|| anyhow!("The question has changed"))?;
+    anyhow::ensure!(form.request_id.as_deref() == request_id, "The question has changed");
     anyhow::ensure!(answers.len() == form.questions.len(), "The question has changed");
     for (q, a) in form.questions.iter().zip(answers) {
         let n = q.options.len() as u32;
         let text = a.text.as_deref().map(str::trim).filter(|t| !t.is_empty());
         anyhow::ensure!(a.picks.iter().all(|p| (1..=n).contains(p)), "No such option");
         anyhow::ensure!(q.multi || text.is_some() || a.picks.len() == 1, "Pick one option");
-        anyhow::ensure!(!q.multi || !a.picks.is_empty(), "Pick at least one option");
+        anyhow::ensure!(!q.multi || !a.picks.is_empty() || (s.info.agent == "agy" && text.is_some()), "Pick at least one option");
     }
     match kind_of(&s).map_or(FormInput::Keys, Kind::form_input) {
+        FormInput::Agy => crate::agy::answer(&server.reg, &s, &form, answers).await,
         FormInput::Message => answer_by_message(server, &s, &form, answers).await,
         FormInput::Cursor => answer_by_cursor(server, id, &form, answers).await,
         FormInput::Keys => answer_by_keys(server, id, &form, answers).await,
@@ -1723,9 +1726,12 @@ async fn watch_loop(server: &Server, id: &str, chat_from: u64, chat_key: Option<
         }
         // (Herdr's pane `revision` tracks pane metadata, not output, so it is read every tick;
         // a read is ~1 ms and unchanged text is skipped.)
-        if let Ok(text) = server.reg.backends.screen(&s, SCREEN).await
-            && text != last_text
-        {
+        let screen = server.reg.backends.screen(&s, SCREEN).await;
+        if screen.is_err() && s.info.agent == "agy" {
+            lines.clear();
+            last_text.clear();
+        }
+        if let Ok(text) = screen && text != last_text {
             lines = screen::parse(&text);
             screen::drop_side_panel(&mut lines);
             last_text = text;
@@ -1749,6 +1755,9 @@ async fn watch_loop(server: &Server, id: &str, chat_from: u64, chat_key: Option<
         } else {
             None
         };
+        if s.info.agent == "agy" {
+            form = form.filter(|f| crate::agy::ready(&lines, f) || crate::agy::answering(&id));
+        }
         let now = (s.info.status, choices, activity, question, form.filter(|_| blocked));
         if state.as_ref() != Some(&now) {
             let (status, choices, activity, question, form) = now.clone();

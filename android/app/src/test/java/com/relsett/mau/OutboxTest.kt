@@ -48,7 +48,7 @@ class FakeBackend : Backend {
     override suspend fun upload(name: String, path: String, session: String) = "/Users/me/.config/mau/uploads/$name"
     override suspend fun key(key: String, session: String) {}
     override suspend fun answer(key: String, question: String?, session: String) {}
-    override suspend fun answerForm(answers: List<FormAnswer>, session: String) {}
+    override suspend fun answerForm(answers: List<FormAnswer>, requestId: String?, session: String) {}
     override suspend fun setMode(mode: String, session: String) {}
     override suspend fun complete(word: String, session: String): List<Completion> = throw MauException.Unreachable()
     override suspend fun taskOutput(path: String) = ""
@@ -77,6 +77,19 @@ class OutboxTest {
     private fun model(scope: CoroutineScope): Pair<AppModel, FakeBackend> {
         val fake = FakeBackend()
         return AppModel(Connection(null, scope), SessionList(), fake, null, scope) to fake
+    }
+
+    @Test fun questionTapUsesTheCurrentState() {
+        val s = SessionStore("demo:1", null)
+        val idle = SessionEvent.State(Status.IDLE, emptyList(), null, null, null)
+        s.checkQuestion = true
+        s.apply(listOf(idle))
+        assertTrue(s.questionClosed)
+        s.apply(listOf(idle.copy(status = Status.BLOCKED)))
+        assertFalse(s.questionClosed)
+        s.checkQuestion = true
+        s.apply(listOf(idle.copy(status = Status.BLOCKED), idle))
+        assertFalse(s.questionClosed)
     }
 
     @Test fun onlyAChangedFormConfirmsAnAnswer() = runBlocking {

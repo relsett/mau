@@ -53,7 +53,7 @@ final class DemoBackend: Backend {
         try await self.key(key, in: session)
     }
 
-    func answerForm(_ answers: [FormAnswer], in session: String) async throws {
+    func answerForm(_ answers: [FormAnswer], requestId: String?, in session: String) async throws {
         try await key("1", in: session)
     }
 
@@ -210,7 +210,7 @@ final class DemoBackend: Backend {
                     FormOption(label: "Android", description: ""),
                     FormOption(label: "Web", description: ""),
                 ]),
-            ])
+            ], requestId: env["MAU_DEMO_AGY"] == "1" ? "test-request" : nil)
         }
         // MAU_DEMO_BURST=1: four messages arrive at once in "demo:2" two seconds in.
         if env["MAU_DEMO_BURST"] == "1" {
@@ -546,6 +546,12 @@ enum Demo {
         ]
         var seeds = ["demo:1": first, "demo:2": second, "demo:3": third, "demo:11": pi, "demo:1#toolu_demo": sub]
         #if DEBUG
+        if ProcessInfo.processInfo.environment["MAU_DEMO_AGY"] == "1",
+           let i = list.firstIndex(where: { $0.id == "demo:1" }) {
+            list[i].agent = "agy"
+            seeds["demo:1"]?.choices = []
+            seeds["demo:1"]?.question = nil
+        }
         // MAU_DEMO_LONG=1: "Relay reconnect backoff" has a long chat (scrolling checks).
         if ProcessInfo.processInfo.environment["MAU_DEMO_LONG"] == "1" { seeds["demo:4"] = long(now) }
         // MAU_DEMO_ITEMS=<file>: a real chat (the host's items as JSON) in "Relay reconnect

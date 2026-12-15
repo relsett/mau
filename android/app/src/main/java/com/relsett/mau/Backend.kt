@@ -35,7 +35,7 @@ interface Backend {
     suspend fun key(key: String, session: String)
     /** Picks a choice only if the agent still asks `question` (from a notification). */
     suspend fun answer(key: String, question: String?, session: String)
-    suspend fun answerForm(answers: List<FormAnswer>, session: String)
+    suspend fun answerForm(answers: List<FormAnswer>, requestId: String?, session: String)
     suspend fun setMode(mode: String, session: String)
     suspend fun complete(word: String, session: String): List<Completion>
     suspend fun taskOutput(path: String): String
@@ -110,9 +110,9 @@ class LiveBackend(private val connection: Connection) : Backend {
         mau.answer(id, key, question)
     }
 
-    override suspend fun answerForm(answers: List<FormAnswer>, session: String) {
+    override suspend fun answerForm(answers: List<FormAnswer>, requestId: String?, session: String) {
         val (mau, id) = route(session)
-        mau.answerForm(id, answers)
+        mau.answerForm(id, answers, requestId)
     }
 
     override suspend fun setMode(mode: String, session: String) {
