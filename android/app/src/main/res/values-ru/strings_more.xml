@@ -15,10 +15,10 @@
     <string name="other_folder">Другая…</string>
     <string name="ns_model">Модель</string>
     <string name="model_default">По умолчанию</string>
-    <string name="where">Где</string>
+    <string name="workspace">Пространство</string>
+    <string name="space_new">Новое</string>
     <string name="automatic">Авто</string>
     <string name="new_workspace">Новое пространство</string>
-    <string name="first_message">Первое сообщение</string>
     <string name="continue_past">Продолжить</string>
     <string name="ns_retry">Повторить</string>
     <string name="start_agent">Запустить агента</string>

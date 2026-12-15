@@ -117,6 +117,8 @@ pub struct Space {
     pub name: String,
     /// Tab id and the name you gave it ("" when you gave none).
     pub tabs: Vec<(String, String)>,
+    /// Where its terminals start ("" when the app says none).
+    pub folder: String,
 }
 
 impl Layout {
@@ -131,6 +133,7 @@ impl Layout {
                 id: s(sp, "id"),
                 name: Some(s(sp, "name")).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| folder_name(&s(sp, "folder"))),
                 tabs: sp.get("tabs").and_then(Value::as_array).into_iter().flatten().map(|t| (s(t, "id"), s(t, "name"))).collect(),
+                folder: s(sp, "folder"),
             })
             .filter(|sp| !sp.id.is_empty())
             .collect();
@@ -240,19 +243,30 @@ impl HerdrCore {
         }
     }
 
+    /// Asks the app's window, one request a connection; an error with no window open.
+    pub(crate) async fn window(&self, request: Value) -> Result<Value> {
+        let ask = async {
+            let stream = UnixStream::connect(&self.window).await.context("Herdr's window is closed")?;
+            let (r, mut w) = stream.into_split();
+            w.write_all(format!("{request}\n").as_bytes()).await?;
+            let mut line = String::new();
+            BufReader::new(r).read_line(&mut line).await?;
+            serde_json::from_str::<Value>(&line).context("Herdr's window: bad json")
+        };
+        // Making a space starts its terminal first.
+        let wait = if request.get("do").is_some() { Duration::from_secs(20) } else { Duration::from_secs(1) };
+        tokio::time::timeout(wait, ask).await.context("Herdr's window did not answer")?
+    }
+
+    /// The window is open: only it makes a space.
+    pub async fn window_open(&self) -> bool {
+        self.window(json!({"status": {}})).await.is_ok()
+    }
+
     /// The terminal in the window's focused pane; None with no window open.
     pub async fn focused(&self) -> Option<String> {
-        let ask = |request: Value| async move {
-            let stream = UnixStream::connect(&self.window).await.ok()?;
-            let (r, mut w) = stream.into_split();
-            w.write_all(format!("{request}\n").as_bytes()).await.ok()?;
-            let mut line = String::new();
-            BufReader::new(r).read_line(&mut line).await.ok()?;
-            serde_json::from_str::<Value>(&line).ok()
-        };
-        let look = async { tokio::join!(ask(json!({"status": {}})), ask(json!({"ls": {}}))) };
-        let (status, ls) = tokio::time::timeout(Duration::from_secs(1), look).await.ok()?;
-        focused_terminal(&status?, &ls?)
+        let (status, ls) = tokio::join!(self.window(json!({"status": {}})), self.window(json!({"ls": {}})));
+        focused_terminal(&status.ok()?, &ls.ok()?)
     }
 
     pub async fn running(&self) -> bool {
@@ -380,7 +394,13 @@ impl HerdrCore {
             .spaces
             .into_iter()
             .enumerate()
-            .map(|(i, s)| mau_core::proto::Space { id: s.id, name: s.name, number: after + i as u32 + 1, holder: Some(crate::sessions::Backend::HerdrGui.name().into()) })
+            .map(|(i, s)| mau_core::proto::Space {
+                id: s.id,
+                name: s.name,
+                number: after + i as u32 + 1,
+                holder: Some(crate::sessions::Backend::HerdrGui.name().into()),
+                folder: Some(s.folder).filter(|f| !f.is_empty()),
+            })
             .collect()
     }
 
@@ -404,6 +424,28 @@ impl HerdrCore {
             bail!("{agent} did not start: {said}");
         }
         Ok(address)
+    }
+
+    /// Makes a space called `name` (None: after its folder, as the app does), starts the agent
+    /// in a tab there and returns its terminal's address. The window makes the space, as its
+    /// own New space does, and keeps showing what it shows. The space comes with a bare shell;
+    /// the agent gets a tab of its own, started as in any space (your login shell, `shell_env`,
+    /// its tab ending with it), and the shell goes: with it the space too when the agent did
+    /// not start.
+    pub async fn new_space(&self, argv: Vec<String>, cwd: &str, name: Option<&str>) -> Result<String> {
+        let mut args = json!({"folder": cwd, "focus": false});
+        if let Some(name) = name.map(str::trim).filter(|n| !n.is_empty()) {
+            args["name"] = json!(name);
+        }
+        let v = self.window(json!({"do": "space.new", "args": args})).await?;
+        if let Some(e) = v.get("error").and_then(Value::as_str) {
+            bail!("Herdr: {e}");
+        }
+        let s = |k: &str| v.get(k).and_then(Value::as_str).map(String::from);
+        let (space, shell) = s("space").zip(s("terminal")).ok_or_else(|| anyhow!("Herdr: no space made"))?;
+        let started = self.new_session(argv, cwd, &space).await;
+        let _ = self.close(&shell).await;
+        started
     }
 
     /// The space a session in `cwd` would join: the one that already runs one there.

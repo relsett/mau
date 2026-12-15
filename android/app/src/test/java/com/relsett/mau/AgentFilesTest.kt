@@ -114,10 +114,10 @@ class AgentFilesTest {
         override suspend fun close(session: String) {}
         override suspend fun folders(): List<String> = emptyList()
         override suspend fun capabilities(host: String?) = com.relsett.mau.core.Capabilities(emptyList(), emptyList(), emptyMap())
-        override suspend fun places() = Places(emptyList(), null)
+        override suspend fun places() = Places(emptyList(), null, null)
         override suspend fun dir(path: String): Dir = Dir(path, emptyList())
         override suspend fun recent(): List<PastSession> = emptyList()
-        override suspend fun newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, holder: String?, host: String?) = ""
+        override suspend fun newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, holder: String?, spaceName: String?, host: String?) = ""
         override suspend fun transcribe(path: String, session: String, languages: List<String>, listener: TranscribeListener): Heard = throw MauException.Unreachable()
         override suspend fun keepDictation(id: String, at: Long, text: String, engine: String, path: String) {}
     }

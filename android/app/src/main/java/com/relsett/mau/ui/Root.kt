@@ -20,7 +20,6 @@ import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavHostController
 import androidx.navigation.navArgument
-import com.relsett.mau.HostID
 import com.relsett.mau.Trace
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -47,7 +46,7 @@ object Routes {
     // New session, files, relays, licenses, the guide
 
     /** New Session, filled in from a group's "New session here" when it has any of these. */
-    const val NEW = "new?folder={folder}&space={space}&host={host}&name={name}&holder={holder}"
+    const val NEW = "new?folder={folder}&space={space}&host={host}&holder={holder}"
     /** A file an agent wrote or named (`path` as it wrote it), in its session. */
     const val FILE = "file?path={path}&session={session}"
     /** Every file of a session. */
@@ -59,8 +58,8 @@ object Routes {
     /** The guide from Settings: it only shows, and closes. */
     const val GUIDE = "guide"
 
-    fun newSession(folder: String? = null, space: String? = null, host: String? = null, name: String? = null, holder: String? = null) =
-        "new?folder=${q(folder)}&space=${q(space)}&host=${q(host)}&name=${q(name)}&holder=${q(holder)}"
+    fun newSession(folder: String? = null, space: String? = null, host: String? = null, holder: String? = null) =
+        "new?folder=${q(folder)}&space=${q(space)}&host=${q(host)}&holder=${q(holder)}"
 
     fun file(path: String, session: String) = "file?path=${q(path)}&session=${q(session)}"
     fun files(session: String) = "files?session=${q(session)}"
@@ -126,7 +125,7 @@ private fun Workspace(model: AppModel) {
                 listPrefs,
                 openSettings = { nav.navigate(Routes.SETTINGS) },
                 onOpen = { id -> nav.navigate(Routes.session(id)) },
-                onNewSession = { host, folder, space, holder -> nav.navigate(Routes.newSession(folder, space, host, groupName(model, host, folder, space), holder)) },
+                onNewSession = { host, folder, space, holder -> nav.navigate(Routes.newSession(folder, space, host, holder)) },
             )
         }
         composable(Routes.SESSION) { entry ->
@@ -184,19 +183,11 @@ private fun Workspace(model: AppModel) {
     }
 }
 
-/** The name of the group a "New session here" comes from, for under New Session's title. */
-private fun groupName(model: AppModel, host: String?, folder: String?, space: String?): String? {
-    if (folder == null && space == null) return null
-    return model.sessions.value.firstOrNull { s ->
-        HostID.host(s.id) == host && (if (space != null) s.space == space else s.space == null && s.cwd.trimEnd('/') == folder?.trimEnd('/'))
-    }?.let { it.holderGroup ?: it.group.ifEmpty { null } }
-}
-
 /** New session, files, relays, licenses and the guide over the sessions. */
 private fun NavGraphBuilder.moreRoutes(model: AppModel, nav: NavHostController) {
     fun arg(entry: NavBackStackEntry, name: String) = entry.arguments?.getString(name)?.ifEmpty { null }
-    composable(Routes.NEW, arguments = listOf("folder", "space", "host", "name", "holder").map { navArgument(it) { defaultValue = "" } }) { entry ->
-        val preset = NewSessionPreset(arg(entry, "folder"), arg(entry, "space"), arg(entry, "name"), arg(entry, "host"), arg(entry, "holder"))
+    composable(Routes.NEW, arguments = listOf("folder", "space", "host", "holder").map { navArgument(it) { defaultValue = "" } }) { entry ->
+        val preset = NewSessionPreset(arg(entry, "folder"), arg(entry, "space"), arg(entry, "host"), arg(entry, "holder"))
         val close = { nav.popUntil(Routes.NEW) }
         NewSessionScreen(model, preset, close = { close() }, onStart = { id ->
             close()

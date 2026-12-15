@@ -545,13 +545,14 @@ impl Mau {
     /// Starts an agent in `cwd`: a new conversation (with `prompt` as its first message), or a
     /// past one when `resume` names it; returns the new session id.
     /// `holder`: one of `Places::starts`; None lets the Mac pick, as hosts before it do.
+    /// `space_name`: the name of the space made for it, when `space` is "new".
     #[allow(clippy::too_many_arguments)]
-    pub async fn new_session(&self, agent: String, cwd: String, prompt: Option<String>, resume: Option<String>, space: Option<String>, model: Option<String>, holder: Option<String>) -> Result<String> {
+    pub async fn new_session(&self, agent: String, cwd: String, prompt: Option<String>, resume: Option<String>, space: Option<String>, model: Option<String>, holder: Option<String>, space_name: Option<String>) -> Result<String> {
         let inner = self.inner.clone();
         // Retried across reconnects: the token makes the Mac answer a repeat with the session
         // it already started.
         let token = format!("{:016x}{:08x}", unix_nanos() as u64, std::process::id() ^ rand_u32());
-        let req = Request::NewSession { agent, cwd, prompt, resume, token: Some(token), space, model, holder };
+        let req = Request::NewSession { agent, cwd, prompt, resume, token: Some(token), space, model, holder, space_name };
         match spawn(async move { inner.request_retrying(req, NEW_SESSION_GIVE_UP).await }).await? {
             Reply::Created { id } => Ok(id),
             other => Err(unexpected(other)),
@@ -709,7 +710,7 @@ impl Mau {
     /// a new session can start in.
     pub async fn places(&self) -> Result<Places> {
         match self.ask(Request::Spaces).await? {
-            Reply::Spaces { list, starts } => Ok(Places { spaces: list, starts }),
+            Reply::Spaces { list, starts, makes } => Ok(Places { spaces: list, starts, makes }),
             other => Err(unexpected(other)),
         }
     }
