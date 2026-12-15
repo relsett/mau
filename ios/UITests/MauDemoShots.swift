@@ -150,8 +150,7 @@ final class MauDemoShots: XCTestCase {
         enter(); back()
         mark("new-session")
         app.buttons["new-session"].tap()
-        let folder = app.descendants(matching: .any).matching(identifier: "folder-row").firstMatch
-        XCTAssertTrue(folder.waitForExistence(timeout: 5)); folder.tap()
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "folder").firstMatch.waitForExistence(timeout: 5))
         mark("start"); app.buttons["start"].tap(); sleep(3)
         let field = app.textFields["composer"].exists ? app.textFields["composer"] : app.textViews["composer"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))

@@ -1221,7 +1221,7 @@ final class AppModel {
     }
     /// Herdr's spaces and the holders a new session can start in; none of either when the
     /// computer does not answer.
-    func places() async -> Places { (try? await backend.places()) ?? Places(spaces: [], starts: nil) }
+    func places() async -> Places { (try? await backend.places()) ?? Places(spaces: [], starts: nil, makes: nil) }
     /// The folders in `path` on the Mac ("" = home).
     func dir(_ path: String) async throws -> Dir { try await backend.dir(path) }
     /// Conversations that can be picked up again.
@@ -1229,8 +1229,9 @@ final class AppModel {
 
     /// `space`: the Herdr space to open it in (nil: where `cwd` already runs).
     /// `host`: the computer to start it on (nil: the Mac).
-    func newSession(agent: String, cwd: String, prompt: String?, resume: String? = nil, space: String? = nil, model: String? = nil, holder: String? = nil, host: String? = nil) async throws -> String {
-        let id = try await backend.newSession(agent: agent, cwd: cwd, prompt: prompt, resume: resume, space: space, model: model, holder: holder, host: host)
+    /// `spaceName`: the name of the space made for it, when `space` is "new".
+    func newSession(agent: String, cwd: String, prompt: String?, resume: String? = nil, space: String? = nil, model: String? = nil, holder: String? = nil, spaceName: String? = nil, host: String? = nil) async throws -> String {
+        let id = try await backend.newSession(agent: agent, cwd: cwd, prompt: prompt, resume: resume, space: space, model: model, holder: holder, spaceName: spaceName, host: host)
         Telemetry.shared.track(.sessionCreated(agent: Telemetry.Agent(agent), resumed: resume != nil, withPrompt: !(prompt ?? "").isEmpty))
         // A new session: what is kept under its id belongs to an earlier one (Herdr gives pane
         // ids out again).
