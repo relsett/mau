@@ -125,7 +125,7 @@ pub fn find_subagent(main: &Path, kind: Kind, agent: &str) -> Option<PathBuf> {
                 (meta.get("toolUseId").and_then(Value::as_str) == Some(agent)).then(|| p.with_file_name(format!("{name}.jsonl")))
             })
         }
-        Kind::Omp => None,
+        Kind::Omp | Kind::Agy => None,
     }
 }
 
