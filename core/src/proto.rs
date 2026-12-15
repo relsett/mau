@@ -711,9 +711,52 @@ pub enum Event {
 }
 
 pub async fn write<T: Serialize>(w: &mut (impl AsyncWrite + Unpin), msg: &T) -> anyhow::Result<()> {
-    let body = serde_json::to_vec(msg)?;
+    write_body(w, &serde_json::to_vec(msg)?).await
+}
+
+/// Keep the same wire format for older phones. Only the first frame replaces the cache.
+/// Split on encoded bytes as a short list of long messages can exceed the reader's limit.
+pub async fn write_chat(w: &mut (impl AsyncWrite + Unpin), items: Vec<ChatItem>, mut reset: bool, mut key: Option<String>) -> anyhow::Result<()> {
+    let mut remaining = items.into_iter();
+    loop {
+        let batch: Vec<_> = remaining.by_ref().take(200).collect();
+        let mut pending = vec![batch];
+        while let Some(items) = pending.pop() {
+            let mut event = Event::Chat { items, reset, key: key.take() };
+            let mut shortened = false;
+            let body = loop {
+                let body = serde_json::to_vec(&event)?;
+                if body.len() <= MAX_FRAME {
+                    break body;
+                }
+                let Event::Chat { items, .. } = &mut event else { unreachable!() };
+                if items.len() > 1 {
+                    pending.push(items.split_off(items.len() / 2));
+                    continue;
+                }
+                // A single record cannot be split without changing its index. Keep a
+                // visibly incomplete preview and never expose a partial tool command.
+                let Some(item) = items.first_mut() else { anyhow::bail!("chat key too large") };
+                anyhow::ensure!(!shortened, "chat key too large");
+                shortened = true;
+                item.text.truncate(item.text.floor_char_boundary(128 * 1024));
+                item.text.push('…');
+                item.tool = None;
+                item.detail = None;
+                item.clipped = true;
+            };
+            write_body(w, &body).await?;
+            reset = false;
+        }
+        if remaining.len() == 0 {
+            return Ok(());
+        }
+    }
+}
+
+async fn write_body(w: &mut (impl AsyncWrite + Unpin), body: &[u8]) -> anyhow::Result<()> {
     w.write_all(&(body.len() as u32).to_be_bytes()).await?;
-    w.write_all(&body).await?;
+    w.write_all(body).await?;
     Ok(())
 }
 
@@ -735,6 +778,30 @@ pub async fn read<T: DeserializeOwned>(r: &mut (impl AsyncRead + Unpin)) -> anyh
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn large_chat_frames_keep_their_order_and_reset_only_once() {
+        let item = |idx, text| ChatItem { idx, role: Role::Assistant, text, detail: None, at_ms: 0, tool: None, clipped: false };
+        let mut batch: Vec<_> = (0..200).map(|i| item(i, "x".repeat(42 * 1024))).collect();
+        batch.push(item(200, "☃".repeat(MAX_FRAME / 3 + 1)));
+        batch.push(item(201, "last".into()));
+        let mut wire = vec![];
+        write_chat(&mut wire, batch, true, Some("k".into())).await.unwrap();
+        let mut stream = &wire[..];
+        let mut next = 0;
+        while let Some(event) = read::<Event>(&mut stream).await.unwrap() {
+            let Event::Chat { items, reset, key } = event else { panic!() };
+            assert_eq!(reset, next == 0);
+            assert_eq!(key.is_some(), reset);
+            for item in items {
+                assert_eq!(item.idx, next);
+                assert_eq!(item.clipped, next == 200);
+                if next == 200 { assert!(item.text.ends_with('…')); }
+                next += 1;
+            }
+        }
+        assert_eq!(next, 202);
+    }
 
     #[test]
     fn session_instance_is_optional_both_ways() {

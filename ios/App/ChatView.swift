@@ -139,6 +139,9 @@ struct ChatView: View {
         ForEach(blocks[start...]) { block in
             blockRow(block, last: block.id == blocks.last?.id)
         }
+        if blocks.isEmpty && !store.outbox.isEmpty && store.desktopHistory?.pending == true {
+            placeholder
+        }
         ForEach(store.outbox) { o in
             // Its copy from the transcript takes its place without a fade.
             OutgoingBubble(item: o, store: store)

@@ -280,7 +280,11 @@ impl Registry {
     }
 
     pub fn get(&self, id: &str) -> Option<Session> {
-        self.list.borrow().iter().find(|s| s.info.id == id).cloned()
+        // A Desktop thread can be opened or sent to before the next scan publishes it.
+        self.list.borrow().iter().find(|s| s.info.id == id).cloned().or_else(|| {
+            let raw = id.strip_prefix("codex-app:")?;
+            self.backends.codex_app.as_ref()?.thread(raw).map(codex_app_session)
+        })
     }
 
     /// Refreshes forever; `on_change(old, new)` sees every status transition.
@@ -617,7 +621,8 @@ impl Registry {
     }
 }
 
-fn codex_app_session(thread: crate::codex_app::CodexThread) -> Session {
+fn codex_app_session(mut thread: crate::codex_app::CodexThread) -> Session {
+    thread.info.has_chat = thread.transcript.is_some();
     Session {
         info: thread.info,
         backend: Backend::CodexApp,

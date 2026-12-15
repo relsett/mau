@@ -244,7 +244,10 @@ impl ThreadData {
         {
             self.working_since = now_ms();
         }
-        self.transcript = fresh.transcript;
+        // An index-only refresh may omit the path we learned from thread/read.
+        if fresh.transcript.is_some() {
+            self.transcript = fresh.transcript;
+        }
         self.model = fresh.model;
         self.effort = fresh.effort;
         if self.socket_status.is_none() {
@@ -790,6 +793,15 @@ impl CodexApp {
                     let mut state = lock(&self.shared.state);
                     if state.drafts.contains_key(id) || state.viewing.contains_key(id) {
                         state.held.remove(id);
+                        // No more live notifications. The next catalog refresh is
+                        // authoritative, including a new approval in Desktop.
+                        if let Some(thread) = state.threads.get_mut(id) {
+                            thread.socket_status = None;
+                            thread.turn_id = None;
+                            thread.activity = None;
+                            thread.approval_waiting = false;
+                            thread.working_since = 0;
+                        }
                     } else {
                         state.remove_thread(id);
                     }
@@ -881,6 +893,27 @@ impl CodexApp {
         } else if state.threads.contains_key(id) {
             state.viewing.insert(id.to_string(), until);
         }
+    }
+
+    /// The index and a live thread can disagree while the rollout is being created.
+    /// Ask for metadata without resuming or acquiring a writer lease.
+    pub fn request_path(self: &Arc<Self>, thread_id: &str) {
+        let id = raw_id(thread_id).to_string();
+        let app = self.clone();
+        tokio::spawn(async move {
+            let Ok(reply) = app.ws.request("thread/read", json!({"threadId":id})).await else {
+                return;
+            };
+            let Some((found, data)) = ThreadData::from_catalog(&reply["thread"]) else {
+                return;
+            };
+            if found == id
+                && let Some(thread) = lock(&app.shared.state).threads.get_mut(&id)
+                && thread.transcript.is_none()
+            {
+                thread.transcript = data.transcript;
+            }
+        });
     }
 
     pub fn is_new_empty(&self, thread_id: &str) -> bool {
@@ -2834,6 +2867,19 @@ mod tests {
     async fn draft_survives_stale_catalog_and_is_released_after_desktop_turn() {
         let (app, mut socket) = fake_app().await;
         let id = draft(&app, &mut socket).await;
+        // The Watch and Send handlers both look up the session before a scan.
+        let registry = crate::sessions::Registry::new(crate::sessions::Backends {
+            tmux: crate::tmux::Tmux { socket: Some("unused".into()) },
+            herdr: None,
+            herdr_gui: None,
+            codex_app: Some(app.clone()),
+        });
+        assert!(registry.list.borrow().is_empty());
+        let session = registry.get(&id).unwrap();
+        assert_eq!(session.backend, crate::sessions::Backend::CodexApp);
+        assert_eq!(session.pane, "new");
+        assert!(!session.info.has_chat);
+        assert!(registry.get("new").is_none());
         // A list that missed the creation must not hide it before its first turn.
         app.request_refresh();
         let list = request(&mut socket, "thread/list").await;
@@ -2987,6 +3033,38 @@ mod tests {
             result(&mut socket, &stop, json!({})).await;
         };
         tokio::join!(stop, reply).0.unwrap();
+        app.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn an_unloaded_thread_follows_the_next_desktop_turn() {
+        let (app, mut socket) = fake_app().await;
+        lock(&app.shared.state).upsert_catalog(&thread("t"));
+        app.viewing("t");
+        app.handle_notification(1, "turn/completed", &json!({"threadId":"t"}));
+        app.handle_notification(1, "thread/closed", &json!({"threadId":"t"}));
+        let list = request(&mut socket, "thread/list").await;
+        let mut waiting = active_thread("t");
+        waiting["status"] = json!({"type":"active","activeFlags":["waitingOnApproval"]});
+        result(&mut socket, &list, json!({"data":[waiting]})).await;
+        wait_for(|| app.thread("t").is_some_and(|t| t.info.status == Status::Blocked)).await;
+        assert!(lock(&app.shared.state).needs_replay("t"));
+        app.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_path_missing_from_the_index_can_be_read_without_resuming() {
+        let (app, mut socket) = fake_app().await;
+        let partial = json!({"id":"t"});
+        lock(&app.shared.state).upsert_catalog(&partial);
+        app.request_path("codex-app:t");
+        let req = request(&mut socket, "thread/read").await;
+        assert_eq!(req["params"], json!({"threadId":"t"}));
+        result(&mut socket, &req, json!({"thread":thread("t")})).await;
+        wait_for(|| app.thread("t").unwrap().transcript.is_some()).await;
+        lock(&app.shared.state).upsert_catalog(&partial);
+        assert!(app.thread("t").unwrap().transcript.is_some());
+        assert!(lock(&app.shared.state).held.is_empty());
         app.shutdown().await;
     }
 

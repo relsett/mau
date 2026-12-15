@@ -56,6 +56,28 @@ struct NewSessionView: View {
     @State private var loadFailed: String?
     /// The folder picked by hand; nil: the space's own.
     @State private var folder: String?
+    // A transport timeout can leave a created thread on the Mac. Retry the same
+    // request only while the sheet still names that computer, folder and model.
+    struct DesktopStart {
+        let host: String?
+        let folder: String
+        let model: String
+        let token = UUID().uuidString
+        var uncertain = false
+
+        static func unconfirmed(_ reason: String) -> Bool {
+            // Older hosts could fail after getting an ID but before acknowledging it.
+            reason == "Codex did not confirm the new thread."
+                || reason.contains("thread/unsubscribe") || reason.contains("thread/start")
+                || reason == "Codex app-server disconnected"
+        }
+
+        func matches(_ host: String?, _ folder: String?, _ model: String) -> Bool {
+            self.host == host && self.folder == folder && self.model == model
+        }
+    }
+
+    @State private var desktopStart: DesktopStart?
     @State private var starting = false
     /// Why the last Start did not start a session.
     @State private var startFailed: String?
@@ -275,8 +297,14 @@ struct NewSessionView: View {
     /// The agent the computer is asked for: Codex in the Codex app is its own.
     private var started: String { place?.holder == Self.codexApp ? Self.codexApp : agent }
 
-    // Desktop has no workspace. Its availability comes from Capabilities alone.
-    private var placeReady: Bool { placed || started == Self.codexApp }
+    // Until Places arrives a saved terminal holder can be missing from the
+    // switch. Never start in Desktop just because it temporarily comes first.
+    private var placeReady: Bool {
+        if placed { return true }
+        guard started == Self.codexApp else { return false }
+        let requested = picked?.holder ?? (chosenHost == preset.host ? preset.holder : nil)
+        return requested == Self.codexApp || !agents.contains { $0.id == "codex" }
+    }
 
     private var modelsHere: [AgentModel] { agents.first { $0.id == started }?.models ?? [] }
 
@@ -429,9 +457,19 @@ struct NewSessionView: View {
         }
     }
 
+    private var uncertain: Bool {
+        started == Self.codexApp && desktopStart?.uncertain == true
+            && desktopStart?.matches(chosenHost, shownFolder, modelBinding.wrappedValue) == true
+    }
+
     private var startButton: some View {
         VStack(spacing: 6) {
-            if let startFailed {
+            if uncertain {
+                Text("Check the thread in Codex.")
+                    .font(.footnote)
+                    .foregroundStyle(Palette.danger)
+                    .accessibilityIdentifier("start-error")
+            } else if let startFailed {
                 Text(verbatim: startFailed)
                     .font(.footnote)
                     .foregroundStyle(Palette.danger)
@@ -448,7 +486,7 @@ struct NewSessionView: View {
             }
             .glassButton(prominent: true)
             // Not while a past conversation is being picked up: that would make two sessions.
-            .disabled(shownFolder == nil || !placeReady || agent.isEmpty || starting || resuming != nil)
+            .disabled(uncertain || shownFolder == nil || !placeReady || agent.isEmpty || starting || resuming != nil)
             .accessibilityIdentifier("start")
         }
         .padding(.horizontal)
@@ -543,21 +581,33 @@ struct NewSessionView: View {
     }
 
     private func start() {
-        guard let folder = shownFolder, !starting, resuming == nil, placeReady else { return }
+        guard let folder = shownFolder, !starting, resuming == nil, placeReady, !uncertain else { return }
         // Places can arrive between the tap and the task. Use exactly what was shown.
         let (place, asked, started, host) = (place, asked, started, chosenHost)
         let chosen = modelBinding.wrappedValue
+        if started == Self.codexApp, desktopStart?.matches(host, folder, chosen) != true {
+            desktopStart = DesktopStart(host: host, folder: folder, model: chosen)
+        }
+        let token = started == Self.codexApp ? desktopStart?.token : nil
         starting = true
         startFailed = nil
         Task {
             do {
                 let id = try await model.newSession(agent: started, cwd: folder, prompt: nil, space: asked.space,
-                                                    model: chosen.isEmpty ? nil : chosen, holder: asked.holder, spaceName: asked.name, host: host)
+                                                    model: chosen.isEmpty ? nil : chosen, holder: asked.holder, spaceName: asked.name, host: host, desktopToken: token)
                 remember(place, session: id)
                 starting = false
                 onStart(id)
             } catch {
                 starting = false
+                if token != nil, case MauError.Rejected(let reason) = error {
+                    if DesktopStart.unconfirmed(reason) {
+                        desktopStart?.uncertain = true
+                        return
+                    }
+                    // The Mac caches definitive refusals under the original token.
+                    desktopStart = nil
+                }
                 startFailed = error.userMessage
             }
         }
