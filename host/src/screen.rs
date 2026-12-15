@@ -295,6 +295,39 @@ pub fn mode(lines: &[Line]) -> Option<String> {
     None
 }
 
+/// Antigravity's "esc to cancel" appears in completion menus too. A running turn
+/// has a spinner above the input. Its trust dialog has a cursor, never digit keys.
+pub fn read_agent(lines: &[Line], title: &str, agent: &str) -> Reading {
+    if agent != "agy" {
+        return read(lines, title);
+    }
+    let bottom: Vec<_> = lines.iter().rev().filter_map(|line| {
+        let text = line.text();
+        (!text.trim().is_empty()).then(|| text.trim().to_owned())
+    }).take(24).collect();
+    let mut reading = Reading { status: Status::Idle, choices: vec![], question: None, activity: None };
+    if let Some(footer) = bottom.iter().take(2).position(|s| s.ends_with("Navigate · enter Confirm")) {
+        let options = ["Yes, I trust this folder", "No, exit"];
+        let rows: Vec<_> = bottom.iter().skip(footer + 1).take(2).rev().collect();
+        let question = "Do you trust the contents of this project?";
+        if rows.len() == 2 && rows.iter().filter(|s| s.starts_with("> ")).count() == 1
+            && rows.iter().zip(options).all(|(s, label)| s.trim_start_matches("> ") == label)
+            && bottom.iter().any(|s| s == question)
+        {
+            reading.status = Status::Blocked;
+            reading.question = Some(question.into());
+            reading.choices = options.iter().enumerate().map(|(i, label)| Choice {
+                key: ChoiceKey::Cursor(i + 1).wire(), label: label.to_string(), selected: rows[i].starts_with("> "),
+            }).collect();
+        }
+    } else if bottom.first().is_some_and(|s| s.starts_with("esc to cancel"))
+        && bottom.iter().skip(1).take(12).any(|s| s.starts_with(is_spinner))
+    {
+        reading.status = Status::Working;
+    }
+    reading
+}
+
 /// Reads status from the visible screen (and the terminal title, when known).
 /// Claude Code and Codex both show "esc to interrupt" on their spinner line while a turn
 /// runs; questions and approvals are numbered options with a cursor (❯ or ›) on one of them.
@@ -474,6 +507,19 @@ fn cursor_list(lines: &[String]) -> Option<(Vec<Choice>, Option<String>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agy_turn_and_picker() {
+        let read = |s: &str| read_agent(&parse(s), "", "agy");
+        assert_eq!(read("⢿ Generating...\n───\n>\n───\nesc to cancel   auto · Gemini").status, Status::Working);
+        assert_eq!(read("> /compact\n  ↑/↓ Navigate · enter Select · tab Complete\nesc to cancel").status, Status::Idle);
+        let trust = "Do you trust the contents of this project?\n  Yes, I trust this folder\n> No, exit\n  ↑/↓ Navigate · enter Confirm\n Gemini";
+        let r = read(trust);
+        assert_eq!(r.status, Status::Blocked);
+        assert_eq!(r.choices[1].key, "~2");
+        assert!(r.choices[1].selected);
+        assert_eq!(read(&format!("{trust}\n>\n? for shortcuts")).status, Status::Idle);
+    }
 
     #[test]
     fn trust_dialog_is_a_question() {

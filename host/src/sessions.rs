@@ -801,12 +801,14 @@ fn herdr_instance(before: Option<&Session>, transcript: &Option<(PathBuf, Kind)>
 
 /// A Herdr session's name: the tab's label when you gave it one, else the agent's title.
 fn herdr_title(tab_label: &str, title: &str, cwd: &str) -> String {
-    if !herdr_default_label(tab_label) && clean_title(tab_label) != clean_title(title) {
-        // You renamed the tab in Herdr: that is its name here too.
-        clean_title(tab_label).unwrap_or_else(|| tab_label.to_string())
-    } else {
-        clean_title(title).unwrap_or_else(|| folder(cwd))
+    // Herdr can shorten a launch command to its flags and apply that label to
+    // every pane of a split tab, including a different agent with its own title.
+    let mut words = tab_label.split_whitespace();
+    let flags = matches!(words.next(), Some("add-dir" | "--add-dir")) && words.all(|w| w == "--add-dir");
+    if !herdr_default_label(tab_label) && !flags && clean_title(tab_label) != clean_title(title) {
+        return clean_title(tab_label).unwrap_or_else(|| tab_label.to_string());
     }
+    clean_title(title).unwrap_or_else(|| folder(cwd))
 }
 
 /// A label Herdr gave the tab itself, not a name you gave it. Herdr 0.9 labels a new tab with
@@ -1540,6 +1542,10 @@ mod tests {
         assert_eq!(herdr_title("", "Fix the login bug", "/src/app"), "Fix the login bug");
         // Herdr's label following the title is not a rename either.
         assert_eq!(herdr_title("✳ Fix the login bug", "✳ Fix the login bug", "/src/app"), "Fix the login bug");
+        // A sibling agy pane launched with two extra folders.
+        assert_eq!(herdr_title("add-dir --add-dir", "✳ Checkout", "/src/app"), "Checkout");
+        assert_eq!(herdr_title("add-dir --add-dir", "agy --add-dir /src/lib --add-dir /src/api", "/src/app"), "app");
+        assert_eq!(herdr_title("add-dir support", "✳ Checkout", "/src/app"), "add-dir support");
         // A name you gave the tab wins over the agent's title.
         assert_eq!(herdr_title("КС: рейс", "✳ Fix the login bug", "/src/app"), "КС: рейс");
         assert_eq!(herdr_title("1: build", "Fix the login bug", "/src/app"), "1: build");

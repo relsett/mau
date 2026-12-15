@@ -22,7 +22,7 @@ with yours. The hot spots below are where parallel branches collide most.
 - `ios/App/SessionsView.swift` — list, menu, toolbar, tabs, context menus.
 - `host/src/sessions.rs` — the once-a-second scan; status, transcript and push triggers.
 - `host/src/push.rs` — alerts and Live Activity content; anything that should notify.
-- `host/src/agent.rs` — per-agent differences (Claude/Codex/Oh My Pi); a new agent behaviour goes here.
+- `host/src/agent.rs` — per-agent differences (Claude/Codex/Oh My Pi/Antigravity); a new agent behaviour goes here.
 - `host/src/e2e.rs`, `scripts/fake-agent/claude`, `ios/UITests/MauUITests.swift` — the fake agent and the tests that script it; new behaviours usually extend all three.
 - `ios/UITests/MauPhoneTour.swift` — one long ordered tour on the real phone.
 
@@ -96,7 +96,7 @@ From the list's context menu or settings; offered only while the host answers, f
 
 ### Live chat from transcripts
 The agent's transcript as chat items, streamed and resumable; cached on the phone; full item on demand.
-- Code: `host/src/transcript/{mod,tail,discovery,claude,codex,omp}.rs`, `host/src/server.rs` (`watch`, `full_item`), `core/src/client.rs` (chat cache), `ios/App/SessionStore.swift`
+- Code: `host/src/transcript/{mod,tail,discovery,claude,codex,omp,agy}.rs`, `host/src/server.rs` (`watch`, `full_item`), `core/src/client.rs` (chat cache), `ios/App/SessionStore.swift`
 - Protocol: `Watch { chat_from, chat_key }` → `Event::Chat/State/Meta/Gone`; `Item`
 - Tests: tail.rs `claude_tail_incremental`, `tool_results_update_in_place`; claude.rs `claude_harness_messages`, `queued_messages_are_the_users`; codex.rs `codex_items_parse`, `codex_injected_turns`; omp.rs `omp_items_parse`; client.rs `resume_*`, `chat_cache_round_trips`; `SessionStoreTests.testMergeReplacesByIndexKeepsOrderAndStartsOverOnReset`; UI `test25_burstComesOneByOne`
 
@@ -215,7 +215,7 @@ Pick the agent (the ones the computer has, as its login shell finds them, by its
 - Tests: proto.rs `places_are_optional_both_ways`; server.rs `prompts_are_never_options`, `dir_lists_visible_folders_only`; herdr.rs (all, `a_new_space_takes_its_name_or_its_folders`, `a_space_works_where_most_of_its_agents_do`); agent_models.rs (all); capabilities.rs `only_the_agents_this_computer_has_start`, `what_command_v_finds`; discovery.rs `omp_new_session_does_not_take_an_old_one`; UI `test4_newSessionListsFolders`, `test4b_newSessionOtherFolder`, `test26_newSessionShowsFirstMessage`, `test36_chooseOtherFolder`, `MauDemoTests.testNewSessionSpace`, `MauDemoTests.testNewSessionWhere`, `MauDemoTests.testNewSessionCodexApp`, `testNewSessionLoadsAtOnce`, `testNewSessionModel`, `MauLiveTests.testNewSessionFirstMessage`, `MauPhoneTour.testB_newSessionSheet`, `testB2_chooseFolder`, `testE_sandboxCodex`, `testG_codexDeep`
 
 ### Continue a past conversation
-Resume a Claude or Codex conversation no pane runs now.
+Resume a Claude, Codex or Antigravity conversation no pane runs now. Antigravity needs a matching conversation id and workspace in the CLI history.
 - Code: `ios/App/NewSessionView.swift`, `host/src/server.rs` (`recent`), `host/src/agent.rs`
 - Protocol: `Recent` → `PastSession`; `NewSession { resume }`
 - Tests: agent.rs `only_a_session_id_resumes`; UI `test30_resume`, `MauPhoneTour.testN3_continue`
@@ -350,8 +350,14 @@ Everything the apps show about agents and the places sessions run in comes from 
 - Protocol: `Capabilities` → `Reply::Capabilities`
 - Tests: capabilities.rs `every_name_has_its_words`, `agents_and_their_models`; proto.rs `capabilities_read_with_fields_left_out`; `CatalogTests`, `HoldersTests`; Android `CatalogTest`, `HoldersTest`
 
+### Antigravity CLI
+Start `agy` with a model from `agy models`, answer its folder trust prompt, chat, stop and continue. Match Herdr's conversation id or the process's own presence lock to its full transcript. The conversation id separates cache keys even though all logs have the same file name. A split tab labelled with repeated `--add-dir` flags shows each pane's own title instead.
+- Code: `host/src/agent.rs`, `host/src/agent_models.rs`, `host/src/sessions.rs`, `host/src/herdr.rs`, `host/src/screen.rs`, `host/src/server.rs`, `host/src/transcript/{agy,discovery}.rs`
+- Flag: `MAU_AGY_HOME` (defaults to `~/.gemini/antigravity-cli`)
+- Tests: `agy_turn_and_picker`, `agy_selectors_are_flag_values`, `agy_chats_with_the_same_file_name_stay_apart`, `herdr_labels`, `agy_history_needs_an_explicit_workspace_and_id`, agy.rs (all), `live_stop_then_send` with `MAU_LIVE_AGENT=agy`, UI `test4a_antigravityFromHost`, `MauPhoneTour.testB_newSessionSheet`
+
 ### Per-agent behaviour
-One place for how Claude, Codex and Oh My Pi differ (answers, resume, turn end, "/" commands); a new agent is a new `Kind`.
+One place for how Claude, Codex, Oh My Pi and Antigravity differ (answers, resume, turn end, "/" commands); a new agent is a new `Kind`.
 - Code: `host/src/agent.rs`, `host/src/transcript/{claude,codex,omp}.rs`
 - Tests: agent.rs `only_a_session_id_resumes`; codex.rs `a_turn_that_ends_says_when`
 
@@ -362,7 +368,7 @@ Read from transcripts and Claude's status-line capture.
 - Tests: meta.rs `model_names`, `task_output_only_claudes_own`; codex.rs `codex_meta`
 
 ### mau CLI
-`mau claude|codex` starts the agent in tmux (or in place); `pair`, `phones`, `forget`, `relay` (see Relays), `license` (the computer's id and its standing with our relays, see Relay license), `install`/`uninstall` (launchd on the Mac, a systemd user unit on Linux).
+`mau claude|codex|agy` starts the agent in tmux (or in place); `pair`, `phones`, `forget`, `relay` (see Relays), `license` (the computer's id and its standing with our relays, see Relay license), `install`/`uninstall` (launchd on the Mac, a systemd user unit on Linux).
 - Code: `host/src/main.rs`, `host/src/launch.rs`, `host/src/pairing.rs`, `host/src/service.rs`, `host/src/license.rs`
 - Tests: launch.rs `names`; service.rs `unit_runs_the_binary_with_the_agents_path`
 
@@ -429,7 +435,7 @@ The iPhone's list ("Sessions list" above), on Android. Tabs as the app's own lar
 - Not yet: New session (Start agent, + and "New session here" call `onNewSession`, a no-op until its screen), the offline card with the sleeping cat, the relay trial banner
 
 ### Android: new session
-New Session as on iOS: the computer (when there are several), the agents it starts (Claude, Codex, Oh My Pi, from `Catalog`) and under them the holders (`Segments`: one switch for both, sharing the width or scrolling sideways; for Codex its app first), then the rows Workspace (the holder's spaces, New workspace last, which adds Name), Folder (one row; the recent ones and Other…, a filter past 15 folders, Choose; it follows the workspace) and Model (Default first, searchable past 12), and past conversations to continue. No first message: it is typed in the session. Holder, workspace and folder are picked as on iOS (`Prefs.newSessionHolder`, `newSessionHolderOf`, `newSessionLast`). Folders, models, spaces and past conversations load side by side; the pages over the form don't stop them; Retry after a failed load brings back the folders and whatever else came back empty. The agent and each agent's model are remembered (`Prefs`). Started, the session shows in the list at once until the computer lists it. Route `Routes.newSession(folder, space, host, holder)` (+ fills in its tab's holder, a group's "New session here" its folder, space and holder).
+New Session as on iOS: the computer (when there are several), the agents it starts (Claude, Codex, Oh My Pi and Antigravity, from `Catalog`) and under them the holders (`Segments`: one switch for both, sharing the width or scrolling sideways; for Codex its app first), then the rows Workspace (the holder's spaces, New workspace last, which adds Name), Folder (one row; the recent ones and Other…, a filter past 15 folders, Choose; it follows the workspace) and Model (Default first, searchable past 12), and past conversations to continue. No first message: it is typed in the session. Holder, workspace and folder are picked as on iOS (`Prefs.newSessionHolder`, `newSessionHolderOf`, `newSessionLast`). Folders, models, spaces and past conversations load side by side; the pages over the form don't stop them; Retry after a failed load brings back the folders and whatever else came back empty. The agent and each agent's model are remembered (`Prefs`). Started, the session shows in the list at once until the computer lists it. Route `Routes.newSession(folder, space, host, holder)` (+ fills in its tab's holder, a group's "New session here" its folder, space and holder).
 - Code: `android/app/src/main/java/com/relsett/mau/` (`ui/NewSessionScreen.kt`, `AppModel.kt` new session block, `Prefs.kt`, `ErrorWords.kt`, `ui/Root.kt` `moreRoutes`, `Demo.kt`)
 - Flag: `MAU_DEMO_SLOW_RECENT=1`, `MAU_OPEN_ROUTE=<route>` (debug: a screen over the sessions at launch)
 - Tests: unit `GuideTest.newSessionRemembersEachAgentsModel`; UI `NewSessionTest` (as `testNewSessionSpace`, `testNewSessionWhere`, `testNewSessionCodexApp`, `testNewSessionLoadsAtOnce`, `testNewSessionModel`, `test36_chooseOtherFolder`, `test30_resume`; `aNewSpaceAndWhereTheNextOneGoes`); live `LiveTest.startASessionAndOpenItsFile` (a test host, `-e ticket -e folder -e file`)

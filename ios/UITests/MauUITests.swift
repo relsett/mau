@@ -126,6 +126,19 @@ final class MauUITests: XCTestCase {
         XCTAssertTrue(app.buttons["choice-1"].waitForNonExistence(timeout: 10), "choices still shown")
     }
 
+    func test4a_antigravityFromHost() {
+        let plus = app.buttons["new-session"]
+        XCTAssertTrue(plus.waitForExistence(timeout: long))
+        plus.tap()
+        let agent = app.buttons["agent-agy"]
+        XCTAssertTrue(agent.waitForExistence(timeout: long))
+        XCTAssertEqual(agent.label, "Antigravity")
+        agent.tap()
+        XCTAssertTrue(agent.isSelected)
+        XCTAssertTrue(app.buttons["start"].exists)
+        app.buttons["Cancel"].firstMatch.tap()
+    }
+
     func test4_newSessionListsFolders() {
         let plus = app.buttons["new-session"]
         XCTAssertTrue(plus.waitForExistence(timeout: long))
