@@ -66,9 +66,21 @@ private struct BottomBar: View {
                 } else if status == .blocked && !store.choices.isEmpty {
                     QuestionCard(store: store, cap: questionCap)
                         .transition(Self.card)
+                } else if status == .blocked && agent == "agy" && !store.gone {
+                    Text("Check on your computer.")
+                        .font(.callout)
+                        .accessibilityIdentifier("check-computer")
+                } else if store.questionClosed {
+                    Text("No answer needed.")
+                        .font(.callout)
+                        .accessibilityIdentifier("question-closed")
+                        .task {
+                            try? await Task.sleep(for: .seconds(4))
+                            store.questionClosed = false
+                        }
                 }
                 Composer(store: store, agent: agent)
-                    .disabled(store.gone)
+                    .disabled(store.gone || (agent == "agy" && status == .blocked))
             }
         }
         .padding(.horizontal, 12)

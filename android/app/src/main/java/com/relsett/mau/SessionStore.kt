@@ -60,6 +60,8 @@ class SessionStore(val id: String, val storage: MacStorage?) {
     /** What the agent is doing right now ("Billowing… 7m 26s"), while it works. */
     var activity by mutableStateOf<String?>(null)
     /** The agent's question while it waits for an answer. */
+    var checkQuestion = false
+    var questionClosed by mutableStateOf(false)
     var question by mutableStateOf<String?>(null)
     /** Model, context, limits and the agent's plan. */
     var meta by mutableStateOf<Meta?>(null)
@@ -196,6 +198,10 @@ class SessionStore(val id: String, val storage: MacStorage?) {
                 }
                 is SessionEvent.State -> {
                     if (event.status != Status.WORKING) stopping = false
+                    if (checkQuestion || event.status == Status.BLOCKED) {
+                        questionClosed = checkQuestion && (event.status == Status.IDLE || event.status == Status.WORKING)
+                        checkQuestion = false
+                    }
                     if (event.form != form) {
                         pendingForm?.complete(Unit)
                         pendingForm = null

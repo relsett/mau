@@ -157,6 +157,7 @@ var manageHosts = map[string]string{
 var fallbacks = map[string]bool{
 	"Done": true, "Готово": true,
 	"Needs your answer": true, "Нужен ответ": true,
+	"Check on your computer": true, "Проверьте на компьютере": true,
 	"Working": true, "Работает": true,
 }
 

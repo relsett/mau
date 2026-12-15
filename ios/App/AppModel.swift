@@ -1074,13 +1074,22 @@ final class AppModel {
     }
 
     /// Fills in Claude's question form on the Mac. Throws what went wrong, for the form to say.
-    func answerForm(_ answers: [FormAnswer], in s: SessionStore) async throws {
+    func answerForm(_ answers: [FormAnswer], for form: QuestionForm, in s: SessionStore) async throws {
+        guard s.form == form, !s.formSending else { return }
         Telemetry.shared.track(.questionAnswered(.form, from: .app))
         s.formSending = true
         do {
-            try await backend.answerForm(answers, in: s.id)
+            try await backend.answerForm(answers, requestId: form.requestId, in: s.id)
+            if form.requestId != nil {
+                // Acknowledging a keypress does not mean the CLI has closed this form.
+                for _ in 0..<40 {
+                    if s.form != form { return }
+                    try await Task.sleep(for: .milliseconds(250))
+                }
+                if s.form == form { throw MauError.Rejected(message: String(localized: "Check on your computer.")) }
+            }
         } catch {
-            s.formSending = false
+            if s.form == form { s.formSending = false }
             throw error
         }
     }

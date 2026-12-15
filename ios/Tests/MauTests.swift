@@ -20,7 +20,7 @@ final class FakeBackend: Backend {
     func upload(_ name: String, for session: String) async throws -> String { "/Users/me/.config/mau/uploads/\(name)" }
     func key(_ key: String, in session: String) async throws {}
     func answer(_ key: String, question: String?, in session: String) async throws {}
-    func answerForm(_ answers: [FormAnswer], in session: String) async throws {}
+    func answerForm(_ answers: [FormAnswer], requestId: String?, in session: String) async throws {}
     func setMode(_ mode: String, in session: String) async throws {}
     func complete(_ word: String, in session: String) async throws -> [Completion] { [] }
     func taskOutput(_ path: String) async throws -> String { "" }
@@ -67,6 +67,18 @@ private func step(_ idx: UInt64, running: Bool) -> ChatItem {
 
 @MainActor
 final class SessionStoreTests: XCTestCase {
+    func testQuestionTapUsesTheCurrentState() {
+        let s = SessionStore(id: "s", storage: nil)
+        s.checkQuestion = true
+        s.apply([.state(.idle, [], nil, nil, nil)])
+        XCTAssertTrue(s.questionClosed)
+        s.apply([.state(.blocked, [], nil, nil, nil)])
+        XCTAssertFalse(s.questionClosed)
+        s.checkQuestion = true
+        s.apply([.state(.blocked, [], nil, nil, nil), .state(.working, [], nil, nil, nil)])
+        XCTAssertFalse(s.questionClosed)
+    }
+
     func testMergeReplacesByIndexKeepsOrderAndStartsOverOnReset() {
         let s = SessionStore(id: "s", storage: nil)
         s.apply([.chat([msg(0, .user, "hi"), step(1, running: true), msg(2, .assistant, "ok")], false, "k", 1)])

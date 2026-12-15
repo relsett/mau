@@ -65,7 +65,7 @@ pub struct Session {
     pub question: Option<String>,
     /// The choices while blocked, for pushes.
     pub choices: Vec<mau_core::proto::Choice>,
-    /// A server-driven form; terminal sessions read theirs from the transcript instead.
+    /// Server-driven form or a pending agy request confirmed on its screen.
     pub form: Option<mau_core::proto::QuestionForm>,
     /// A server-driven activity line; terminal sessions read theirs from the screen.
     pub activity: Option<String>,
@@ -294,7 +294,8 @@ impl Registry {
             let old = self.list.borrow().clone();
             for s in &new {
                 if let Some(prev) = old.iter().find(|o| o.info.id == s.info.id)
-                    && prev.info.status != s.info.status
+                    && (prev.info.status != s.info.status || (s.info.agent == "agy" && s.info.status == Status::Blocked
+                        && s.form.is_some() && prev.form != s.form))
                 {
                     on_change(s, prev.info.status);
                 }
@@ -582,7 +583,23 @@ impl Registry {
             } else {
                 seen
             };
-            if s.backend != Backend::CodexApp
+            if s.info.agent == "agy" {
+                // Both the terminal and the transcript must agree. Old, interrupted
+                // transcripts can end on an unresolved call indefinitely.
+                s.form = None;
+                if let Some(form) = ask {
+                    let text = self.backends.screen(s, 80).await.unwrap_or_default();
+                    let lines = screen::parse(&text);
+                    if crate::agy::ready(&lines, &form) || crate::agy::answering(&s.info.id) {
+                        s.info.status = Status::Blocked;
+                        s.question = form.questions.first().map(|q| q.question.clone());
+                        s.choices.clear();
+                        s.form = Some(form);
+                    } else if crate::agy::asking(&lines) {
+                        s.info.status = Status::Blocked;
+                    }
+                }
+            } else if s.backend != Backend::CodexApp
                 && let Some(q) = ask.and_then(|f| f.questions.into_iter().next())
             {
                 s.info.status = Status::Blocked;

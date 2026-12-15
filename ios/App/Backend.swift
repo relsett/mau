@@ -16,7 +16,7 @@ protocol Backend: AnyObject {
     func key(_ key: String, in session: String) async throws
     /// Picks a choice only if the agent still asks `question` (from a notification).
     func answer(_ key: String, question: String?, in session: String) async throws
-    func answerForm(_ answers: [FormAnswer], in session: String) async throws
+    func answerForm(_ answers: [FormAnswer], requestId: String?, in session: String) async throws
     func setMode(_ mode: String, in session: String) async throws
     func complete(_ word: String, in session: String) async throws -> [Completion]
     func taskOutput(_ path: String) async throws -> String
@@ -105,9 +105,9 @@ final class LiveBackend: Backend {
         let (mau, id) = try route(session)
         try await mau.answer(id: id, key: key, question: question)
     }
-    func answerForm(_ answers: [FormAnswer], in session: String) async throws {
+    func answerForm(_ answers: [FormAnswer], requestId: String?, in session: String) async throws {
         let (mau, id) = try route(session)
-        try await mau.answerForm(id: id, answers: answers)
+        try await mau.answerForm(id: id, answers: answers, requestId: requestId)
     }
     func setMode(_ mode: String, in session: String) async throws {
         let (mau, id) = try route(session)
@@ -182,6 +182,8 @@ extension MauError {
         case .Unreachable: String(localized: "Can't reach the computer.")
         case .Unpaired: String(localized: "Connect a computer first.")
         case .TimedOut: String(localized: "The computer didn't answer.")
+        case .Rejected("Check on your computer."): String(localized: "Check on your computer.")
+        case .Rejected("The question has changed"): String(localized: "The question has changed.")
         case .Rejected(let message) where Self.keptOut(message) != nil:
             String(localized: "macOS blocks this folder. On the Mac: System Settings → Privacy & Security → Full Disk Access, add \(Self.keptOut(message) ?? "mau-host") with + and turn it on, then run “mau install”.")
         case .Rejected(let message), .Failed(let message): message

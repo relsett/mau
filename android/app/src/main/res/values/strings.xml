@@ -146,4 +146,7 @@
     <string name="done">Done</string>
     <string name="close">Close</string>
     <string name="back">Back</string>
+    <string name="check_computer">Check on your computer.</string>
+    <string name="question_closed">No answer needed.</string>
+    <string name="question_changed">The question has changed.</string>
 </resources>

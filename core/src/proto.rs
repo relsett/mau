@@ -393,6 +393,10 @@ pub struct BgTask {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, uniffi::Record)]
 pub struct QuestionForm {
     pub questions: Vec<FormQuestion>,
+    /// Identifies a particular pending request, even if the agent asks the same thing twice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[uniffi(default = None)]
+    pub request_id: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, uniffi::Record)]
@@ -530,7 +534,12 @@ pub enum Request {
     /// `question` (an answer from a notification may arrive late).
     Answer { id: String, key: String, question: Option<String> },
     /// Fills in the agent's question form, one answer per question, and submits it.
-    AnswerForm { id: String, answers: Vec<FormAnswer> },
+    AnswerForm {
+        id: String,
+        answers: Vec<FormAnswer>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
+    },
     /// A Live Activity token: `start` = the app's push-to-start token, otherwise the update
     /// token of the activity that is running.
     RegisterLive {
@@ -755,6 +764,18 @@ mod tests {
         let mut v: serde_json::Value = serde_json::from_str(&json).unwrap();
         v.as_object_mut().unwrap().insert("unknown_later".into(), 1.into());
         assert!(serde_json::from_value::<SessionInfo>(v).is_ok());
+    }
+
+    #[test]
+    fn old_forms_have_no_request_id() {
+        let old = r#"{"AnswerForm":{"id":"a","answers":[]}}"#;
+        let req: Request = serde_json::from_str(old).unwrap();
+        assert!(matches!(req, Request::AnswerForm { request_id: None, .. }));
+        assert_eq!(serde_json::to_string(&req).unwrap(), old);
+        let form: QuestionForm = serde_json::from_str(r#"{"questions":[]}"#).unwrap();
+        assert_eq!(form.request_id, None);
+        let tagged = QuestionForm { request_id: Some("two".into()), ..form };
+        assert_eq!(serde_json::from_value::<QuestionForm>(serde_json::to_value(&tagged).unwrap()).unwrap(), tagged);
     }
 
     #[test]

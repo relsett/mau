@@ -104,7 +104,7 @@ class AgentFilesTest {
         override suspend fun upload(name: String, path: String, session: String) = ""
         override suspend fun key(key: String, session: String) {}
         override suspend fun answer(key: String, question: String?, session: String) {}
-        override suspend fun answerForm(answers: List<FormAnswer>, session: String) {}
+        override suspend fun answerForm(answers: List<FormAnswer>, requestId: String?, session: String) {}
         override suspend fun setMode(mode: String, session: String) {}
         override suspend fun complete(word: String, session: String): List<Completion> = emptyList()
         override suspend fun taskOutput(path: String) = ""

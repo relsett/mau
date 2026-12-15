@@ -121,7 +121,16 @@ private fun BottomBar(model: AppModel, store: SessionStore, status: Status, agen
         // A long question scrolls past half the screen.
         val cap = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp / 2).dp
         Card(status == Status.BLOCKED && (form == null || form.questions.isEmpty()) && store.choices.isNotEmpty()) { QuestionCard(model, store, cap) }
-        Composer(model, store, agent, enabled = !store.gone, openVoiceSettings = openVoiceSettings)
+        val blocked = agent == "agy" && status == Status.BLOCKED
+        if (blocked && form?.questions.isNullOrEmpty() && store.choices.isEmpty() && !store.gone) {
+            Text(stringResource(R.string.check_computer), Modifier.testTag("check-computer"), color = LocalPalette.current.text)
+        } else if (store.questionClosed) {
+            Text(stringResource(R.string.question_closed), Modifier.testTag("question-closed"), color = LocalPalette.current.text)
+            LaunchedEffect(store) {
+                try { kotlinx.coroutines.delay(4000) } finally { store.questionClosed = false }
+            }
+        }
+        Composer(model, store, agent, enabled = !store.gone && !blocked, openVoiceSettings = openVoiceSettings)
     }
 }
 
