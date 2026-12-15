@@ -14,7 +14,13 @@ final class DemoBackend: Backend {
         self.list = list
     }
 
-    func watch(_ store: SessionStore) -> Watcher? { nil }
+    func watch(_ store: SessionStore) -> Watcher? {
+        #if DEBUG
+        // MAU_DEMO_MANY: a row above the open chat disappears while the list is away.
+        if store.id.hasPrefix("demo:many"), store.id != "demo:many1" { list.remove("demo:many1") }
+        #endif
+        return nil
+    }
 
     /// As the Mac does it: it confirms at once, and the transcript has the message a moment later.
     func send(_ text: String, to session: String, sentMs: Int64) async throws {
@@ -408,6 +414,11 @@ enum Demo {
             info("demo:10", "codex", t("Trip packing list", "Список вещей в поездку"), "/Users/me/notes", .idle, 900_000_000),
             info("demo:9", "claude", t("✳ Pricing page copy", "✳ Текст страницы с ценами"), "/Users/me/src/website", .idle, 10_000_000, seen: false),
         ]
+        if ProcessInfo.processInfo.environment["MAU_DEMO_MANY"] == "1" {
+            for n in 1...30 {
+                list.append(info("demo:many\(n)", "claude", "Notes #\(n)", "/Users/me/src/mau", .idle, 30_000_000 + Int64(n) * 1000))
+            }
+        }
         // Two holders for the tests of their tabs (MAU_DEMO_TMUX): tmux's sessions, by its own.
         if ProcessInfo.processInfo.environment["MAU_DEMO_TMUX"] == "1" {
             func tmux(_ id: String, _ title: String, _ cwd: String, _ session: String, _ order: UInt32, _ ago: Int64) -> SessionInfo {
