@@ -295,6 +295,56 @@ pub fn mode(lines: &[Line]) -> Option<String> {
     None
 }
 
+/// Antigravity's "esc to cancel" appears in completion menus too. A running turn
+/// has a spinner above the input. Its trust dialog has a cursor, never digit keys.
+pub fn read_agent(lines: &[Line], title: &str, agent: &str) -> Reading {
+    if agent != "agy" {
+        return read(lines, title);
+    }
+    let mut bottom: Vec<_> = lines.iter().rev().map(Line::text).filter(|s| !s.trim().is_empty()).take(24).collect();
+    bottom.reverse();
+    let rows: Vec<_> = bottom.iter().map(|s| s.trim()).collect();
+    let mut reading = Reading { status: Status::Idle, choices: vec![], question: None, activity: None };
+    if let Some(footer) = rows.iter().rposition(|s| s.ends_with("enter Confirm"))
+        && rows.len() - footer <= 2
+    {
+        // Never let an unrecognised confirmation receive a pasted prompt and Enter.
+        reading.status = Status::Blocked;
+        if let Some((question, choices)) = agy_trust(&rows[..footer]) {
+            reading.question = Some(question);
+            reading.choices = choices;
+        }
+    } else if rows.last().is_some_and(|s| s.starts_with("esc to cancel"))
+        && rows.iter().rev().skip(1).take(12).any(|s| s.starts_with(is_spinner))
+    {
+        reading.status = Status::Working;
+    }
+    reading
+}
+
+/// The same question appears for every folder. Include the path in the question the
+/// phone sends back, so yesterday's answer cannot approve a different workspace.
+fn agy_trust(rows: &[&str]) -> Option<(String, Vec<Choice>)> {
+    let labels = ["Yes, I trust this folder", "No, exit"];
+    let (above, options) = rows.split_at_checked(rows.len().checked_sub(2)?)?;
+    if options.iter().filter(|s| s.starts_with("> ")).count() != 1
+        || !options.iter().zip(labels).all(|(s, label)| s.strip_prefix("> ").unwrap_or(s) == label)
+    {
+        return None;
+    }
+    let start = above.iter().rposition(|s| *s == "Accessing workspace:")? + 1;
+    let question = "Do you trust the contents of this project?";
+    let end = (start + 1..above.len()).find(|&i| above[i..].join(" ").starts_with(question))?;
+    let path = above[start..end].concat();
+    if !path.starts_with('/') {
+        return None;
+    }
+    let choices = labels.iter().enumerate().map(|(i, label)| Choice {
+        key: ChoiceKey::Cursor(i + 1).wire(), label: label.to_string(), selected: options[i].starts_with("> "),
+    }).collect();
+    Some((format!("{question}\n{path}"), choices))
+}
+
 /// Reads status from the visible screen (and the terminal title, when known).
 /// Claude Code and Codex both show "esc to interrupt" on their spinner line while a turn
 /// runs; questions and approvals are numbered options with a cursor (❯ or ›) on one of them.
@@ -474,6 +524,23 @@ fn cursor_list(lines: &[String]) -> Option<(Vec<Choice>, Option<String>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agy_turn_and_picker() {
+        let read = |s: &str| read_agent(&parse(s), "", "agy");
+        assert_eq!(read("⢿ Generating...\n───\n>\n───\nesc to cancel   auto · Gemini").status, Status::Working);
+        assert_eq!(read("> /compact\n  ↑/↓ Navigate · enter Select · tab Complete\nesc to cancel").status, Status::Idle);
+        let trust = "Accessing workspace:\n/project/one\nDo you trust the contents of this\nproject?\n  Yes, I trust this folder\n> No, exit\n  ↑/↓ Navigate · enter Confirm\n Gemini";
+        let r = read(trust);
+        assert_eq!(r.status, Status::Blocked);
+        assert_eq!(r.choices[1].key, "~2");
+        assert_ne!(r.question, read(&trust.replace("/one", "/two")).question);
+        let other = read(&trust.replace("No, exit", "Something else"));
+        assert_eq!(other.status, Status::Blocked);
+        assert!(other.choices.is_empty());
+        assert!(r.choices[1].selected);
+        assert_eq!(read(&format!("{trust}\n>\n? for shortcuts")).status, Status::Idle);
+    }
 
     #[test]
     fn trust_dialog_is_a_question() {

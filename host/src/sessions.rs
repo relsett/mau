@@ -27,7 +27,7 @@ use crate::{
 /// Scans (about a second each) that a Herdr not answering keeps its sessions listed.
 const HERDR_GRACE_SCANS: u32 = 10;
 
-pub const KNOWN_AGENTS: &[&str] = &["claude", "codex", "codex-app", "opencode", "gemini", "omp", "pi", "amp", "cursor-agent", "aider", "goose", "droid"];
+pub const KNOWN_AGENTS: &[&str] = &["claude", "codex", "codex-app", "opencode", "gemini", "agy", "omp", "pi", "amp", "cursor-agent", "aider", "goose", "droid"];
 
 /// Where a session's pane lives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -195,10 +195,22 @@ fn save_names(names: &HashMap<String, String>) {
     }
 }
 
+/// Antigravity names every transcript alike. Keep chats and names apart by the conversation
+/// folder, leaving the other agents' existing keys alone.
+pub fn transcript_stem(path: &Path) -> String {
+    if path.ends_with(AGY_LOG)
+        && let Some(id) = path.ancestors().nth(3).and_then(Path::file_name).and_then(|s| s.to_str())
+        && crate::agent::is_uuid(id)
+    {
+        return format!("agy-{id}");
+    }
+    path.file_stem().unwrap_or_default().to_string_lossy().into_owned()
+}
+
 /// A name sticks to the conversation (its transcript) when there is one: pane ids get reused.
 fn name_key(s: &Session) -> String {
     match &s.transcript {
-        Some((p, _)) => p.file_stem().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default(),
+        Some((p, _)) => transcript_stem(p),
         None => s.info.id.clone(),
     }
 }
@@ -410,7 +422,7 @@ impl Registry {
             let Some((agent, pid)) = agent_in(procs, pane.pid) else { continue };
             pids.push(pid);
             let screen_text = self.backends.tmux.screen(&pane.id).await.unwrap_or_default();
-            let reading = screen::read(&screen::parse(&screen_text), &pane.title);
+            let reading = screen::read_agent(&screen::parse(&screen_text), &pane.title, &agent);
             let transcript = ids.transcript_for_pid(&agent, pid, &pane.cwd, procs).await;
             let in_front = pane.visible && active;
             let session = Session {
@@ -611,10 +623,11 @@ async fn herdr_session(herdr: &Herdr, a: crate::herdr::Agent, procs: &[Proc], pr
     let id = format!("herdr:{}", a.pane_id);
     let transcript = match (Kind::of(&a.agent), &a.session) {
         (Some(Kind::Claude), Some(s)) => ids.claude_file(s, &a.cwd).await.map(|p| (p, Kind::Claude)),
-        // Herdr learns Claude's session from its hooks; a Claude started without them
-        // (`--safe-mode`, `--settings` of its own) is found by its process, as in tmux.
-        (Some(Kind::Claude), None) => match ids.herdr_shell(herdr, &a.pane_id).await.and_then(|shell| agent_in(procs, shell)) {
-            Some((agent, pid)) if agent == "claude" => ids.transcript_for_pid(&agent, pid, &a.cwd, procs).await,
+        (Some(Kind::Agy), Some(s)) => agy_log(&agy_home(), s).map(|p| (p, Kind::Agy)),
+        // Without a session id (e.g. Claude started without hooks), look at the process
+        // as in tmux. A different agent running in the same pane is not this one.
+        (Some(Kind::Claude | Kind::Agy), None) => match ids.herdr_shell(herdr, &a.pane_id).await.and_then(|shell| agent_in(procs, shell)) {
+            Some((agent, pid)) if agent == a.agent => ids.transcript_for_pid(&agent, pid, &a.cwd, procs).await,
             _ => None,
         },
         (Some(Kind::Codex), Some(t)) => ids.codex_file(t).await.map(|p| (p, Kind::Codex)),
@@ -634,14 +647,18 @@ async fn herdr_session(herdr: &Herdr, a: crate::herdr::Agent, procs: &[Proc], pr
     };
     let mut question = None;
     let mut choices = vec![];
-    // Herdr knows the state; the question text we read ourselves, only when needed.
-    if status == Status::Blocked {
+    // Antigravity may ask to trust the folder before its first message.
+    if status == Status::Blocked || (a.agent == "agy" && transcript.is_none()) {
         let text = herdr.read(&a.pane_id, 40, false).await.unwrap_or_default();
-        let r = screen::read(&screen::parse(&text), "");
-        question = r.question;
-        choices = r.choices.clone();
-        if r.choices.is_empty() && r.status == Status::Working {
+        let r = screen::read_agent(&screen::parse(&text), "", &a.agent);
+        if r.status == Status::Blocked {
+            status = Status::Blocked;
+        } else if r.choices.is_empty() && r.status == Status::Working {
             status = Status::Working;
+        }
+        if status == Status::Blocked {
+            question = r.question;
+            choices = r.choices;
         }
     }
     let before = prev.iter().find(|s| s.info.id == id);
@@ -707,12 +724,12 @@ async fn herdr_gui_session(core: &HerdrCore, t: crate::herdr_core::Terminal, age
     let looking = t.state.as_deref() == Some("idle") || in_front;
     let reads_screen = reported.is_none();
     let (mut status, mut question, mut choices) = (reported.unwrap_or(Status::Unknown), None, vec![]);
-    if reads_screen || status == Status::Blocked {
+    if reads_screen || status == Status::Blocked || (agent == "agy" && transcript.is_none()) {
         let text = core.read(&t.address, if reads_screen { 0 } else { 40 }).await.unwrap_or_default();
-        let r = screen::read(&screen::parse(&text), &t.title);
+        let r = screen::read_agent(&screen::parse(&text), &t.title, &agent);
         question = r.question;
         choices = r.choices.clone();
-        if reads_screen {
+        if reads_screen || r.status == Status::Blocked {
             status = r.status;
         } else if r.choices.is_empty() && r.status == Status::Working {
             status = Status::Working;
@@ -784,12 +801,14 @@ fn herdr_instance(before: Option<&Session>, transcript: &Option<(PathBuf, Kind)>
 
 /// A Herdr session's name: the tab's label when you gave it one, else the agent's title.
 fn herdr_title(tab_label: &str, title: &str, cwd: &str) -> String {
-    if !herdr_default_label(tab_label) && clean_title(tab_label) != clean_title(title) {
-        // You renamed the tab in Herdr: that is its name here too.
-        clean_title(tab_label).unwrap_or_else(|| tab_label.to_string())
-    } else {
-        clean_title(title).unwrap_or_else(|| folder(cwd))
+    // Herdr can shorten a launch command to its flags and apply that label to
+    // every pane of a split tab, including a different agent with its own title.
+    let mut words = tab_label.split_whitespace();
+    let flags = matches!(words.next(), Some("add-dir" | "--add-dir")) && words.all(|w| w == "--add-dir");
+    if !herdr_default_label(tab_label) && !flags && clean_title(tab_label) != clean_title(title) {
+        return clean_title(tab_label).unwrap_or_else(|| tab_label.to_string());
     }
+    clean_title(title).unwrap_or_else(|| folder(cwd))
 }
 
 /// A label Herdr gave the tab itself, not a name you gave it. Herdr 0.9 labels a new tab with
@@ -812,7 +831,7 @@ fn hook_session(path: &std::path::Path, kind: Kind) -> Option<String> {
     match kind {
         Kind::Claude => Some(stem.to_string()),
         Kind::Codex => stem.get(stem.len().checked_sub(36)?..).map(str::to_string),
-        Kind::Omp => None,
+        Kind::Omp | Kind::Agy => None,
     }
 }
 
@@ -864,7 +883,7 @@ fn is_command(t: &str) -> bool {
     let t = t.trim();
     let first = t.split_whitespace().next().unwrap_or("");
     let program = first.rsplit('/').next().unwrap_or(first);
-    ["claude", "codex", "omp"].contains(&program) && t.len() > program.len()
+    ["claude", "codex", "omp", "agy"].contains(&program) && t.len() > program.len()
         || t.starts_with("--")
         || t.starts_with("model ") && t.contains(" -- ")
         || t.contains("--model ")
@@ -935,6 +954,21 @@ pub fn agent_name(args: &str) -> Option<String> {
     // Headless helpers are not interactive sessions: a subcommand right after the program, or
     // the stream-json output flag. Only options count, up to "--" (a prompt follows it).
     let own: Vec<&str> = words[at.min(words.len())..].iter().copied().take_while(|w| *w != "--").collect();
+    if name == "agy" {
+        // agy models, acp, conversations etc. are separate programs, not a TUI. ps flattens
+        // the interactive prompt into words too, so stop looking for options at that flag.
+        if own.first().is_some_and(|s| !s.starts_with('-')) {
+            return None;
+        }
+        for word in &own {
+            match word.split('=').next()? {
+                "-i" | "--prompt-interactive" => break,
+                "-p" | "--print" | "--prompt" | "--output-format" | "-h" | "--help" | "--version" => return None,
+                _ => {}
+            }
+        }
+        return Some(name);
+    }
     let subcommand = own.first().is_some_and(|w| matches!(*w, "mcp" | "app-server"));
     let stream = own.windows(2).any(|w| w == ["--output-format", "stream-json"]) || own.contains(&"--output-format=stream-json");
     if subcommand || stream {
@@ -1033,6 +1067,20 @@ impl IdCache {
             Kind::Codex => {
                 let thread = self.codex_thread(pid, procs).await?;
                 self.codex_file(&thread).await.map(|p| (p, Kind::Codex))
+            }
+            Kind::Agy => {
+                // A new conversation can replace the old one in the same process. As with
+                // omp, check again soon, but avoid running lsof every second for every pane.
+                let key = format!("agy:{pid}");
+                if let Some((p, at)) = self.files.get(&key)
+                    && at.elapsed() < Duration::from_secs(2)
+                {
+                    return p.clone().map(|p| (p, Kind::Agy));
+                }
+                let home = agy_home();
+                let file = agy_of_open_files(&home, &open_files(pid).await).and_then(|id| agy_log(&home, id));
+                self.files.insert(key, (file.clone(), Instant::now()));
+                file.map(|p| (p, Kind::Agy))
             }
             Kind::Omp => self.omp_file(&format!("pid:{pid}"), cwd, "").await.map(|p| (p, Kind::Omp)),
         }
@@ -1237,6 +1285,35 @@ async fn open_files(pid: u32) -> Vec<String> {
     files
 }
 
+const AGY_LOG: &str = ".system_generated/logs/transcript_full.jsonl";
+
+pub fn agy_home() -> PathBuf {
+    std::env::var_os("MAU_AGY_HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".gemini/antigravity-cli"))
+}
+
+pub(crate) fn agy_log(home: &Path, id: &str) -> Option<PathBuf> {
+    if !crate::agent::is_uuid(id) {
+        return None;
+    }
+    let file = home.join("brain").join(id).join(AGY_LOG);
+    file.is_file().then_some(file)
+}
+
+/// Antigravity holds its own conversation's presence lock. It can open other conversations'
+/// files too. If the lock is ambiguous, never guess from the folder or the newest transcript.
+fn agy_of_open_files<'a>(home: &Path, open: &'a [String]) -> Option<&'a str> {
+    let dir = home.join("presence");
+    let mut ids = open.iter().filter_map(|file| {
+        let path = Path::new(file);
+        if path.parent()? != dir {
+            return None;
+        }
+        path.file_name()?.to_str()?.strip_suffix(".lock").filter(|id| crate::agent::is_uuid(id))
+    });
+    let id = ids.next()?;
+    ids.all(|other| other == id).then_some(id)
+}
+
 /// The Codex thread among a process's open files: its oldest rollout's id.
 fn thread_of_open_files(open: Vec<String>) -> Option<String> {
     let mut files: Vec<String> = open
@@ -1325,6 +1402,53 @@ mod tests {
         ];
         assert_eq!(thread_of_open_files(open).as_deref(), Some("01a1f000-0000-7000-8000-00000000000a"));
         assert_eq!(thread_of_open_files(vec!["/dev/null".into()]), None);
+    }
+
+    #[test]
+    fn agy_follows_only_its_own_presence_lock() {
+        let home = Path::new("/test/.gemini/antigravity-cli");
+        let a = "00000000-0000-4000-8000-000000000001";
+        let b = "00000000-0000-4000-8000-000000000002";
+        let mut files = vec![
+            format!("{}/brain/{b}/{AGY_LOG}", home.display()),
+            format!("/elsewhere/presence/{b}.lock"),
+            format!("{}/presence/invalid.lock", home.display()),
+        ];
+        assert_eq!(agy_of_open_files(home, &files), None);
+        files.push(format!("{}/presence/{a}.lock", home.display()));
+        assert_eq!(agy_of_open_files(home, &files), Some(a));
+        files.push(format!("{}/presence/{b}.lock", home.display()));
+        assert_eq!(agy_of_open_files(home, &files), None, "two different locks");
+    }
+
+    #[test]
+    fn agy_chats_with_the_same_file_name_stay_apart() {
+        let dir = std::env::temp_dir().join(format!("mau-agy-{}-{}", std::process::id(), now_ms()));
+        std::fs::create_dir(&dir).unwrap();
+        for n in 1..=2 {
+            let id = format!("00000000-0000-4000-8000-00000000000{n}");
+            let path = dir.join("brain").join(&id).join(".system_generated/logs/transcript_full.jsonl");
+            assert!(agy_log(&dir, &id).is_none());
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "").unwrap();
+            assert_eq!(agy_log(&dir, &id).as_ref(), Some(&path));
+            assert_eq!(agy_log(&dir, &format!("../brain/{id}")), None);
+            assert_eq!(transcript_stem(&path), format!("agy-{id}"));
+            assert_eq!(hook_session(&path, Kind::Agy), None);
+        }
+        assert_eq!(transcript_stem(Path::new("/tmp/rollout-xyz.jsonl")), "rollout-xyz");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn only_interactive_agy_is_a_session() {
+        for cmd in ["/home/me/.local/bin/agy", "agy -c", "agy --model g -i explain -p", "agy --prompt-interactive=explain --output-format stream-json"] {
+            assert_eq!(agent_name(cmd).as_deref(), Some("agy"), "{cmd}");
+        }
+        for cmd in ["agy models", "agy acp", "agy conversations list", "agy --help", "agy --version", "agy --model g -p hi", "agy --print=hi", "agy --prompt hi"] {
+            assert_eq!(agent_name(cmd), None, "{cmd}");
+        }
+        assert_eq!(clean_title("agy --prompt-interactive=hi"), None);
     }
 
     #[test]
@@ -1418,6 +1542,10 @@ mod tests {
         assert_eq!(herdr_title("", "Fix the login bug", "/src/app"), "Fix the login bug");
         // Herdr's label following the title is not a rename either.
         assert_eq!(herdr_title("✳ Fix the login bug", "✳ Fix the login bug", "/src/app"), "Fix the login bug");
+        // A sibling agy pane launched with two extra folders.
+        assert_eq!(herdr_title("add-dir --add-dir", "✳ Checkout", "/src/app"), "Checkout");
+        assert_eq!(herdr_title("add-dir --add-dir", "agy --add-dir /src/lib --add-dir /src/api", "/src/app"), "app");
+        assert_eq!(herdr_title("add-dir support", "✳ Checkout", "/src/app"), "add-dir support");
         // A name you gave the tab wins over the agent's title.
         assert_eq!(herdr_title("КС: рейс", "✳ Fix the login bug", "/src/app"), "КС: рейс");
         assert_eq!(herdr_title("1: build", "Fix the login bug", "/src/app"), "1: build");
@@ -1442,10 +1570,9 @@ mod tests {
         assert_eq!(clean_title("TODO: ship it").as_deref(), Some("TODO: ship it"), "only omp's own tag goes");
     }
 
-    /// A Claude started without its hooks (`--safe-mode`): Herdr names no session, the
-    /// pane's processes do.
+    /// With no session id from Herdr, use the pane's processes.
     #[tokio::test]
-    async fn a_herdr_claude_without_hooks_is_found_by_its_process() {
+    async fn herdr_agents_without_a_session_id_are_found_by_process() {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
         let socket = std::env::temp_dir().join(format!("mau-herdr-safe-{}.sock", std::process::id()));
         let _ = std::fs::remove_file(&socket);
@@ -1458,6 +1585,9 @@ mod tests {
                 let req: Value = serde_json::from_str(&line).unwrap();
                 let reply = match req["method"].as_str() {
                     Some("pane.process_info") => serde_json::json!({"result": {"process_info": {"shell_pid": 10}}}),
+                    Some("pane.read") => serde_json::json!({"result": {"read": {"text":
+                        "Accessing workspace:\n\n/opt/project\n\nDo you trust the contents of this project?\n\nAntigravity CLI requires permission to read, edit, and execute files here.\n\n> Yes, I trust this folder\n  No, exit\n\n  ↑/↓ Navigate · enter Confirm\n         Gemini 4 Neon · high"
+                    }}}),
                     _ => serde_json::json!({"error": {"code": "unexpected", "message": "?"}}),
                 };
                 w.write_all(format!("{reply}\n").as_bytes()).await.unwrap();
@@ -1503,6 +1633,19 @@ mod tests {
         ];
         let (s, _) = herdr_session(&herdr, agent(None), &under_omp, &[], false, &mut ids).await;
         assert_eq!(s.transcript, None);
+        // Before agy's first conversation, Herdr may still call a trust prompt idle.
+        let mut agy = agent(None);
+        agy.agent = "agy".into();
+        let procs = [Proc { pid: 13, ppid: 10, args: "agy".into() }];
+        ids.files.insert("agy:13".into(), (None, Instant::now()));
+        let (s, _) = herdr_session(&herdr, agy.clone(), &procs, &[], false, &mut ids).await;
+        assert_eq!(s.info.status, Status::Blocked);
+        assert_eq!(s.choices.len(), 2);
+        let file = PathBuf::from("/test/brain/00000000-0000-4000-8000-000000000001").join(AGY_LOG);
+        ids.files.insert("agy:13".into(), (Some(file.clone()), Instant::now()));
+        let (s, _) = herdr_session(&herdr, agy, &procs, &[], false, &mut ids).await;
+        assert_eq!(s.transcript, Some((file, Kind::Agy)));
+        assert_eq!(s.info.status, Status::Idle);
         let _ = std::fs::remove_file(&socket);
     }
 }
