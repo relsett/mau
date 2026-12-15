@@ -636,7 +636,7 @@ mod tests {
     fn a_space_works_where_most_of_its_agents_do() {
         assert_eq!(common_folder(["/a", "/b", "/b", ""].into_iter()).as_deref(), Some("/b"));
         assert_eq!(common_folder(["/a", "/b"].into_iter()).as_deref(), Some("/a"));
-        assert_eq!(common_folder(["".into()].into_iter()), None);
+        assert_eq!(common_folder([""].into_iter()), None);
     }
 
     #[tokio::test]
