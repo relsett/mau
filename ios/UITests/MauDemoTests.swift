@@ -643,6 +643,77 @@ final class MauDemoTests: XCTestCase {
         }
     }
 
+    func testCodexAppHistoryRetry() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["MAU_DEMO"] = "1"
+        app.launchEnvironment["MAU_DEMO_OPEN"] = "codex-app:late"
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        let loading = app.descendants(matching: .any)["history-loading"]
+        XCTAssertTrue(loading.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["No messages"].exists)
+        let retry = app.buttons["history-retry"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 12))
+        XCTAssertTrue(app.staticTexts["Couldn't load messages."].exists)
+        retry.tap()
+        XCTAssertTrue(app.staticTexts["History restored"].waitForExistence(timeout: 5))
+        XCTAssertFalse(retry.exists)
+        XCTAssertFalse(loading.exists)
+    }
+
+    func testCodexAppLostStartReply() {
+        continueAfterFailure = false
+        for outcome in ["lost", "uncertain"] {
+            let app = XCUIApplication()
+            app.launchEnvironment["MAU_DEMO"] = "1"
+            app.launchEnvironment["MAU_DEMO_CODEX_APP"] = "only"
+            app.launchEnvironment["MAU_DEMO_START"] = outcome
+            app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+            app.launch()
+            let plus = app.buttons["new-session"]
+            XCTAssertTrue(plus.waitForExistence(timeout: 10))
+            plus.tap()
+            let codex = app.buttons["agent-codex"]
+            XCTAssertTrue(codex.waitForExistence(timeout: 5))
+            codex.tap()
+            let start = app.buttons["start"]
+            XCTAssertTrue(start.waitForExistence(timeout: 5))
+            start.tap()
+            XCTAssertTrue(app.staticTexts["start-error"].waitForExistence(timeout: 5))
+            if outcome == "lost" {
+                XCTAssertTrue(start.isEnabled)
+                start.tap()
+                XCTAssertTrue(app.descendants(matching: .any)["bottom-bar"].waitForExistence(timeout: 5))
+            } else {
+                XCTAssertFalse(start.isEnabled)
+            }
+            app.terminate()
+        }
+    }
+
+    func testCodexAppWithoutCLIOrPlaces() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["MAU_DEMO"] = "1"
+        app.launchEnvironment["MAU_DEMO_CODEX_APP"] = "only"
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        let plus = app.buttons["new-session"]
+        XCTAssertTrue(plus.waitForExistence(timeout: 10))
+        plus.tap()
+        let codex = app.buttons["agent-codex"]
+        XCTAssertTrue(codex.waitForExistence(timeout: 5))
+        codex.tap()
+        XCTAssertFalse(app.buttons["holder-herdr"].exists)
+        XCTAssertFalse(app.buttons["holder-tmux"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["model"].waitForExistence(timeout: 5))
+        let start = app.buttons["start"]
+        XCTAssertTrue(start.isEnabled)
+        start.tap()
+        XCTAssertTrue(app.staticTexts["No messages"].waitForExistence(timeout: 5))
+    }
+
     /// Codex Desktop is a place for Codex, offered only when its models come from the host.
     /// Starting it uses its own models, no Herdr workspace or terminal Codex conversation, and
     /// survives losing it.
@@ -676,11 +747,15 @@ final class MauDemoTests: XCTestCase {
         let terminalPast = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier == 'past-session' AND label CONTAINS 'Migrate settings screen'")).firstMatch
         XCTAssertTrue(terminalPast.waitForExistence(timeout: 5), "no terminal Codex conversation in the demo")
+        let desktopPast = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == 'past-session' AND label CONTAINS 'Desktop changes'")).firstMatch
+        XCTAssertFalse(desktopPast.exists)
         func shown(_ e: XCUIElement) -> String { "\(e.label) \(e.value as? String ?? "")" }
         inApp.tap()
         XCTAssertTrue(inApp.isSelected, "the Codex app is not picked")
         XCTAssertTrue(place.waitForNonExistence(timeout: 5), "a space for the Codex app")
         XCTAssertTrue(terminalPast.waitForNonExistence(timeout: 5), "terminal Codex conversation offered under Codex app")
+        XCTAssertTrue(desktopPast.waitForExistence(timeout: 5))
         // Claude has no Codex app; back on Codex it is picked still.
         app.buttons["agent-claude"].tap()
         XCTAssertTrue(inApp.waitForNonExistence(timeout: 5), "Claude in the Codex app")
@@ -708,12 +783,27 @@ final class MauDemoTests: XCTestCase {
         app.buttons["tab-recent"].tap()
         let created = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier == 'session-row' AND label CONTAINS 'mau · Codex'")).firstMatch
-        let labels = app.descendants(matching: .any).matching(identifier: "session-row").allElementsBoundByIndex.map(\.label)
-        XCTAssertTrue(created.waitForExistence(timeout: 5), "the new session is not listed: \(labels)")
+        // A new, idle thread is first in Others, below the three active sections.
+        // List only exposes the row to XCTest once it scrolls into view.
+        if !created.waitForExistence(timeout: 2) { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(created.waitForExistence(timeout: 5), "the new session is not listed in Recent")
         app.buttons["tab-codex-app"].tap()
         let holderRow = app.descendants(matching: .any).matching(identifier: "session-row").firstMatch
         XCTAssertTrue(holderRow.waitForExistence(timeout: 5), "the new session is not under the Codex app holder")
         XCTAssertTrue(holderRow.label.contains("Codex"), "wrong holder row: \(holderRow.label)")
+
+        // Starting from Desktop still picks Codex if the last sheet picked another agent.
+        plus.tap()
+        let claude = app.buttons["agent-claude"]
+        XCTAssertTrue(claude.waitForExistence(timeout: 5))
+        claude.tap()
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(claude.waitForNonExistence(timeout: 5))
+        plus.tap()
+        XCTAssertTrue(inApp.waitForExistence(timeout: 5))
+        XCTAssertTrue(codex.isSelected && inApp.isSelected)
+        codex.tap()
+        app.buttons["Cancel"].tap()
 
         // The place is remembered, but a computer without Codex Desktop does not list it: Codex
         // starts where the computer has room.

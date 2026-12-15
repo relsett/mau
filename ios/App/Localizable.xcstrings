@@ -643,6 +643,26 @@
         }
       }
     },
+    "Check the thread in Codex.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Проверьте тред в Codex."
+          }
+        }
+      }
+    },
+    "Couldn't load messages.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось загрузить сообщения."
+          }
+        }
+      }
+    },
     "Couldn't record.": {
       "localizations": {
         "ru": {

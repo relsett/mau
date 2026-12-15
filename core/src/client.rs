@@ -548,15 +548,16 @@ impl Mau {
     /// `space_name`: the name of the space made for it, when `space` is "new".
     #[allow(clippy::too_many_arguments)]
     pub async fn new_session(&self, agent: String, cwd: String, prompt: Option<String>, resume: Option<String>, space: Option<String>, model: Option<String>, holder: Option<String>, space_name: Option<String>) -> Result<String> {
-        let inner = self.inner.clone();
-        // Retried across reconnects: the token makes the Mac answer a repeat with the session
-        // it already started.
         let token = format!("{:016x}{:08x}", unix_nanos() as u64, std::process::id() ^ rand_u32());
-        let req = Request::NewSession { agent, cwd, prompt, resume, token: Some(token), space, model, holder, space_name };
-        match spawn(async move { inner.request_retrying(req, NEW_SESSION_GIVE_UP).await }).await? {
-            Reply::Created { id } => Ok(id),
-            other => Err(unexpected(other)),
-        }
+        self.create(Request::NewSession { agent, cwd, prompt, resume, token: Some(token), space, model, holder, space_name }).await
+    }
+
+    /// The sheet keeps its token across a manual retry after a lost reply.
+    pub async fn new_codex_session(&self, cwd: String, model: Option<String>, token: String) -> Result<String> {
+        self.create(Request::NewSession {
+            agent: "codex-app".into(), cwd, model, token: Some(token),
+            prompt: None, resume: None, space: None, holder: None, space_name: None,
+        }).await
     }
 
     /// Conversations on the Mac that no pane runs now, newest first.
@@ -725,6 +726,14 @@ impl Mau {
 }
 
 impl Mau {
+    async fn create(&self, req: Request) -> Result<String> {
+        let inner = self.inner.clone();
+        match spawn(async move { inner.request_retrying(req, NEW_SESSION_GIVE_UP).await }).await? {
+            Reply::Created { id } => Ok(id),
+            other => Err(unexpected(other)),
+        }
+    }
+
     /// One request, one attempt, on our runtime.
     async fn ask(&self, req: Request) -> Result<Reply> {
         let inner = self.inner.clone();

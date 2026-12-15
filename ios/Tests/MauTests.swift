@@ -35,7 +35,7 @@ final class FakeBackend: Backend {
     func places() async throws -> Places { Places(spaces: [], starts: nil, makes: nil) }
     func dir(_ path: String) async throws -> Dir { Dir(path: path, children: []) }
     func recent() async throws -> [PastSession] { [] }
-    func newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, holder: String?, spaceName: String?, host: String?) async throws -> String { "new" }
+    func newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, holder: String?, spaceName: String?, host: String?, desktopToken: String?) async throws -> String { "new" }
     func registerLive(token: String, start: Bool) async throws {}
     func modelInfo(_ name: String) async throws -> ModelInfo { throw MauError.Unreachable }
     func fetchModelFile(_ name: String, path: String, offset: UInt64, dest: String, progress: CopyProgress) async throws -> UInt64 { 0 }
@@ -67,6 +67,64 @@ private func step(_ idx: UInt64, running: Bool) -> ChatItem {
 
 @MainActor
 final class SessionStoreTests: XCTestCase {
+    func testDesktopRetryBelongsToOneStart() {
+        let start = NewSessionView.DesktopStart(host: nil, folder: "/project", model: "model")
+        XCTAssertTrue(start.matches(nil, "/project", "model"))
+        XCTAssertFalse(start.matches("other", "/project", "model"))
+        XCTAssertFalse(start.matches(nil, "/other", "model"))
+        XCTAssertFalse(start.matches(nil, "/project", "other"))
+        XCTAssertTrue(NewSessionView.DesktopStart.unconfirmed("Codex app-server request thread/unsubscribe timed out"))
+        XCTAssertTrue(NewSessionView.DesktopStart.unconfirmed("Codex app-server disconnected during thread/start"))
+        XCTAssertFalse(NewSessionView.DesktopStart.unconfirmed("Invalid model name"))
+    }
+
+    func testDesktopHistoryIsIndependentOfStatusAndWake() {
+        let s = SessionStore(id: HostID.qualify("codex-app:one", host: "1234567890abcdef"), storage: nil)
+        s.beginHistory()
+        s.apply([.state(.working, [], nil, nil, nil), .meta(Meta(model: nil, contextPct: nil, limits: [], plan: [], background: [], mode: nil))])
+        s.fresh = true
+        XCTAssertEqual(s.desktopHistory, .loading(0))
+        s.historyTimedOut(0)
+        XCTAssertEqual(s.desktopHistory, .failed)
+        // The slow watch can still recover on its own.
+        s.apply([.chat([msg(0, .assistant, "loaded")], true, "key", 1)])
+        XCTAssertEqual(s.desktopHistory, .ready)
+        s.generation += 1
+        s.beginHistory()
+        s.historyTimedOut(1)
+        XCTAssertEqual(s.desktopHistory, .ready)
+        s.apply([.chat([], false, "key", 1)])
+        XCTAssertEqual(s.items.map(\.text), ["loaded"])
+    }
+
+    func testDesktopHistoryRetryAndConfirmedEmptyChat() {
+        let s = SessionStore(id: "codex-app:two", storage: nil)
+        s.beginHistory()
+        s.generation += 1
+        s.beginHistory()
+        s.historyTimedOut(0)
+        XCTAssertEqual(s.desktopHistory, .loading(1))
+        s.apply([.chat([], true, nil, 0)])
+        s.historyTimedOut(1)
+        XCTAssertEqual(s.desktopHistory, .ready)
+        s.apply([.gone])
+        XCTAssertNil(s.desktopHistory)
+    }
+
+    func testDesktopHistoryLeavesOtherChatsAndNewThreadsAlone() {
+        for id in ["herdr:w:p", "tmux:%1", "codex-app:three#sub"] {
+            let s = SessionStore(id: id, storage: nil)
+            s.beginHistory()
+            XCTAssertNil(s.desktopHistory)
+        }
+        let s = SessionStore(id: "codex-app:new", storage: nil)
+        s.newDesktopThread()
+        s.beginHistory()
+        XCTAssertEqual(s.desktopHistory, .new)
+        s.apply([.chat([msg(0, .user, "first")], false, "key", 1)])
+        XCTAssertEqual(s.desktopHistory, .ready)
+    }
+
     func testQuestionTapUsesTheCurrentState() {
         let s = SessionStore(id: "s", storage: nil)
         s.checkQuestion = true
@@ -549,6 +607,18 @@ final class MacStorageTests: XCTestCase {
     }
 
     private func outbox(_ o: Outgoing) -> Data { try! JSONEncoder().encode([o]) }
+
+    func testEmptyDesktopResetReplacesTheCachedConversation() {
+        let chat = SessionStore(id: "codex-app:reset", storage: storage)
+        chat.apply([.chat([msg(0, .assistant, "old")], true, "key", 1)])
+        chat.saveChat()
+        XCTAssertEqual(SessionStore(id: chat.id, storage: storage).items.count, 1)
+        chat.apply([.chat([], true, "key", 0)])
+        chat.saveChat()
+        let reopened = SessionStore(id: chat.id, storage: storage)
+        XCTAssertTrue(reopened.items.isEmpty)
+        XCTAssertEqual(reopened.chatFrom, 0)
+    }
 
     func testEndedSessionsLoseTheirDataAfterTheGracePeriod() {
         storage.setDraft("draft a", for: "tmux:%1")

@@ -57,7 +57,7 @@ struct ChatView: View {
 
     var body: some View {
         let blocks = store.blocks
-        let empty = blocks.isEmpty && !working && store.outbox.isEmpty
+        let empty = blocks.isEmpty && store.outbox.isEmpty && (!working || store.desktopHistory != nil)
         let start = from.flatMap { f in blocks.firstIndex { $0.id >= f } } ?? max(0, blocks.count - Self.page)
         // One scroll view whatever the chat holds: the controls under it are not built anew (the
         // field would lose its focus and its text) when the first message comes or goes.
@@ -87,7 +87,7 @@ struct ChatView: View {
             .solidEdges(.top)
             .modifier(TrackBottom(atBottom: $atBottom, pinned: $pinned, busy: $busy, jumps: jumps) { follow(proxy) })
             .onAppear {
-                AppModel.trace("chat open \(store.id) blocks=\(blocks.count) start=\(start) outbox=\(store.outbox.count) working=\(working)")
+                AppModel.trace("chat open blocks=\(blocks.count) start=\(start) outbox=\(store.outbox.count) working=\(working)")
                 mark(blocks)
                 proxy.scrollTo(Self.bottomID, anchor: .bottom)
             }
@@ -95,7 +95,10 @@ struct ChatView: View {
                 try? await Task.sleep(for: .seconds(1))
                 settled = true
             }
-            .onChange(of: blocks.isEmpty) { mark(blocks) }
+            .onChange(of: blocks.isEmpty) {
+                if !blocks.isEmpty { AppModel.trace("chat blocks visible") }
+                mark(blocks)
+            }
             .overlay {
                 if empty { placeholder }
             }
@@ -139,6 +142,9 @@ struct ChatView: View {
         ForEach(blocks[start...]) { block in
             blockRow(block, last: block.id == blocks.last?.id)
         }
+        if blocks.isEmpty && !store.outbox.isEmpty && store.desktopHistory?.pending == true {
+            placeholder
+        }
         ForEach(store.outbox) { o in
             // Its copy from the transcript takes its place without a fade.
             OutgoingBubble(item: o, store: store)
@@ -160,16 +166,31 @@ struct ChatView: View {
     /// Nothing to show yet: loading, an empty chat, or a session without one.
     @ViewBuilder private var placeholder: some View {
         Group {
-            if hasChat && !store.fresh && !store.gone {
+            if case .loading(let watch) = store.desktopHistory {
                 Loader(size: 26)
-            } else if hasChat || canChat {
+                    .accessibilityIdentifier("history-loading")
+                    .task(id: watch) {
+                        do { try await Task.sleep(for: .seconds(8)) } catch { return }
+                        store.historyTimedOut(watch)
+                    }
+            } else if store.desktopHistory == .failed {
+                VStack(spacing: 12) {
+                    Text("Couldn't load messages.")
+                        .foregroundStyle(.secondary)
+                    Button("Retry") { model.retryHistory(store) }
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("history-retry")
+                }
+            } else if store.desktopHistory == nil && hasChat && !store.fresh && !store.gone {
+                Loader(size: 26)
+            } else if store.desktopHistory != nil || hasChat || canChat {
                 ContentUnavailableView("No messages", systemImage: "bubble.left.and.bubble.right")
             } else {
                 ContentUnavailableView("No chat", systemImage: "bubble.left.and.bubble.right")
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .allowsHitTesting(false)
+        .allowsHitTesting(store.desktopHistory == .failed)
     }
 
     /// The first row to draw, once there are any: held by id from then on.

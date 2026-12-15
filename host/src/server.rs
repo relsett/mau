@@ -543,6 +543,14 @@ async fn one_reply(server: &Server, phone: &str, req: Request, recv: &mut RecvSt
                 }
                 None => start().await,
             };
+            // The token may refer to a previous attempt. Never confirm a Desktop ID
+            // that cannot be watched or sent to, even on a retry after a lost reply.
+            let r = r.and_then(|id| {
+                if id.starts_with("codex-app:") && server.reg.backends.codex_app.as_ref().and_then(|app| app.thread(&id)).is_none() {
+                    anyhow::bail!(crate::codex_app::UNCONFIRMED_START);
+                }
+                Ok(id)
+            });
             reply_with(r, |id| {
                 server.push.from_phone(&id);
                 Reply::Created { id }
@@ -630,7 +638,8 @@ async fn recent(server: &Server) -> Vec<proto::PastSession> {
         .iter()
         .filter_map(|s| s.transcript.as_ref().map(|(p, _)| sessions::transcript_stem(p)))
         .collect();
-    let list = blocking(|| transcript::recent(80)).await.unwrap_or_default();
+    let desktop = server.reg.backends.codex_app.is_some();
+    let list = blocking(move || transcript::recent(80, desktop)).await.unwrap_or_default();
     list.into_iter().filter(|p| !open.iter().any(|o| o.ends_with(&p.id))).take(40).collect()
 }
 
@@ -1288,8 +1297,8 @@ async fn new_session(server: &Server, agent: &str, cwd: &str, prompt: Option<Str
     if agent == "codex-app" || holder == Some(sessions::Backend::CodexApp.name()) {
         anyhow::ensure!(matches!(agent, "codex" | "codex-app"), "the Codex app runs only Codex");
         let app = server.reg.backends.codex_app.as_ref().ok_or_else(|| anyhow!("Codex app is not connected"))?;
-        let id = app.new_session(cwd, prompt, model, resume, token).await?;
-        return wait_for_session(server, id).await;
+        // The Desktop catalog is available directly to Registry::get before a scan.
+        return app.new_session(cwd, prompt, model, resume, token).await;
     }
     let args = agent_args(agent, prompt, resume, model.as_deref())?;
     let base = sessions::folder(cwd).chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect::<String>();
@@ -1556,7 +1565,7 @@ impl ChatFeed {
         &mut self,
         transcripts: &Transcripts,
         (path, kind, sub): (&Path, Kind, bool),
-        send: &mut SendStream,
+        send: &mut (impl tokio::io::AsyncWrite + Unpin),
         extra: impl FnOnce(&Tail, bool) -> X + Send + 'static,
     ) -> Result<(bool, X)> {
         let key = transcript_key(path);
@@ -1570,35 +1579,36 @@ impl ChatFeed {
             self.first = true;
         }
         let (first, generation, from, stamp) = (self.first, self.generation, self.from, self.stamp);
-        let (restart, generation, stamp, items, x) = transcripts
+        let (snapshot, x) = transcripts
             .read(path, kind, sub, move |t| {
+                // Keep the cursor and the phone's cache until the file is readable.
+                if !t.readable {
+                    return (None, extra(t, false));
+                }
                 // Rewritten in place: a new transcript as far as the phone is concerned.
-                let restart = !first && t.generation != generation;
+                let restart = if first { from > t.len() as u64 } else { t.generation != generation };
                 let (from, stamp) = if restart { (0, 0) } else if first { (from, 0) } else { (from, stamp) };
                 // Opened from scratch: only the latest items.
                 let from = if (first || restart) && from == 0 { t.len().saturating_sub(CHAT_INITIAL) as u64 } else { from };
                 let items = t.since(from, stamp);
                 let x = extra(t, !items.is_empty());
-                (restart, t.generation, t.stamp(), items, x)
+                (Some((restart, t.generation, t.stamp(), items)), x)
             })
             .await;
+        let Some((restart, generation, stamp, items)) = snapshot else { return Ok((false, x)) };
         if restart {
             self.from = 0;
             self.first = true;
         }
         (self.generation, self.stamp) = (generation, stamp);
         // Reading a transcript from its start replaces whatever the phone holds.
-        let mut reset = self.first && self.from == 0;
-        let mut with_key = self.first.then(|| key.clone());
+        let fresh = !items.is_empty();
+        // An empty non-reset batch acknowledges a matching cache with no changes.
+        if self.first || fresh {
+            proto::write_chat(send, items, self.first && self.from == 0, self.first.then_some(key)).await?;
+        }
         self.first = false;
-        if items.is_empty() && reset {
-            proto::write(send, &Event::Chat { items: vec![], reset, key: with_key.take() }).await?;
-        }
-        for chunk in items.chunks(200) {
-            proto::write(send, &Event::Chat { items: chunk.to_vec(), reset, key: with_key.take() }).await?;
-            reset = false;
-        }
-        Ok((!items.is_empty(), x))
+        Ok((fresh, x))
     }
 }
 
@@ -1659,12 +1669,23 @@ async fn watch_loop(server: &Server, id: &str, chat_from: u64, chat_key: Option<
         }
         tokio::time::sleep(Duration::from_millis(300)).await;
     };
-    if s.backend == sessions::Backend::CodexApp
-        && let Some(app) = &server.reg.backends.codex_app
-        && let Err(e) = app.replay(&s.pane).await
-    {
-        eprintln!("codex app replay: {e:#}");
+    let desktop = server.reg.backends.codex_app.as_ref().filter(|_| s.backend == sessions::Backend::CodexApp);
+    let debug = desktop.is_some() && std::env::var_os("MAU_DEBUG").is_some();
+    if debug {
+        eprintln!("codex-app: registry {} ms", started.elapsed().as_millis());
     }
+    let mut viewed = Instant::now();
+    if let Some(app) = desktop {
+        app.viewing(&s.pane);
+        // Asking for approvals must not block local history or die with the watch.
+        app.request_replay(&s.pane);
+        if chat_from == 0 && app.is_new_empty(&s.pane) {
+            // An acknowledged new thread has no rollout until the first message.
+            proto::write_chat(send, vec![], true, None).await?;
+        }
+    }
+    let mut replay_requested = Instant::now();
+    let mut path_requested = None;
     let mut lines: Vec<Line> = Vec::new();
     let mut last_text = String::new();
     let mut state: Option<SentState> = None;
@@ -1686,6 +1707,28 @@ async fn watch_loop(server: &Server, id: &str, chat_from: u64, chat_key: Option<
                 }
             }
         }
+        if let Some(app) = desktop {
+            if viewed.elapsed() >= Duration::from_secs(60) {
+                app.viewing(&s.pane);
+                viewed = Instant::now();
+            }
+            // Desktop can ask for approval after the phone has already opened it.
+            if s.info.status == Status::Blocked && s.form.is_none() && s.choices.is_empty()
+                && replay_requested.elapsed() >= Duration::from_secs(5)
+            {
+                app.request_replay(&s.pane);
+                replay_requested = Instant::now();
+            }
+            // A draft becomes a real conversation during this same watch. Try
+            // again after a missed read, without an RPC on every 200 ms tick.
+            if s.transcript.is_none()
+                && path_requested.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(30))
+                && !app.is_new_empty(&s.pane)
+            {
+                app.request_path(&s.pane);
+                path_requested = Some(Instant::now());
+            }
+        }
         // Chat, and the form Claude waits on.
         let mut form = None;
         if let Some((path, kind)) = &s.transcript {
@@ -1693,11 +1736,15 @@ async fn watch_loop(server: &Server, id: &str, chat_from: u64, chat_key: Option<
             // status line's numbers.
             let due = meta.is_none() || meta_at.elapsed() > Duration::from_secs(3);
             let (kind, stem) = (*kind, sessions::transcript_stem(path));
-            let (_, (fresh_meta, ask)) = feed
+            let first_read = (debug && feed.first).then(Instant::now);
+            let (changed, (fresh_meta, ask)) = feed
                 .pump(&server.reg.transcripts, (path, kind, false), send, move |t, fresh| {
                     ((fresh || due).then(|| crate::meta::meta(kind, &stem, &t.meta)), t.ask().cloned())
                 })
                 .await?;
+            if let Some(read) = first_read.filter(|_| !feed.first) {
+                eprintln!("codex-app: chat {} ms, read and send {} ms changed={changed}", started.elapsed().as_millis(), read.elapsed().as_millis());
+            }
             form = if s.backend == sessions::Backend::CodexApp { s.form.clone() } else { ask };
             if let Some(mut now) = fresh_meta {
                 meta_at = Instant::now();
@@ -1805,6 +1852,44 @@ mod tests {
         assert!(super::cursor_walk(0, &three).is_err());
         assert_eq!(super::cursor_walk(9, &[]).unwrap(), ("Down", 8));
         assert!(super::cursor_walk(1_000_000, &[]).is_err(), "no million presses");
+    }
+
+    #[tokio::test]
+    async fn a_missing_rollout_is_not_an_empty_snapshot() {
+        use super::{ChatFeed, Event, Kind, Transcripts, proto, transcript_key};
+        let path = std::env::temp_dir().join(format!("mau-late-rollout-{}.jsonl", std::process::id()));
+        let transcripts = Transcripts::default();
+        let source = (path.as_path(), Kind::Codex, false);
+        let mut feed = ChatFeed::new(0, None);
+        let mut wire = vec![];
+        feed.pump(&transcripts, source, &mut wire, |_, _| ()).await.unwrap();
+        assert!(wire.is_empty());
+        let line = r#"{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","content":[{"text":"answer"}]}}}"#;
+        std::fs::write(&path, format!("{line}\n").repeat(450)).unwrap();
+        feed.pump(&transcripts, source, &mut wire, |_, _| ()).await.unwrap();
+        let mut stream = &wire[..];
+        for i in [50, 250] {
+            let Some(Event::Chat { items, reset, key }) = proto::read(&mut stream).await.unwrap() else { panic!() };
+            assert_eq!((items.len(), items[0].idx, reset, key.is_some()), (200, i, i == 50, i == 50));
+        }
+        assert!(stream.is_empty());
+        let mut resumed = ChatFeed::new(450, Some(transcript_key(&path)));
+        wire.clear();
+        for _ in 0..2 {
+            resumed.pump(&transcripts, source, &mut wire, |_, _| ()).await.unwrap();
+        }
+        let mut stream = &wire[..];
+        let Some(Event::Chat { items, reset: false, key: Some(_) }) = proto::read(&mut stream).await.unwrap() else { panic!() };
+        assert!(items.is_empty() && stream.is_empty(), "acknowledge a matching cache once");
+
+        // The same path was rewritten while the phone was away.
+        std::fs::write(&path, format!("{line}\n").repeat(2)).unwrap();
+        let mut stale = ChatFeed::new(450, Some(transcript_key(&path)));
+        wire.clear();
+        stale.pump(&transcripts, source, &mut wire, |_, _| ()).await.unwrap();
+        let Some(Event::Chat { items, reset: true, .. }) = proto::read(&mut &wire[..]).await.unwrap() else { panic!() };
+        assert_eq!(items.len(), 2);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[tokio::test]

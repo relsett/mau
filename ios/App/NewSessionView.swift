@@ -26,6 +26,7 @@ struct NewSessionView: View {
 
     /// The agent last started; the computer's first when it has not that one.
     @AppStorage("newSessionAgent") private var savedAgent = ""
+    @State private var pickedAgent = false
     @State private var folders: [String]?
     @State private var spaces: [Space] = []
     /// The holders a session can start in now; nil from a computer before them, which picks.
@@ -55,6 +56,28 @@ struct NewSessionView: View {
     @State private var loadFailed: String?
     /// The folder picked by hand; nil: the space's own.
     @State private var folder: String?
+    // A transport timeout can leave a created thread on the Mac. Retry the same
+    // request only while the sheet still names that computer, folder and model.
+    struct DesktopStart {
+        let host: String?
+        let folder: String
+        let model: String
+        let token = UUID().uuidString
+        var uncertain = false
+
+        static func unconfirmed(_ reason: String) -> Bool {
+            // Older hosts could fail after getting an ID but before acknowledging it.
+            reason == "Codex did not confirm the new thread."
+                || reason.contains("thread/unsubscribe") || reason.contains("thread/start")
+                || reason == "Codex app-server disconnected"
+        }
+
+        func matches(_ host: String?, _ folder: String?, _ model: String) -> Bool {
+            self.host == host && self.folder == folder && self.model == model
+        }
+    }
+
+    @State private var desktopStart: DesktopStart?
     @State private var starting = false
     /// Why the last Start did not start a session.
     @State private var startFailed: String?
@@ -84,7 +107,10 @@ struct NewSessionView: View {
                 }
                 Section {
                     VStack(spacing: 10) {
-                        Segments(items: pickable.map { ($0.id, Catalog.shared.word($0.name)) }, selection: agent, tag: "agent") { savedAgent = $0 }
+                        Segments(items: pickable.map { ($0.id, Catalog.shared.word($0.name)) }, selection: agent, tag: "agent") {
+                            savedAgent = $0
+                            pickedAgent = true
+                        }
                         if let place, places.count > 1 {
                             Segments(items: places.map { ($0, placeName($0)) }, selection: place.holder, tag: "holder") { pick(Place(holder: $0)) }
                         }
@@ -167,7 +193,7 @@ struct NewSessionView: View {
                             }
                             .buttonStyle(.plain)
                             // One at a time: two taps made two sessions.
-                            .disabled(resuming != nil || starting || !placed)
+                            .disabled(resuming != nil || starting || !placeReady)
                             .accessibilityIdentifier("past-session")
                         }
                     }
@@ -250,16 +276,35 @@ struct NewSessionView: View {
     private var agents: [AgentSpec] { Catalog.shared.starting(on: chosenHost) }
 
     /// The agents to pick from: the Codex app is a place for Codex, picked on the switch below.
-    private var pickable: [AgentSpec] { agents.filter { $0.id != Self.codexApp } }
+    private var pickable: [(id: String, name: String)] {
+        let terminal = agents.contains { $0.id == "codex" }
+        return agents.compactMap { spec in
+            if spec.id != Self.codexApp { return (spec.id, spec.name) }
+            // Desktop brings its own Codex, even on a Mac without the CLI.
+            return terminal ? nil : ("codex", "agent.codex")
+        }
+    }
 
     /// Codex picked in the Codex app before it was a place is Codex.
     private var agent: String {
+        // The Desktop tab only has one agent, even if the last start was Claude.
+        if !pickedAgent, chosenHost == preset.host, preset.holder == Self.codexApp,
+           agents.contains(where: { $0.id == Self.codexApp }) { return "codex" }
         let want = savedAgent == Self.codexApp ? "codex" : savedAgent
         return pickable.contains { $0.id == want } ? want : pickable.first?.id ?? want
     }
 
     /// The agent the computer is asked for: Codex in the Codex app is its own.
     private var started: String { place?.holder == Self.codexApp ? Self.codexApp : agent }
+
+    // Until Places arrives a saved terminal holder can be missing from the
+    // switch. Never start in Desktop just because it temporarily comes first.
+    private var placeReady: Bool {
+        if placed { return true }
+        guard started == Self.codexApp else { return false }
+        let requested = picked?.holder ?? (chosenHost == preset.host ? preset.holder : nil)
+        return requested == Self.codexApp || !agents.contains { $0.id == "codex" }
+    }
 
     private var modelsHere: [AgentModel] { agents.first { $0.id == started }?.models ?? [] }
 
@@ -305,7 +350,8 @@ struct NewSessionView: View {
         let list = (starts ?? [spaces.isEmpty ? "" : "herdr"]).enumerated().sorted { a, b in
             (order.firstIndex(of: a.element) ?? order.count + a.offset) < (order.firstIndex(of: b.element) ?? order.count + b.offset)
         }.map(\.element)
-        return agent == "codex" && agents.contains { $0.id == Self.codexApp } ? [Self.codexApp] + list : list
+        guard agent == "codex", agents.contains(where: { $0.id == Self.codexApp }) else { return list }
+        return agents.contains { $0.id == "codex" } ? [Self.codexApp] + list : [Self.codexApp]
     }
 
     /// Where it starts. The holder: picked on the switch, else the preset's (its tab or group),
@@ -411,9 +457,19 @@ struct NewSessionView: View {
         }
     }
 
+    private var uncertain: Bool {
+        started == Self.codexApp && desktopStart?.uncertain == true
+            && desktopStart?.matches(chosenHost, shownFolder, modelBinding.wrappedValue) == true
+    }
+
     private var startButton: some View {
         VStack(spacing: 6) {
-            if let startFailed {
+            if uncertain {
+                Text("Check the thread in Codex.")
+                    .font(.footnote)
+                    .foregroundStyle(Palette.danger)
+                    .accessibilityIdentifier("start-error")
+            } else if let startFailed {
                 Text(verbatim: startFailed)
                     .font(.footnote)
                     .foregroundStyle(Palette.danger)
@@ -430,7 +486,7 @@ struct NewSessionView: View {
             }
             .glassButton(prominent: true)
             // Not while a past conversation is being picked up: that would make two sessions.
-            .disabled(shownFolder == nil || !placed || agent.isEmpty || starting || resuming != nil)
+            .disabled(uncertain || shownFolder == nil || !placeReady || agent.isEmpty || starting || resuming != nil)
             .accessibilityIdentifier("start")
         }
         .padding(.horizontal)
@@ -507,13 +563,13 @@ struct NewSessionView: View {
 
     /// Picks a past conversation up where it was: in its own folder, in the place shown.
     private func resume(_ p: PastSession) {
-        guard resuming == nil, !starting else { return }
+        guard resuming == nil, !starting, placeReady, p.agent == started else { return }
+        let (place, asked, host) = (place, asked, chosenHost)
         resuming = p.id
         resumeFailed = nil
         Task {
             do {
-                let (place, asked) = (place, asked)
-                let id = try await model.newSession(agent: p.agent, cwd: p.cwd, prompt: nil, resume: p.id, space: asked.space, holder: asked.holder, spaceName: asked.name, host: chosenHost)
+                let id = try await model.newSession(agent: p.agent, cwd: p.cwd, prompt: nil, resume: p.id, space: asked.space, holder: asked.holder, spaceName: asked.name, host: host)
                 remember(place, session: id)
                 resuming = nil
                 onStart(id)
@@ -525,20 +581,33 @@ struct NewSessionView: View {
     }
 
     private func start() {
-        guard let folder = shownFolder, !starting, resuming == nil else { return }
+        guard let folder = shownFolder, !starting, resuming == nil, placeReady, !uncertain else { return }
+        // Places can arrive between the tap and the task. Use exactly what was shown.
+        let (place, asked, started, host) = (place, asked, started, chosenHost)
+        let chosen = modelBinding.wrappedValue
+        if started == Self.codexApp, desktopStart?.matches(host, folder, chosen) != true {
+            desktopStart = DesktopStart(host: host, folder: folder, model: chosen)
+        }
+        let token = started == Self.codexApp ? desktopStart?.token : nil
         starting = true
         startFailed = nil
         Task {
             do {
-                let chosen = modelBinding.wrappedValue
-                let (place, asked) = (place, asked)
                 let id = try await model.newSession(agent: started, cwd: folder, prompt: nil, space: asked.space,
-                                                    model: chosen.isEmpty ? nil : chosen, holder: asked.holder, spaceName: asked.name, host: chosenHost)
+                                                    model: chosen.isEmpty ? nil : chosen, holder: asked.holder, spaceName: asked.name, host: host, desktopToken: token)
                 remember(place, session: id)
                 starting = false
                 onStart(id)
             } catch {
                 starting = false
+                if token != nil, case MauError.Rejected(let reason) = error {
+                    if DesktopStart.unconfirmed(reason) {
+                        desktopStart?.uncertain = true
+                        return
+                    }
+                    // The Mac caches definitive refusals under the original token.
+                    desktopStart = nil
+                }
                 startFailed = error.userMessage
             }
         }

@@ -9,6 +9,9 @@ import UserNotifications
 @MainActor
 final class DemoBackend: Backend {
     private let list: SessionList
+    #if DEBUG
+    private var lostStart: String?
+    #endif
 
     init(list: SessionList) {
         self.list = list
@@ -18,6 +21,15 @@ final class DemoBackend: Backend {
         #if DEBUG
         // MAU_DEMO_MANY: a row above the open chat disappears while the list is away.
         if store.id.hasPrefix("demo:many"), store.id != "demo:many1" { list.remove("demo:many1") }
+        // Status arrives first. Only the second watch gets a transcript.
+        if store.id == "codex-app:late" {
+            if store.generation == 1 {
+                store.apply([.state(.working, [], nil, nil, nil)])
+            } else {
+                let item = ChatItem(idx: 0, role: .assistant, text: "History restored", detail: nil, atMs: AppModel.nowMs, tool: nil, clipped: false)
+                store.apply([.chat([item], true, "demo", 1), .state(.idle, [], nil, nil, nil)])
+            }
+        }
         #endif
         return nil
     }
@@ -95,9 +107,10 @@ final class DemoBackend: Backend {
     func capabilities(on host: String?) async throws -> Capabilities { Demo.capabilities }
 
     func places() async throws -> Places {
-        Places(spaces: [Space(id: "w1", name: "Mau", number: 1, holder: "herdr", folder: "/Users/me/src/mau"),
-                        Space(id: "w2", name: Demo.t("Notes", "Заметки"), number: 2, holder: "herdr", folder: "/Users/me/notes")],
-               starts: ["herdr", "tmux"], makes: ["herdr"])
+        if ProcessInfo.processInfo.environment["MAU_DEMO_CODEX_APP"] == "only" { try await Task.sleep(for: .seconds(20)) }
+        return Places(spaces: [Space(id: "w1", name: "Mau", number: 1, holder: "herdr", folder: "/Users/me/src/mau"),
+                               Space(id: "w2", name: Demo.t("Notes", "Заметки"), number: 2, holder: "herdr", folder: "/Users/me/notes")],
+                      starts: ["herdr", "tmux"], makes: ["herdr"])
     }
     func dir(_ path: String) async throws -> Dir { Dir(path: path.isEmpty ? "/Users/me" : path, children: ["notes", "src"]) }
 
@@ -107,13 +120,27 @@ final class DemoBackend: Backend {
         let now = AppModel.nowMs
         return [
             PastSession(agent: "claude", id: "a1", cwd: "/Users/me/src/mau", title: Demo.t("Fix flaky login test on CI", "Нестабильный тест логина на CI"), lastMs: now - 3_600_000),
+            PastSession(agent: "codex-app", id: "d1", cwd: "/Users/me/src/mau", title: Demo.t("Desktop changes", "Изменения в приложении"), lastMs: now - 7_200_000),
             PastSession(agent: "codex", id: "b2", cwd: "/Users/me/src/website", title: Demo.t("Migrate settings screen", "Перевести экран настроек"), lastMs: now - 86_400_000),
         ]
     }
 
-    func newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, holder: String?, spaceName: String?, host: String?) async throws -> String {
+    func newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, holder: String?, spaceName: String?, host: String?, desktopToken: String?) async throws -> String {
         let id = "demo:\(UUID().uuidString.prefix(4))"
         if agent == "codex-app" {
+            #if DEBUG
+            switch ProcessInfo.processInfo.environment["MAU_DEMO_START"] {
+            case "lost":
+                guard let desktopToken else { throw MauError.Failed(message: "Missing token") }
+                if lostStart == nil {
+                    lostStart = desktopToken
+                    throw MauError.TimedOut
+                }
+                guard lostStart == desktopToken else { throw MauError.Failed(message: "Second start") }
+            case "uncertain": throw MauError.Rejected(message: "Codex did not confirm the new thread.")
+            default: break
+            }
+            #endif
             let now = AppModel.nowMs
             let info = SessionInfo(id: id, backend: "codex-app", agent: "codex", title: Format.folder(cwd), cwd: cwd,
                                    status: prompt?.isEmpty == false ? .working : .idle, activityMs: now, hasChat: false,
@@ -313,7 +340,8 @@ enum Demo {
         }
         let codexCommands = ["/compact", "/new", "/model", "/approvals", "/review", "/status", "/init"]
         // A Mac with Codex Desktop (`MAU_DEMO_CODEX_APP=1`, the UI tests): New Session can start there.
-        let codexApp = ProcessInfo.processInfo.environment["MAU_DEMO_CODEX_APP"] == "1"
+        let desktop = ProcessInfo.processInfo.environment["MAU_DEMO_CODEX_APP"]
+        let codexApp = desktop == "1" || desktop == "only"
             ? [agent("codex-app", [("gpt-6-app", "GPT-6-App")], switchModel: "/model {}", idleOnly: true,
                      effort: "/model --reasoning={}", compact: true, commands: codexCommands)]
             : []
@@ -324,7 +352,7 @@ enum Demo {
                       commands: ["/compact", "/clear", "/context", "/model", "/effort", "/review", "/init", "/cost"]),
                 agent("codex", [("gpt-6-astra", "GPT-6-Astra"), ("gpt-6-sol", "GPT-6-Sol")], switchModel: "/model {}", idleOnly: true,
                       effort: "/model --reasoning={}", compact: true, commands: codexCommands),
-            ] + codexApp + [
+            ].filter { desktop != "only" || $0.id != "codex" } + codexApp + [
                 agent("omp", [], switchModel: "/switch {}", idleOnly: true, effort: "/effort {}", compact: false,
                       commands: ["/compact", "/clear", "/new", "/model", "/switch", "/effort", "/plan"]),
             ],
