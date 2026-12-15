@@ -43,8 +43,10 @@ struct NewSessionView: View {
     /// The computer has said where it can start (or that it cannot say): until then a Start
     /// would leave the holder and the space to the computer.
     @State private var placed = false
-    /// The name of the space made for it; empty: called after its folder.
-    @State private var spaceName = ""
+    /// A draft per computer, kept only while this sheet is open.
+    @State private var spaceNames: [String: String] = [:]
+    @State private var focusName = false
+    @FocusState private var naming: Bool
     /// The model each agent starts with ("" = its own default), remembered.
     @AppStorage("newSessionModels") private var savedModels = "{}"
     @State private var pages: [Page] = []
@@ -64,7 +66,11 @@ struct NewSessionView: View {
     @State private var hostChosen = false
 
     var body: some View {
-        NavigationStack(path: $pages) {
+        NavigationStack(path: $pages) { form }
+    }
+
+    private var form: some View {
+        ScrollViewReader { proxy in
             List {
                 if !model.extras.isEmpty {
                     Section {
@@ -88,7 +94,10 @@ struct NewSessionView: View {
                 Section {
                     if let place, let space = place.space {
                         NavigationLink {
-                            SpaceList(spaces: spaces(of: place.holder), makes: canMake(place.holder), picked: space) { pick(Place(holder: place.holder, space: $0)) }
+                            SpaceList(spaces: spaces(of: place.holder), makes: canMake(place.holder), picked: space) { id in
+                                pick(Place(holder: place.holder, space: id))
+                                focusName = id == SpaceList.new && starts != nil
+                            }
                         } label: {
                             LabeledContent("Workspace", value: space == SpaceList.new ? String(localized: "New") : spaces.first { $0.id == space }?.name ?? space)
                         }
@@ -96,11 +105,13 @@ struct NewSessionView: View {
                         // A computer from before names calls it after its folder.
                         if space == SpaceList.new, starts != nil {
                             LabeledContent("Name") {
-                                TextField(text: $spaceName) { Text(verbatim: shownFolder.map(Format.folder) ?? "") }
+                                TextField(text: spaceName) { Text(verbatim: shownFolder.map(Format.folder) ?? "") }
+                                    .focused($naming)
                                     .multilineTextAlignment(.trailing)
                                     .submitLabel(.done)
                                     .accessibilityIdentifier("space-name")
                             }
+                            .id("space-name")
                         }
                     }
                     folderRow
@@ -160,6 +171,14 @@ struct NewSessionView: View {
                     }
                 }
             }
+            // Only a tap on New workspace asks for the keyboard, once the picker has closed.
+            .onAppear {
+                guard focusName else { return }
+                focusName = false
+                proxy.scrollTo("space-name", anchor: .center)
+                naming = true
+            }
+            .onDisappear { naming = false }
             // A drag puts away the keyboard the new space's name brought up.
             .scrollDismissesKeyboard(.immediately)
             .navigationTitle("New session")
@@ -213,6 +232,11 @@ struct NewSessionView: View {
                 _ = await (f, r, m, s)
             }
         }
+    }
+
+    private var spaceName: Binding<String> {
+        let computer = host
+        return Binding(get: { spaceNames[computer] ?? "" }, set: { spaceNames[computer] = $0 })
     }
 
     /// The agents the chosen computer starts.
@@ -454,9 +478,9 @@ struct NewSessionView: View {
     /// and the name of a new one.
     private var asked: (holder: String?, space: String?, name: String?) {
         let place = place
-        let name = spaceName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = spaceNames[host, default: ""].trimmingCharacters(in: .whitespacesAndNewlines)
         return (starts == nil || place?.holder == Self.codexApp ? nil : place?.holder, place?.space,
-                place?.space == SpaceList.new && !name.isEmpty ? name : nil)
+                starts != nil && place?.space == SpaceList.new && !name.isEmpty ? name : nil)
     }
 
     /// The next one starts where this one did.
