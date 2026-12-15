@@ -394,7 +394,7 @@ async fn e2e_tmux_fake_agent() {
     // Past conversations: the fake's own transcript is not "past" while its pane runs.
     let past = mau.recent().await.unwrap();
     assert!(past.iter().all(|p| !id.is_empty() && p.title != "hello"), "an open session is listed as past");
-    let new_id = mau.new_session("claude".into(), dir.to_str().unwrap().into(), None, None, None, None, None).await.unwrap();
+    let new_id = mau.new_session("claude".into(), dir.to_str().unwrap().into(), None, None, None, None, None, None).await.unwrap();
     assert!(new_id.starts_with("tmux:%"), "{new_id}");
     on_screen("new session ready", 20, &tmux, &new_id, "FAKE READY").await;
     mau.close(new_id.clone()).await.unwrap();
@@ -466,7 +466,7 @@ async fn live_stop_then_send() {
     let app = Arc::new(App::default());
     let mau = Mau::new(ticket.clone(), None, None, None, vec![], app.clone()).unwrap();
     until("online", 30, || *app.online.lock().unwrap()).await;
-    let id = mau.new_session(agent.clone(), cwd, None, None, None, None, None).await.unwrap();
+    let id = mau.new_session(agent.clone(), cwd, None, None, None, None, None, None).await.unwrap();
     let pane = id.trim_start_matches("herdr:").to_string();
     let view = Arc::new(View::default());
     let _w = mau.watch(id.clone(), 0, None, view.clone());
@@ -501,7 +501,9 @@ async fn live_stop_then_send() {
 
 /// A session in Herdr's desktop app, as the phone uses one: started in the app's space, listed
 /// under its own holder, a message and its reply, words typed without Enter, then closed (its
-/// terminal gone from the core). Needs the app's core running:
+/// terminal gone from the core). With `MAU_LIVE_NEW_SPACE=<name>` it starts in a space of its
+/// own, made by the app's window under that name (the window must be open), and the space goes
+/// with it. Needs the app's core running:
 /// `MAU_LIVE_CWD=~/mau-sandbox/run1 cargo test -p mau-host live_herdr_gui -- --ignored --nocapture`
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
@@ -525,14 +527,42 @@ async fn live_herdr_gui() {
     let places = mau.places().await.unwrap();
     assert!(places.starts.as_ref().is_some_and(|s| s.iter().any(|h| h == "herdr-gui")), "{places:?}");
     assert!(!places.spaces.is_empty() && places.spaces.iter().all(|s| s.holder.as_deref() == Some("herdr-gui")), "{places:?}");
-    let id = mau.new_session(agent.clone(), cwd, None, None, None, None, Some("herdr-gui".into())).await.unwrap();
+    let new_space = std::env::var("MAU_LIVE_NEW_SPACE").ok();
+    let made = |name: &str| {
+        let core = core.clone();
+        let name = name.to_string();
+        async move { core.layout().await.spaces.into_iter().find(|s| s.name == name).map(|s| s.id) }
+    };
+    if let Some(name) = &new_space {
+        assert!(places.makes.as_ref().is_some_and(|m| m.iter().any(|h| h == "herdr-gui")), "{places:?}");
+        assert!(made(name).await.is_none(), "a space called {name} is there already");
+    }
+    let id = mau
+        .new_session(agent.clone(), cwd.clone(), None, None, new_space.as_ref().map(|_| "new".into()), None, Some("herdr-gui".into()), new_space.clone())
+        .await
+        .unwrap();
     assert!(id.starts_with("herdr-gui:t"), "{id}");
+    let space = match &new_space {
+        Some(name) => made(name).await,
+        None => None,
+    };
     let address = id.trim_start_matches("herdr-gui:").to_string();
     let view = Arc::new(View::default());
     let _w = mau.watch(id.clone(), 0, None, view.clone());
     let next = "Reply with the single word OK";
     let run = async {
         reached("listed under Herdr GUI", 20, || app.sessions.lock().unwrap().iter().any(|s| s.id == id && s.backend == "herdr-gui" && s.holder_group.is_some())).await?;
+        if let Some(name) = &new_space {
+            let space = space.clone().ok_or_else(|| format!("no space called {name}"))?;
+            let listed = app.sessions.lock().unwrap().iter().find(|s| s.id == id).and_then(|s| s.space.clone());
+            if listed.as_deref() != Some(space.as_str()) {
+                return Err(format!("the session is in {listed:?}, not in the new space {space}"));
+            }
+            let folder = mau.places().await.map_err(|e| e.to_string())?.spaces.into_iter().find(|s| s.id == space).and_then(|s| s.folder);
+            if folder.as_deref() != Some(cwd.as_str()) {
+                return Err(format!("the new space works in {folder:?}"));
+            }
+        }
         reached("idle", 30, || view.status() == Some(Status::Idle)).await?;
         tokio::time::sleep(Duration::from_secs(2)).await;
         mau.send(id.clone(), next.into(), true, now_ms()).await.map_err(|e| e.to_string())?;
@@ -557,10 +587,20 @@ async fn live_herdr_gui() {
     let r = run.await;
     mau.close(id.clone()).await.unwrap();
     let gone = core.call("terminal.get", serde_json::json!({"terminal": address})).await.is_err();
+    // The space made for it goes with its only terminal; one left over is closed here.
+    let mut left = false;
+    if let Some(space) = &space {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        left = core.layout().await.spaces.iter().any(|s| s.id == *space);
+        if left {
+            let _ = core.window(serde_json::json!({"do": "space.close", "args": {"id": space, "confirmed": true}})).await;
+        }
+    }
     mau.stop();
     router.shutdown().await.unwrap();
     r.unwrap();
     assert!(gone, "its terminal is still in the core");
+    assert!(!left, "the space made for it stayed after its terminal closed");
 }
 
 /// `until` that says it timed out instead of panicking.
@@ -596,7 +636,7 @@ async fn live_new_session() {
     let mau = Mau::new(ticket.clone(), None, None, None, vec![], app.clone()).unwrap();
     until("online", 30, || *app.online.lock().unwrap()).await;
     let started = Instant::now();
-    let r = mau.new_session(agent, cwd, prompt, None, None, None, None).await;
+    let r = mau.new_session(agent, cwd, prompt, None, None, None, None, None).await;
     eprintln!("new_session in {:.1}s: {r:?}", started.elapsed().as_secs_f64());
     let id = r.unwrap();
     let view = Arc::new(View::default());

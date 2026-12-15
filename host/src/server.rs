@@ -532,10 +532,10 @@ async fn one_reply(server: &Server, phone: &str, req: Request, recv: &mut RecvSt
         Request::Recent => Reply::Recent { list: recent(server).await },
         Request::AgentModels => Reply::AgentModels { list: crate::agent_models::list(Duration::from_secs(40), server.reg.backends.codex_app.is_some()).await },
         Request::Capabilities => Reply::Capabilities { capabilities: crate::capabilities::get(server.reg.backends.codex_app.is_some()).await },
-        Request::NewSession { agent, cwd, prompt, resume, token, space, model, holder } => {
+        Request::NewSession { agent, cwd, prompt, resume, token, space, model, holder, space_name } => {
             // One start per token: a retry waits for the first try and gets its session.
             let creation = token.clone();
-            let start = || new_session(server, &agent, &cwd, prompt.clone(), resume.clone(), space.clone(), model.clone(), creation.clone(), holder.clone());
+            let start = || new_session(server, &agent, &cwd, prompt.clone(), resume.clone(), space.clone(), model.clone(), creation.clone(), holder.clone(), space_name.clone());
             let r = match token {
                 Some(t) => {
                     let kept = || async { Ok(start().await.map_err(|e| format!("{e:#}"))) };
@@ -550,8 +550,8 @@ async fn one_reply(server: &Server, phone: &str, req: Request, recv: &mut RecvSt
         }
         Request::Folders => Reply::Folders { list: folders(server).await },
         Request::Spaces => {
-            let (list, starts) = places(server).await;
-            Reply::Spaces { list, starts: Some(starts) }
+            let (list, starts, makes) = places(server).await;
+            Reply::Spaces { list, starts: Some(starts), makes: Some(makes) }
         }
         Request::Dir { path } => reply_with(blocking(move || list_dir(&path)).await.and_then(|r| r), |dir| Reply::Dir { dir }),
         Request::RegisterPush { token, env, key } => {
@@ -643,12 +643,13 @@ async fn folders(server: &Server) -> Vec<String> {
 /// Herdr TUI's spaces, then Herdr GUI's; none without either.
 /// The spaces in sidebar order, Herdr TUI's then Herdr GUI's, and the holders a new session can
 /// start in now (`Places::starts`).
-async fn places(server: &Server) -> (Vec<proto::Space>, Vec<String>) {
+async fn places(server: &Server) -> (Vec<proto::Space>, Vec<String>, Vec<String>) {
     let tmux_only = tmux_only();
-    let mut starts = vec![];
+    let (mut starts, mut makes) = (vec![], vec![]);
     let mut list = match &server.reg.backends.herdr {
         Some(h) if !tmux_only && h.running().await => {
             starts.push(sessions::Backend::Herdr.name().to_string());
+            makes.push(sessions::Backend::Herdr.name().to_string());
             h.spaces().await
         }
         _ => vec![],
@@ -658,7 +659,12 @@ async fn places(server: &Server) -> (Vec<proto::Space>, Vec<String>) {
         if core.terminals().await.is_ok() {
             let after = list.iter().map(|s| s.number).max().unwrap_or(0);
             let gui = core.spaces(after).await;
-            if !gui.is_empty() {
+            // Only its window makes a space; a tab in one it has needs the core alone.
+            let window = core.window_open().await;
+            if window {
+                makes.push(sessions::Backend::HerdrGui.name().to_string());
+            }
+            if window || !gui.is_empty() {
                 starts.push(sessions::Backend::HerdrGui.name().to_string());
                 list.extend(gui);
             }
@@ -667,7 +673,7 @@ async fn places(server: &Server) -> (Vec<proto::Space>, Vec<String>) {
     if server.reg.backends.tmux.installed().await {
         starts.push(sessions::Backend::Tmux.name().to_string());
     }
-    (list, starts)
+    (list, starts, makes)
 }
 
 /// MAU_BACKEND=tmux: every session in tmux, Herdr left alone.
@@ -1253,7 +1259,7 @@ fn agent_args(agent: &str, prompt: Option<String>, resume: Option<String>, model
 /// it could ask, Herdr GUI's space when `space` is one of them or the folder works there, else
 /// Herdr TUI when it runs, else tmux.
 #[allow(clippy::too_many_arguments)]
-async fn new_session(server: &Server, agent: &str, cwd: &str, prompt: Option<String>, resume: Option<String>, space: Option<String>, model: Option<String>, token: Option<String>, holder: Option<String>) -> Result<String> {
+async fn new_session(server: &Server, agent: &str, cwd: &str, prompt: Option<String>, resume: Option<String>, space: Option<String>, model: Option<String>, token: Option<String>, holder: Option<String>, space_name: Option<String>) -> Result<String> {
     anyhow::ensure!(sessions::KNOWN_AGENTS.contains(&agent), "unknown agent {agent}");
     anyhow::ensure!(std::path::Path::new(cwd).is_dir(), "no such folder: {cwd}");
     let holder = holder.as_deref();
@@ -1272,21 +1278,30 @@ async fn new_session(server: &Server, agent: &str, cwd: &str, prompt: Option<Str
             Some(h) => h.running().await,
             None => false,
         };
+    // In Herdr GUI: one of its spaces, or a new one.
+    enum Gui {
+        Space(String),
+        New,
+    }
     let (gui, use_herdr) = match holder {
         None if tmux_only => (None, false),
-        None => (gui_space(server, space.as_deref(), cwd, herdr_running).await, herdr_running),
+        None => (gui_space(server, space.as_deref(), cwd, herdr_running).await.map(Gui::Space), herdr_running),
         Some("herdr") => {
             anyhow::ensure!(herdr_running, "Herdr is not running");
             (None, true)
         }
         Some("herdr-gui") => {
-            anyhow::ensure!(!tmux_only, "Herdr GUI is off on this computer");
-            (Some(gui_space(server, space.as_deref(), cwd, false).await.context("Herdr GUI has no space to open it in")?), false)
+            anyhow::ensure!(!tmux_only && server.reg.backends.herdr_gui.is_some(), "Herdr GUI is off on this computer");
+            if space.as_deref() == Some(crate::herdr::NEW_SPACE) {
+                (Some(Gui::New), false)
+            } else {
+                (Some(Gui::Space(gui_space(server, space.as_deref(), cwd, false).await.context("Herdr GUI has no space to open it in")?)), false)
+            }
         }
         Some("tmux") => (None, false),
         Some(other) => anyhow::bail!("unknown holder {other}"),
     };
-    let id = if let Some(space) = gui {
+    let id = if let Some(gui) = gui {
         let core = server.reg.backends.herdr_gui.as_ref().unwrap();
         let mut argv = vec![agent.to_string()];
         // Codex's commands run outside the core when it uses its shared server.
@@ -1294,12 +1309,15 @@ async fn new_session(server: &Server, agent: &str, cwd: &str, prompt: Option<Str
             argv.push("--no-daemon".into());
         }
         argv.extend(args);
-        let address = core.new_session(argv, cwd, &space).await?;
+        let address = match gui {
+            Gui::Space(space) => core.new_session(argv, cwd, &space).await?,
+            Gui::New => core.new_space(argv, cwd, space_name.as_deref()).await?,
+        };
         format!("{}:{address}", sessions::Backend::HerdrGui.name())
     } else if use_herdr {
         let h = server.reg.backends.herdr.as_ref().unwrap();
         let name = format!("{base}-{}", short_id());
-        let pane = h.new_session(agent, cwd, &name, args, space).await?;
+        let pane = h.new_session(agent, cwd, &name, args, space, space_name).await?;
         format!("herdr:{pane}")
     } else {
         let tmux = &server.reg.backends.tmux;

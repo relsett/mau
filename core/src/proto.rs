@@ -197,6 +197,10 @@ pub struct Space {
     /// before it, whose spaces are all Herdr TUI's.
     #[serde(default)]
     pub holder: Option<String>,
+    /// The folder its sessions work in (most of them, in Herdr TUI); None when it has none,
+    /// and from hosts before it.
+    #[serde(default)]
+    pub folder: Option<String>,
 }
 
 /// Where New Session can open an agent on the computer now.
@@ -207,6 +211,10 @@ pub struct Places {
     /// Codex app is an agent of `Capabilities`); None from hosts before it, which pick one
     /// themselves.
     pub starts: Option<Vec<String>>,
+    /// The holders a new space can be made in now (`NewSession::space` "new"): Herdr TUI
+    /// running, Herdr GUI with its window open; None from hosts before it, where only Herdr
+    /// TUI makes one.
+    pub makes: Option<Vec<String>>,
 }
 
 /// One folder on the Mac and the folders in it, for picking where a session runs.
@@ -488,6 +496,9 @@ pub enum Request {
         /// The holder to open it in (`Places::starts`); None = the host picks, as before.
         #[serde(default)]
         holder: Option<String>,
+        /// The name of the space made for it (`space` "new"); None = called after its folder.
+        #[serde(default)]
+        space_name: Option<String>,
     },
     /// Conversations on the Mac that no pane runs: `Reply::Recent`.
     Recent,
@@ -599,6 +610,9 @@ pub enum Reply {
         /// `Places::starts`; hosts before it leave it out.
         #[serde(default)]
         starts: Option<Vec<String>>,
+        /// `Places::makes`; hosts before it leave it out.
+        #[serde(default)]
+        makes: Option<Vec<String>>,
     },
     AgentModels { list: Vec<AgentModel> },
     Capabilities { capabilities: Capabilities },
@@ -747,17 +761,21 @@ mod tests {
     fn places_are_optional_both_ways() {
         // A host from before: spaces without a holder, no starts; the app lets it pick.
         let old = r#"{"Spaces":{"list":[{"id":"w1","name":"mau","number":1}]}}"#;
-        let Reply::Spaces { list, starts } = serde_json::from_str(old).unwrap() else { panic!() };
-        assert_eq!((list[0].holder.as_deref(), starts), (None, None));
+        let Reply::Spaces { list, starts, makes } = serde_json::from_str(old).unwrap() else { panic!() };
+        assert_eq!((list[0].holder.as_deref(), list[0].folder.as_deref(), starts, makes), (None, None, None, None));
         // An older app reads a newer host's reply and sends what a newer host reads.
-        let new = Reply::Spaces { list: vec![Space { id: "s".into(), name: "mau".into(), number: 2, holder: Some("herdr-gui".into()) }], starts: Some(vec!["herdr-gui".into()]) };
+        let new = Reply::Spaces { list: vec![Space { id: "s".into(), name: "mau".into(), number: 2, holder: Some("herdr-gui".into()), folder: Some("/a".into()) }], starts: Some(vec!["herdr-gui".into()]), makes: Some(vec![]) };
         let mut v = serde_json::to_value(&new).unwrap();
         assert_eq!(serde_json::from_value::<Reply>(v.clone()).unwrap(), new);
-        v["Spaces"]["list"][0].as_object_mut().unwrap().remove("holder");
-        v["Spaces"].as_object_mut().unwrap().remove("starts");
+        for field in ["holder", "folder"] {
+            v["Spaces"]["list"][0].as_object_mut().unwrap().remove(field);
+        }
+        for field in ["starts", "makes"] {
+            v["Spaces"].as_object_mut().unwrap().remove(field);
+        }
         assert!(serde_json::from_value::<Reply>(v).is_ok());
         let req: Request = serde_json::from_str(r#"{"NewSession":{"agent":"claude","cwd":"/a","prompt":null}}"#).unwrap();
-        assert!(matches!(req, Request::NewSession { holder: None, .. }));
+        assert!(matches!(req, Request::NewSession { holder: None, space_name: None, .. }));
     }
 
     #[test]
