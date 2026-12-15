@@ -136,6 +136,7 @@ final class MauUITests: XCTestCase {
         agent.tap()
         XCTAssertTrue(agent.isSelected)
         XCTAssertTrue(app.buttons["start"].exists)
+        app.buttons["agent-claude"].tap()
         app.buttons["Cancel"].firstMatch.tap()
     }
 

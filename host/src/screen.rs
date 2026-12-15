@@ -301,31 +301,48 @@ pub fn read_agent(lines: &[Line], title: &str, agent: &str) -> Reading {
     if agent != "agy" {
         return read(lines, title);
     }
-    let bottom: Vec<_> = lines.iter().rev().filter_map(|line| {
-        let text = line.text();
-        (!text.trim().is_empty()).then(|| text.trim().to_owned())
-    }).take(24).collect();
+    let mut bottom: Vec<_> = lines.iter().rev().map(Line::text).filter(|s| !s.trim().is_empty()).take(24).collect();
+    bottom.reverse();
+    let rows: Vec<_> = bottom.iter().map(|s| s.trim()).collect();
     let mut reading = Reading { status: Status::Idle, choices: vec![], question: None, activity: None };
-    if let Some(footer) = bottom.iter().take(2).position(|s| s.ends_with("Navigate · enter Confirm")) {
-        let options = ["Yes, I trust this folder", "No, exit"];
-        let rows: Vec<_> = bottom.iter().skip(footer + 1).take(2).rev().collect();
-        let question = "Do you trust the contents of this project?";
-        if rows.len() == 2 && rows.iter().filter(|s| s.starts_with("> ")).count() == 1
-            && rows.iter().zip(options).all(|(s, label)| s.trim_start_matches("> ") == label)
-            && bottom.iter().any(|s| s == question)
-        {
-            reading.status = Status::Blocked;
-            reading.question = Some(question.into());
-            reading.choices = options.iter().enumerate().map(|(i, label)| Choice {
-                key: ChoiceKey::Cursor(i + 1).wire(), label: label.to_string(), selected: rows[i].starts_with("> "),
-            }).collect();
+    if let Some(footer) = rows.iter().rposition(|s| s.ends_with("enter Confirm"))
+        && rows.len() - footer <= 2
+    {
+        // Never let an unrecognised confirmation receive a pasted prompt and Enter.
+        reading.status = Status::Blocked;
+        if let Some((question, choices)) = agy_trust(&rows[..footer]) {
+            reading.question = Some(question);
+            reading.choices = choices;
         }
-    } else if bottom.first().is_some_and(|s| s.starts_with("esc to cancel"))
-        && bottom.iter().skip(1).take(12).any(|s| s.starts_with(is_spinner))
+    } else if rows.last().is_some_and(|s| s.starts_with("esc to cancel"))
+        && rows.iter().rev().skip(1).take(12).any(|s| s.starts_with(is_spinner))
     {
         reading.status = Status::Working;
     }
     reading
+}
+
+/// The same question appears for every folder. Include the path in the question the
+/// phone sends back, so yesterday's answer cannot approve a different workspace.
+fn agy_trust(rows: &[&str]) -> Option<(String, Vec<Choice>)> {
+    let labels = ["Yes, I trust this folder", "No, exit"];
+    let (above, options) = rows.split_at_checked(rows.len().checked_sub(2)?)?;
+    if options.iter().filter(|s| s.starts_with("> ")).count() != 1
+        || !options.iter().zip(labels).all(|(s, label)| s.strip_prefix("> ").unwrap_or(s) == label)
+    {
+        return None;
+    }
+    let start = above.iter().rposition(|s| *s == "Accessing workspace:")? + 1;
+    let question = "Do you trust the contents of this project?";
+    let end = (start + 1..above.len()).find(|&i| above[i..].join(" ").starts_with(question))?;
+    let path = above[start..end].concat();
+    if !path.starts_with('/') {
+        return None;
+    }
+    let choices = labels.iter().enumerate().map(|(i, label)| Choice {
+        key: ChoiceKey::Cursor(i + 1).wire(), label: label.to_string(), selected: options[i].starts_with("> "),
+    }).collect();
+    Some((format!("{question}\n{path}"), choices))
 }
 
 /// Reads status from the visible screen (and the terminal title, when known).
@@ -513,10 +530,14 @@ mod tests {
         let read = |s: &str| read_agent(&parse(s), "", "agy");
         assert_eq!(read("⢿ Generating...\n───\n>\n───\nesc to cancel   auto · Gemini").status, Status::Working);
         assert_eq!(read("> /compact\n  ↑/↓ Navigate · enter Select · tab Complete\nesc to cancel").status, Status::Idle);
-        let trust = "Do you trust the contents of this project?\n  Yes, I trust this folder\n> No, exit\n  ↑/↓ Navigate · enter Confirm\n Gemini";
+        let trust = "Accessing workspace:\n/project/one\nDo you trust the contents of this\nproject?\n  Yes, I trust this folder\n> No, exit\n  ↑/↓ Navigate · enter Confirm\n Gemini";
         let r = read(trust);
         assert_eq!(r.status, Status::Blocked);
         assert_eq!(r.choices[1].key, "~2");
+        assert_ne!(r.question, read(&trust.replace("/one", "/two")).question);
+        let other = read(&trust.replace("No, exit", "Something else"));
+        assert_eq!(other.status, Status::Blocked);
+        assert!(other.choices.is_empty());
         assert!(r.choices[1].selected);
         assert_eq!(read(&format!("{trust}\n>\n? for shortcuts")).status, Status::Idle);
     }

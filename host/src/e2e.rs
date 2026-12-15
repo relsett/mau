@@ -135,6 +135,7 @@ async fn e2e_tmux_fake_agent() {
     unsafe {
         std::env::set_var("MAU_AGENT_COMMAND", fake_agent());
         std::env::set_var("MAU_CLAUDE_PROJECTS", dir.join("projects"));
+        std::env::set_var("MAU_AGY_HOME", dir.join("agy"));
         std::env::set_var("MAU_CLAUDE_AGENTS_DIR", dir.join("agents"));
         std::env::set_var("FAKE_WRITE_DELAY", "0.3");
         std::env::set_var("MAU_CLAUDE_STATUS", dir.join("status"));
