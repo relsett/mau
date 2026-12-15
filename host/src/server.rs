@@ -628,7 +628,7 @@ async fn recent(server: &Server) -> Vec<proto::PastSession> {
         .list
         .borrow()
         .iter()
-        .filter_map(|s| s.transcript.as_ref().map(|(p, _)| p.file_stem().unwrap_or_default().to_string_lossy().into_owned()))
+        .filter_map(|s| s.transcript.as_ref().map(|(p, _)| sessions::transcript_stem(p)))
         .collect();
     let list = blocking(|| transcript::recent(80)).await.unwrap_or_default();
     list.into_iter().filter(|p| !open.iter().any(|o| o.ends_with(&p.id))).take(40).collect()
@@ -745,6 +745,11 @@ async fn send_message(server: &Server, id: &str, text: &str, submit: bool) -> Re
     if s.backend == sessions::Backend::CodexApp {
         return server.reg.backends.send_text(&s, text, submit).await;
     }
+    // A paste followed by Enter would accept the selected trust choice.
+    if s.info.agent == "agy" {
+        anyhow::ensure!(s.info.status != Status::Blocked && screen::read_agent(&screen_now(server, &s).await, "", "agy").status != Status::Blocked,
+            "The agent waits for an answer first");
+    }
     // An agent that asked without stopping (Codex): your message is the answer it waits for.
     if kind_of(&s).is_some_and(Kind::message_answers_question) && submit && ask(server, &s).await.is_some() {
         return server.reg.backends.type_in(&s, text).await;
@@ -777,7 +782,7 @@ async fn clear_input(server: &Server, s: &Session) -> Result<()> {
     };
     let screen = screen_now(server, s).await;
     // A dialog has the keys: no box to empty.
-    if screen::read(&screen, "").status == Status::Blocked {
+    if screen::read_agent(&screen, "", &s.info.agent).status == Status::Blocked {
         return Ok(());
     }
     let lines: Vec<String> = screen.iter().map(Line::text).collect();
@@ -836,7 +841,7 @@ async fn answer(server: &Server, id: &str, key: &str, question: Option<&str>) ->
     }
     let mut lines = screen_now(server, &s).await;
     screen::drop_side_panel(&mut lines);
-    let fresh = screen::read(&lines, "");
+    let fresh = screen::read_agent(&lines, "", &s.info.agent);
     // The screen shows the choices; a form that only the transcript knows has none.
     anyhow::ensure!(!fresh.choices.is_empty() || s.choices.is_empty(), "The agent no longer waits for an answer");
     if let (Some(want), Some(now)) = (question, fresh.question.as_ref().or(s.question.as_ref())) {
@@ -1245,6 +1250,11 @@ fn agent_args(agent: &str, prompt: Option<String>, resume: Option<String>, model
     // (commander), Codex (clap) and Oh My Pi all read it so; for other agents such a prompt
     // is refused.
     if let Some(p) = prompt {
+        if kind == Some(Kind::Agy) {
+            // agy takes the initial prompt as a flag value. Keep leading dashes literal.
+            args.push(format!("--prompt-interactive={p}"));
+            return Ok(args);
+        }
         if kind.is_some() {
             args.push("--".into());
         } else {
@@ -1316,7 +1326,7 @@ async fn new_session(server: &Server, agent: &str, cwd: &str, prompt: Option<Str
         format!("{}:{address}", sessions::Backend::HerdrGui.name())
     } else if use_herdr {
         let h = server.reg.backends.herdr.as_ref().unwrap();
-        let name = format!("{base}-{}", short_id());
+        let name = herdr_name(&base, &short_id());
         let pane = h.new_session(agent, cwd, &name, args, space, space_name).await?;
         format!("herdr:{pane}")
     } else {
@@ -1395,6 +1405,15 @@ async fn rename(server: &Server, id: &str, title: &str) -> Result<()> {
     Ok(())
 }
 
+/// Herdr's internal name starts with a lowercase ASCII letter, at most 32 bytes
+/// including the four random digits. The folder and the visible tab label are unchanged.
+fn herdr_name(base: &str, suffix: &str) -> String {
+    let base = base.to_ascii_lowercase();
+    let prefix = if base.starts_with(|c: char| c.is_ascii_lowercase()) { "" } else { "mau-" };
+    let stem: String = base.chars().take(27 - prefix.len()).collect();
+    format!("{prefix}{stem}-{suffix}")
+}
+
 /// Four hex digits that tell apart names made in the same second.
 fn short_id() -> String {
     random_hex(2).unwrap_or_else(|_| format!("{:04x}", (sessions::now_ms() as u64 ^ std::process::id() as u64) & 0xffff))
@@ -1468,10 +1487,10 @@ async fn watch_sessions(server: Arc<Server>, mut send: SendStream, mut recv: Rec
     }
 }
 
-/// Names a transcript: its file name without the extension.
+/// Names a transcript, including the conversation for agents with a fixed file name.
 /// The suffix changes whenever items are numbered differently, so phones drop their cache.
 fn transcript_key(path: &std::path::Path) -> String {
-    format!("{}.5", path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default())
+    format!("{}.5", sessions::transcript_stem(path))
 }
 
 /// A chat item as the transcript has it, unclipped.
@@ -1661,7 +1680,7 @@ async fn watch_loop(server: &Server, id: &str, chat_from: u64, chat_key: Option<
             // Model, context, limits, plan: after new items, and every few seconds for the
             // status line's numbers.
             let due = meta.is_none() || meta_at.elapsed() > Duration::from_secs(3);
-            let (kind, stem) = (*kind, path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
+            let (kind, stem) = (*kind, sessions::transcript_stem(path));
             let (_, (fresh_meta, ask)) = feed
                 .pump(&server.reg.transcripts, (path, kind, false), send, move |t, fresh| {
                     ((fresh || due).then(|| crate::meta::meta(kind, &stem, &t.meta)), t.ask().cloned())
@@ -1703,7 +1722,7 @@ async fn watch_loop(server: &Server, id: &str, chat_from: u64, chat_key: Option<
             last_text = text;
         }
         // State: the registry's status, the choices read off our own copy of the screen.
-        let reading = screen::read(&lines, "");
+        let reading = screen::read_agent(&lines, "", &s.info.agent);
         let blocked = s.info.status == Status::Blocked;
         let remote = s.backend == sessions::Backend::CodexApp;
         let choices = if blocked {
@@ -1736,11 +1755,19 @@ mod tests {
     use mau_core::proto::Request;
 
     #[test]
+    fn herdr_names_fit_even_when_the_folder_does_not() {
+        assert_eq!(super::herdr_name("MyApp", "abcd"), "myapp-abcd");
+        assert_eq!(super::herdr_name("123", "abcd"), "mau-123-abcd");
+        assert_eq!(super::herdr_name(&"_".repeat(90), "abcd").len(), 32);
+    }
+
+    #[test]
     fn prompts_are_never_options() {
         let args = |agent: &str, prompt: &str, resume: Option<&str>| super::agent_args(agent, Some(prompt.into()), resume.map(String::from), Some("opus"));
         assert_eq!(args("claude", "--help me", None).unwrap(), ["--model", "opus", "--", "--help me"]);
         let id = "01a0344d-670c-7730-8f13-ca558a6aefd9";
         assert_eq!(args("codex", "-x", Some(id)).unwrap(), ["-m", "opus", "resume", id, "--", "-x"]);
+        assert_eq!(args("agy", "--mode=auto", None).unwrap(), ["--model=opus", "--prompt-interactive=--mode=auto"]);
         assert_eq!(args("omp", "hi", None).unwrap(), ["--model=opus", "--", "hi"]);
         assert_eq!(args("claude", "  ", None).unwrap(), ["--model", "opus"], "no prompt");
         assert!(args("claude", "hi", Some("a;b")).is_err(), "not a session id");

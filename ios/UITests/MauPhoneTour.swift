@@ -200,7 +200,7 @@ final class MauPhoneTour: XCTestCase {
         let new = element("new-session")
         guard wait(new, 5) else { return note("no + button") }
         new.tap(); sleep(2); shot("new")
-        for agent in ["Codex", "Oh My Pi", "Claude"] {
+        for agent in ["Codex", "Oh My Pi", "Antigravity", "Claude"] {
             if let b = button(agent) { b.tap(); sleep(1); shot("new-\(agent)") } else { note("no agent \(agent)") }
         }
         // Under the agents, where it runs; the Codex app is one of Codex's.
