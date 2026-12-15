@@ -196,14 +196,15 @@ final class MauDemoTests: XCTestCase {
         keep("files-kept-out")
     }
 
-    /// Recent on the left, then a tab for each holder; only a holder's tab groups the
-    /// sessions, and the tab you pick is the one the app opens with next time. (Recent being
+    /// Recent on the left, then a tab for each holder; only a holder's tab has
+    /// workspace headers, and the tab you pick is the one the app opens with next time. (Recent being
     /// the first one shown is the default of `SessionsView.tab`: other tests here leave Herdr
     /// picked.)
     func testRecentAndWorkspaces() {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["MAU_DEMO"] = "1"
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launch()
         let recent = app.buttons["tab-recent"], spaces = app.buttons["tab-herdr"]
         XCTAssertTrue(recent.waitForExistence(timeout: 10))
@@ -219,7 +220,16 @@ final class MauDemoTests: XCTestCase {
         }
         recent.tap()
         XCTAssertTrue(row.waitForExistence(timeout: 10))
-        XCTAssertFalse(findGroup(), "Recent groups")
+        let titles = ["Waiting for you", "New replies", "Working", "Others"]
+        var previous: XCUIElement?
+        for title in titles {
+            let header = app.staticTexts[title]
+            if !header.exists { app.swipeUp() }
+            XCTAssertTrue(header.waitForExistence(timeout: 3), "Recent lacks \(title)")
+            if let previous, previous.exists { XCTAssertLessThan(previous.frame.minY, header.frame.minY) }
+            previous = header
+        }
+        XCTAssertFalse(findGroup(), "Recent has workspace headers")
         app.swipeDown(); app.swipeDown()
         spaces.tap()
         XCTAssertTrue(spaces.isSelected)

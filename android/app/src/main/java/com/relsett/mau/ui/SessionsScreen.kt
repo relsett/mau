@@ -144,7 +144,7 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * The sessions (ios/App/SessionsView.swift): Recent, what ran lately, the latest first; or a
+ * The sessions (ios/App/SessionsView.swift): Recent, what ran lately by status; or a
  * holder's tab (`Holders`: Herdr, Codex, tmux), what needs you on top and the rest in the
  * holder's own groups. Above them a search, the computers when there are several, and the
  * accounts' limits once one runs low. A tap opens a session (`onOpen`); a long press renames or
@@ -315,28 +315,25 @@ fun SessionsScreen(
                         item(key = "no-results") { Quiet(stringResource(R.string.list_no_results, query), "no-results") }
                     }
                     val place: (SessionInfo) -> String? = { it.group.ifEmpty { Format.folder(it.cwd) } }
-                    if (current == ListPrefs.RECENT) {
-                        // Every space's sessions from the last day in one list. A search looks everywhere.
-                        val recent = SessionList.recentOrder(
-                            if (query.isEmpty()) shown.filter { SessionList.isRecent(it, status(it), now) } else shown, status,
-                        )
-                        if (recent.isEmpty() && shown.isNotEmpty()) {
+                    val recent = current == ListPrefs.RECENT
+                    val searching = query.isNotEmpty()
+                    val sections = SessionList.sections(shown, searching, status, isUnread, now, recent)
+                    val top = listOf(
+                        R.string.list_waiting_for_you to sections.waiting,
+                        R.string.list_new_replies to sections.unread,
+                        R.string.list_working to sections.working,
+                        R.string.list_others to sections.others,
+                    )
+                    for ((title, list) in top) {
+                        if (list.isEmpty()) continue
+                        item(key = "top:$title") { SectionTitle(stringResource(title), Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 4.dp)) }
+                        rows(list, place)
+                    }
+                    if (recent) {
+                        if (shown.isNotEmpty() && top.all { it.second.isEmpty() }) {
                             item(key = "nothing-recent") { Quiet(stringResource(R.string.list_nothing_recent), "nothing-recent") }
                         }
-                        rows(recent, place)
                     } else {
-                        val searching = query.isNotEmpty()
-                        val sections = SessionList.sections(shown, searching, status, isUnread, now)
-                        // What needs you and what is running, from all its groups, above them.
-                        for ((title, list) in listOf(
-                            R.string.list_waiting_for_you to sections.waiting,
-                            R.string.list_new_replies to sections.unread,
-                            R.string.list_working to sections.working,
-                        )) {
-                            if (list.isEmpty()) continue
-                            item(key = "top:$title") { SectionTitle(stringResource(title), Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 4.dp)) }
-                            rows(list, place)
-                        }
                         for (g in sections.groups) {
                             val isFolded = g.key in prefs.folded && !searching
                             val all = searching || g.key in unfolded
