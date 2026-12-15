@@ -25,7 +25,7 @@ struct SessionsView: View {
     @AppStorage("foldedGroups") private var foldedRaw = ""
     /// Groups showing all their sessions, not only the latest few.
     @State private var unfolded: Set<String> = []
-    /// "recent": one list of what ran lately, or a holder's sessions grouped its way
+    /// "recent": what ran lately by status, or a holder's sessions grouped its way
     /// (`Holders`). "spaces", from before the holders had tabs, is the first holder's. A new
     /// key once: Recent became the default, and a choice made while it was not should not keep it.
     @AppStorage("sessionsTab2") private var tab = Self.recentTab
@@ -142,18 +142,9 @@ struct SessionsView: View {
             let current = Self.current(tab, holders: holders)
             let shown = here.filter { matches($0) && (current == Self.recentTab || $0.backend == current) }
             let _ = model.settleTick
-            // On top until you have dealt with them: a question, a reply you have not read,
-            // a turn still running. Read and quiet, a session goes back to its space.
-            let blocked = shown.filter { model.steadyStatus($0) == .blocked }
-            let working = shown.filter { model.steadyStatus($0) == .working }
-            let quiet = shown.filter { model.steadyStatus($0) != .blocked && model.steadyStatus($0) != .working }
-            let unread = quiet.filter { model.isUnread($0) }
-            let read = quiet.filter { !model.isUnread($0) }
-            // Untouched for days: out of the spaces, into one folded section at the bottom.
-            // A search looks everywhere.
-            let old = query.isEmpty ? read.filter(Self.isOld) : []
-            let oldIds = Set(old.map(\.id))
-            let groups = Self.groups(read.filter { !oldIds.contains($0.id) })
+            let recent = current == Self.recentTab
+            let sections = Self.sections(shown, recent: recent, searching: !query.isEmpty,
+                                         status: model.steadyStatus, unread: model.isUnread)
             List {
                 tabPicker(holders, current: current)
                 hostRow
@@ -177,13 +168,21 @@ struct SessionsView: View {
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
                 }
-                if current == Self.recentTab {
-                    recent(shown)
+                top("Waiting for you", sections.waiting)
+                top("New replies", sections.unread)
+                top("Working", sections.working)
+                if recent {
+                    if sections.isEmpty && !shown.isEmpty {
+                        ContentUnavailableView("Nothing in the last 24 hours", systemImage: "clock")
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                    }
+                    top("Others", sections.others)
                 } else {
-                    // What needs you and what is running, from all its groups, above them.
-                    top("Waiting for you", blocked)
-                    top("New replies", unread)
-                    top("Working", working)
+                    // Untouched for days: out of the spaces, into one folded section at the bottom.
+                    let old = query.isEmpty ? sections.others.filter(Self.isOld) : []
+                    let oldIds = Set(old.map(\.id))
+                    let groups = Self.groups(sections.others.filter { !oldIds.contains($0.id) })
                     ForEach(groups, id: \.key) { group($0) }
                     if !old.isEmpty { older(old) }
                 }
@@ -405,38 +404,32 @@ extension SessionsView {
         .accessibilityIdentifier(id)
     }
 
-    /// A message in the last 24 hours (the time on its card), or a question or a turn still
-    /// open. Not the pane's output: a status line redrawn keeps that fresh in a quiet session.
-    fileprivate func isRecent(_ s: SessionInfo) -> Bool {
-        let status = model.steadyStatus(s)
-        if status == .blocked || status == .working { return true }
-        return Date().timeIntervalSince1970 * 1000 - Double(s.sortMs) < 86_400_000
+    struct Sections {
+        var waiting: [SessionInfo] = []
+        var unread: [SessionInfo] = []
+        var working: [SessionInfo] = []
+        var others: [SessionInfo] = []
+
+        var isEmpty: Bool { waiting.isEmpty && unread.isEmpty && working.isEmpty && others.isEmpty }
     }
 
-    /// The latest first, and a question above everything: asking is not a message, so a
-    /// waiting session's time can be older than a quiet one's.
-    static func recentOrder(_ list: [SessionInfo], status: (SessionInfo) -> Status) -> [SessionInfo] {
-        list.sorted {
-            let (a, b) = (status($0) == .blocked, status($1) == .blocked)
-            return a != b ? a : $0.sortMs > $1.sortMs
-        }
-    }
-
-    /// Every space's sessions from the last day in one list, the latest first. A search looks
-    /// everywhere.
-    @ViewBuilder fileprivate func recent(_ shown: [SessionInfo]) -> some View {
-        let list = Self.recentOrder(query.isEmpty ? shown.filter(isRecent) : shown, status: model.steadyStatus)
-        if list.isEmpty {
-            if !shown.isEmpty {
-                ContentUnavailableView("Nothing in the last 24 hours", systemImage: "clock")
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-            }
-        } else {
-            Section {
-                ForEach(list, id: \.id) { row($0, place: place($0)) }
+    /// Keep SessionList's newest-first order within each section. Only quiet sessions
+    /// age out of Recent, and a search looks everywhere. Read the status once per row
+    /// so a turn settling during the pass cannot put its session in two sections.
+    static func sections(_ shown: [SessionInfo], recent: Bool, searching: Bool,
+                         status: (SessionInfo) -> Status, unread: (SessionInfo) -> Bool,
+                         now: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) -> Sections {
+        var out = Sections()
+        for s in shown {
+            switch status(s) {
+            case .blocked: out.waiting.append(s)
+            case .working: out.working.append(s)
+            default:
+                if recent && !searching && s.sortMs <= now - 86_400_000 { continue }
+                if unread(s) { out.unread.append(s) } else { out.others.append(s) }
             }
         }
+        return out
     }
 
     /// How many of a group's sessions show before "N more".
