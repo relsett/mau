@@ -167,7 +167,11 @@ impl Herdr {
                         agent: s(a, "agent"),
                         status: s(a, "agent_status"),
                         cwd: s(a, "cwd"),
-                        title: s(a, "terminal_title_stripped"),
+                        title: if a["agent"] == "agy" && !s(a, "name").is_empty() {
+                            s(a, "name")
+                        } else {
+                            s(a, "terminal_title_stripped")
+                        },
                         session: a.pointer("/agent_session/value").and_then(Value::as_str).map(String::from),
                         focused: a.get("focused").and_then(Value::as_bool).unwrap_or(false),
                     })

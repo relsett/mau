@@ -33,7 +33,7 @@ isn't supported yet.)
 - **Talk back.** Dictate a reply. Whisper transcribes it on the iPhone, so your voice stays there.
 - **Start work from the couch.** Launch a new agent in any Herdr workspace or folder, and find
   it running when you get to your desk.
-- **One list** for Claude Code, Codex and Oh My Pi.
+- **One list** for Claude Code, Codex, Oh My Pi and Antigravity CLI.
 - **Private.** End-to-end encrypted. Notifications are sealed on your computer, so our servers
   and Apple only ever carry ciphertext.
 
@@ -141,8 +141,8 @@ paste it. More computers are added in the app: Settings → Computers → Add co
 `mau-host pair` on that computer.
 
 Mau finds the agents already running in Herdr or in any tmux pane, so nothing changes in how
-you start them. Outside both, `mau claude` or `mau codex` (with the agent's usual arguments)
-starts the agent in a new tmux session named after the folder, so the phone can see it; inside
+you start them. Outside both, `mau claude`, `mau codex` or `mau agy` (Antigravity CLI)
+starts a new tmux session named after the folder. Pass the agent's usual arguments. Inside
 tmux or Herdr it just runs the agent.
 
 `MAU_LANG=ru` before `sh` makes the host's notifications Russian. The host comes from this

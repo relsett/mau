@@ -1,7 +1,7 @@
 //! mau-host — the Mac side. `install` also links it as `mau`, the name people type.
 //!
 //!   mau-host             serve the phone (and show the pairing QR in a terminal)
-//!   mau claude|codex …    start the agent in tmux (or right here inside tmux/Herdr)
+//!   mau claude|codex|agy …    start the agent in tmux (or right here inside tmux/Herdr)
 //!   mau pair              print the pairing QR and code (good for one phone)
 //!   mau phones            list the paired phones
 //!   mau forget ID         forget a phone (ID: the start of its id, or "all")
@@ -55,13 +55,13 @@ async fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let typed = std::env::args().next().is_some_and(|a| a.rsplit('/').next() == Some("mau"));
     // Our relays as last fetched (`serve` keeps them fresh): what is ours, before anything asks.
-    if !matches!(args.first().map(String::as_str), Some("hook" | "claude" | "codex")) {
+    if !matches!(args.first().map(String::as_str), Some("hook" | "claude" | "codex" | "agy")) {
         mau_core::relays::load_cache(&paths::config_dir());
     }
     match args.as_slice() {
         [] if typed => anyhow::bail!(USAGE),
         [] => serve().await,
-        [agent, rest @ ..] if agent == "claude" || agent == "codex" => launch::run(agent, rest),
+        [agent, rest @ ..] if matches!(agent.as_str(), "claude" | "codex" | "agy") => launch::run(agent, rest),
         [cmd] if cmd == "pair" => pair(),
         [cmd] if cmd == "phones" => phones(),
         [cmd, id] if cmd == "forget" => forget(id),
@@ -86,7 +86,7 @@ async fn main() -> Result<()> {
     }
 }
 
-const USAGE: &str = "usage: mau [claude|codex …] | pair | phones | forget ID|all | relay [set URL [--token [-]] | reset] | license | install | uninstall";
+const USAGE: &str = "usage: mau [claude|codex|agy …] | pair | phones | forget ID|all | relay [set URL [--token [-]] | reset] | license | install | uninstall";
 const RELAY_USAGE: &str = "usage: mau relay [set URL [--token [-]] | reset]
   --token alone asks for the token (or reads it from stdin: `… --token - < file`), as does
   MAU_RELAY_TOKEN_INPUT in the environment; `--token T` works too, but shows T to `ps`.";
@@ -925,7 +925,7 @@ async fn list() -> Result<()> {
             ago(i.seen_ms),
             // The end of the name: Codex's rollouts all begin alike, then come the time and the thread.
             s.transcript.as_ref().map_or("-".into(), |(p, _)| {
-                let stem: Vec<char> = p.file_stem().unwrap_or_default().to_string_lossy().chars().collect();
+                let stem: Vec<char> = sessions::transcript_stem(p).chars().collect();
                 stem[stem.len().saturating_sub(12)..].iter().collect::<String>()
             }),
             i.title,
