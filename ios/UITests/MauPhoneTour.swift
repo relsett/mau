@@ -510,6 +510,10 @@ final class MauPhoneTour: XCTestCase {
     private func find(_ name: String, tab: String = "tab-herdr") {
         // The live sessions: the app may have been left on Recent, where nothing closes.
         let spaces = app.buttons[tab]
+        if spaces.exists && !spaces.isHittable {
+            let strip = element("sessions-tab")
+            for _ in 0..<3 where !spaces.isHittable { strip.swipeLeft() }
+        }
         if spaces.exists && spaces.isHittable { spaces.tap(); sleep(1) }
         let search = app.searchFields.firstMatch
         guard search.exists else { return }

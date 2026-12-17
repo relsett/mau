@@ -291,11 +291,11 @@ object Demo {
                 agent("omp", emptyList(), "/switch {}", true, "/effort {}", compact = false,
                     commands = listOf("/compact", "/clear", "/new", "/model", "/switch", "/effort", "/plan")),
             ),
-            holders = named("holder", listOf("herdr", "codex-app", "tmux")),
+            holders = named("holder", listOf("herdr", "herdr-gui", "codex-app", "tmux")),
             words = mapOf(
                 "en" to mapOf(
                     "agent.claude" to "Claude", "agent.codex" to "Codex", "agent.omp" to "Oh My Pi",
-                    "holder.herdr" to "Herdr", "holder.codex-app" to "Codex", "holder.tmux" to "tmux",
+                    "holder.herdr" to "Herdr", "holder.herdr-gui" to "Herdr GUI", "holder.codex-app" to "Codex", "holder.tmux" to "tmux",
                     "mode.default" to "Ask", "mode.acceptEdits" to "Edits", "mode.plan" to "Plan", "mode.auto" to "Auto",
                     "effort.low" to "Low", "effort.medium" to "Medium", "effort.high" to "High", "effort.max" to "Max",
                 ),
@@ -405,7 +405,7 @@ object Demo {
             }
         }
         // Two holders for the tests of their tabs (MAU_DEMO_TMUX): tmux's sessions, by its own.
-        if ("TMUX" in flags) {
+        if ("TMUX" in flags || "HOLDERS" in flags) {
             fun tmux(id: String, title: String, cwd: String, session: String, ago: Long) = SessionInfo(
                 id = id, backend = "tmux", agent = "claude", title = title, cwd = cwd, status = Status.IDLE,
                 activityMs = now - ago, hasChat = true, lastMessageMs = now - ago, lastReplyMs = now - ago,
@@ -414,6 +414,23 @@ object Demo {
             list = list + listOf(
                 tmux("demo:t1", "✳ Nightly backup script", "/Users/me/ops", "ops", 600_000),
                 tmux("demo:t2", "✳ Disk usage report", "/Users/me/ops/reports", "ops", 1_200_000),
+            )
+        }
+        // All four holders besides Recent (MAU_DEMO_HOLDERS), to exercise horizontal tab scrolling.
+        if ("HOLDERS" in flags) {
+            list = list + listOf(
+                SessionInfo(
+                    id = "demo:g1", backend = "herdr-gui", agent = "claude", title = "✳ Desktop window layout",
+                    cwd = "/Users/me/src/mau", status = Status.IDLE, activityMs = now - 500_000, hasChat = true,
+                    lastMessageMs = now - 500_000, lastReplyMs = now - 500_000, seenMs = now, group = "Desktop",
+                    space = "gui1", spaceOrder = 0u,
+                ),
+                SessionInfo(
+                    id = "demo:c1", backend = "codex-app", agent = "codex", title = "Codex thread review",
+                    cwd = "/Users/me/src/mau", status = Status.IDLE, activityMs = now - 700_000, hasChat = true,
+                    lastMessageMs = now - 700_000, lastReplyMs = now - 700_000, seenMs = now, group = "mau",
+                    space = null, spaceOrder = 0u,
+                ),
             )
         }
         fun msg(i: Int, role: Role, text: String) = ChatItem(i.toULong(), role, text, null, now, null, false)

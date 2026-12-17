@@ -3,6 +3,7 @@ package com.relsett.mau
 import com.relsett.mau.core.SessionInfo
 import com.relsett.mau.core.Status
 import com.relsett.mau.ui.ListPrefs
+import com.relsett.mau.ui.tabWidths
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -84,5 +85,24 @@ class HoldersTest {
         val order = Demo.capabilities.holders.map { it.id }
         assertEquals(listOf("herdr"), Holders.present(Demo.make(ru = false).first, order))
         assertEquals(listOf("herdr", "tmux"), Holders.present(Demo.make(ru = false, flags = setOf("TMUX")).first, order))
+        assertEquals(listOf("herdr", "herdr-gui", "codex-app", "tmux"), Holders.present(Demo.make(ru = false, flags = setOf("HOLDERS")).first, order))
+    }
+
+    @Test fun tabRowWidthsStretchWhenTheyFitAndScrollWhenTheyOverflow() {
+        // Equal widths when every tab fits comfortably in an equal slot.
+        assertEquals(listOf(175, 175), tabWidths(listOf(80, 100), available = 354, spacing = 4))
+        // Remainder pixels spread evenly so tabs fill `available` without a gap.
+        val three = tabWidths(listOf(80, 100, 70), available = 354, spacing = 4)
+        assertEquals(listOf(116, 115, 115), three)
+        assertEquals(354, three.sum() + 8)
+        // Total fits, but one tab exceeds an equal slot (85): keep natural widths plus leftover space.
+        val stretched = tabWidths(listOf(80, 110, 70, 60), available = 354, spacing = 4)
+        assertEquals(listOf(86, 116, 75, 65), stretched)
+        assertEquals(354, stretched.sum() + 12)
+        // Overflows the viewport: keep each tab's natural width for horizontal scrolling.
+        val many = listOf(84, 104, 108, 79, 69)
+        assertEquals(many, tabWidths(many, available = 354, spacing = 4))
+        assertEquals(many, tabWidths(many, available = 0, spacing = 4))
+        assertEquals(emptyList<Int>(), tabWidths(emptyList(), available = 354, spacing = 4))
     }
 }
