@@ -287,7 +287,10 @@ final class MauDemoTests: XCTestCase {
             app.swipeUp()
         }
         let deep = row("Notes #20")
-        for _ in 0..<8 where !deep.exists || !deep.isHittable { app.swipeUp(velocity: .slow) }
+        let searchTop = app.searchFields.firstMatch.exists ? app.searchFields.firstMatch.frame.minY : app.frame.maxY
+        for _ in 0..<8 where !deep.exists || !deep.isHittable || deep.frame.maxY > searchTop - 24 {
+            app.swipeUp(velocity: .slow)
+        }
         XCTAssertTrue(deep.isHittable)
         let y = deep.frame.minY
         deep.tap()
@@ -413,6 +416,60 @@ final class MauDemoTests: XCTestCase {
         let login = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier == 'session-row' AND label CONTAINS 'Fix flaky login'")).firstMatch
         XCTAssertTrue(login.waitForExistence(timeout: 5), "Recent tab did not return")
+    }
+
+    /// Scrolling up and down on a holder tab leaves no extra gap below the tab strip, and
+    /// pressing and dragging across the native segmented control switches tabs with the lens.
+    func testTabsPressDragAndScrollKeepsHeaderFlush() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["MAU_DEMO"] = "1"
+        app.launchEnvironment["MAU_DEMO_HOLDERS"] = "1"
+        app.launchEnvironment["MAU_DEMO_MANY"] = "1"
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+
+        let nav = app.navigationBars.firstMatch
+        let strip = app.descendants(matching: .any)["sessions-tab"]
+        let herdr = app.buttons["tab-herdr"]
+        XCTAssertTrue(herdr.waitForExistence(timeout: 10))
+        herdr.tap()
+
+        // Tab strip stays flush below the inline navigation bar through scroll up and down.
+        let stripY = strip.frame.minY
+        XCTAssertEqual(stripY, nav.frame.maxY, accuracy: 2, "gap between nav bar and tab strip")
+        let firstRow = app.descendants(matching: .any).matching(identifier: "session-row").firstMatch
+        XCTAssertTrue(firstRow.waitForExistence(timeout: 5))
+        let topRowY = firstRow.frame.minY
+        app.swipeUp()
+        app.swipeDown()
+        app.swipeDown()
+        XCTAssertEqual(strip.frame.minY, stripY, accuracy: 1, "tab strip shifted after scroll")
+        XCTAssertEqual(firstRow.frame.minY, topRowY, accuracy: 2, "top row shifted after scrolling back up")
+
+        // Herdr GUI stays snug below the tab strip without extra section top padding.
+        let gui = app.buttons["tab-herdr-gui"]
+        gui.tap()
+        let group = app.descendants(matching: .any).matching(identifier: "project").firstMatch
+        XCTAssertTrue(group.waitForExistence(timeout: 5))
+        let guiGroupY = group.frame.minY
+        app.swipeUp()
+        app.swipeDown()
+        XCTAssertEqual(strip.frame.minY, stripY, accuracy: 1)
+        XCTAssertEqual(group.frame.minY, guiGroupY, accuracy: 2)
+
+        // Press-and-hold on the tab strip and drag to Codex with the native Liquid Glass lens.
+        let codex = app.buttons["tab-codex-app"]
+        XCTAssertTrue(codex.exists)
+        gui.press(forDuration: 0.35, thenDragTo: codex)
+        XCTAssertTrue(codex.wait(for: \.isSelected, toEqual: true, timeout: 4),
+                      "press-and-drag did not switch to Codex")
+
+        // Reset persisted tab choice so subsequent demo tests start on Recent.
+        let recent = app.buttons["tab-recent"]
+        for _ in 0..<3 where !recent.isHittable { strip.swipeRight() }
+        recent.tap()
+        XCTAssertTrue(recent.wait(for: \.isSelected, toEqual: true, timeout: 4))
     }
 
     /// The computer stops answering: a card with the sleeping cat says so over the list.
