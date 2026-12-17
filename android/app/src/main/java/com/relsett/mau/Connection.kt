@@ -312,12 +312,18 @@ class Connection(
     /** Back in the foreground. Returns whether the app was away long enough that what is on screen may be old. */
     fun wake(now: Long = System.currentTimeMillis()): Boolean {
         if (pretending) return false
-        if (waitingForKey) _ticket.value?.let { connect(it) }
-        val away = backgroundAt?.let { now - it > 3000 } ?: false
+        val at = backgroundAt
         backgroundAt = null
+        val away = at?.let { now - it > 3000 } ?: false
+        if (waitingForKey) {
+            _ticket.value?.let { connect(it) }
+            return away
+        }
+        if (at == null) return false
         // Until the computer answers, what is on screen is the cache.
         if (away && _state.value is ConnState.Online) setState(ConnState.Connecting)
-        mau?.wake()
+        // After suspension a pre-sleep connect may sit on a dead socket: dial afresh.
+        if (away) mau?.setNetwork(null) else mau?.wake()
         return away
     }
 
