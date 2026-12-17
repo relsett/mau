@@ -143,17 +143,24 @@ struct KeepSessionPosition: ViewModifier {
     let page: SessionPositions.Page
     let rows: [SessionPositions.Row]
     @State private var visible = VisibleSessions()
+    @State private var restoring = false
 
     func body(content: Content) -> some View {
         ScrollViewReader { reader in
             content
                 .environment(\.visibleSessions, visible)
-                .onScrollPhaseChange { _, phase, context in
+                .onScrollPhaseChange { old, phase, context in
                     let wasScrolling = visible.scrolling
                     if visible.gesture.shouldSave(phase) {
                         let geo = context.geometry
                         let atTop = geo.contentOffset.y + geo.contentInsets.top <= 1
                         model.list.positions.save(page, atTop ? [] : visible.marks())
+                    } else if old == .animating, phase == .idle, !restoring {
+                        // A status-bar tap glides to the top as .animating -> .idle.
+                        let geo = context.geometry
+                        if geo.contentOffset.y + geo.contentInsets.top <= 1 {
+                            model.list.positions.save(page, [])
+                        }
                     }
                     if wasScrolling != visible.scrolling { model.freezeList(visible.scrolling) }
                 }
@@ -166,8 +173,15 @@ struct KeepSessionPosition: ViewModifier {
                         model.freezeList(false)
                     }
                 }
+                .onChange(of: page.searching) { _, searching in
+                    if searching, let first = rows.first {
+                        reader.scrollTo(first, anchor: .top)
+                    }
+                }
                 .task(id: rows) {
                     guard !visible.scrolling, let target = model.list.positions.target(page, in: rows) else { return }
+                    restoring = true
+                    defer { restoring = false }
                     await Task.yield()
                     guard !Task.isCancelled, !visible.scrolling, !visible.align(target) else { return }
                     reader.scrollTo(target.row, anchor: .center)

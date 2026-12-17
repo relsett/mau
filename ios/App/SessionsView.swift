@@ -52,18 +52,34 @@ struct SessionsView: View {
     }
 
     var body: some View {
-        content
+        let onHost = model.sessions.filter(onChosenHost)
+        let hidden = Holders.hiding(hiddenRaw, of: onHost)
+        let here = onHost.filter { !hidden.contains($0.backend) }
+        let holders = Holders.present(here)
+        let current = Self.current(tab, holders: holders)
+        content(here: here, current: current)
+            // One opaque top chrome avoids a double safeAreaInset (where scrolled cards bled
+            // behind transparent banner edges) and keeps inline title + tabs flush.
             .safeAreaInset(edge: .top, spacing: 0) {
-                if model.leaveDemo != nil {
-                    VStack(spacing: 0) {
+                VStack(spacing: 0) {
+                    if model.leaveDemo != nil {
                         demoCard
                         if showsOfflineCard { offlineCard }
+                    } else if model.unpaired {
+                        unpairedCard
+                    } else if showsOfflineCard {
+                        offlineCard
+                    } else if showsTrialBanner {
+                        RelayTrialBanner(open: { relayOffer = true }, close: {
+                            trialBannerClosed = RelayLicense.shared.standing?.trialEnds?.timeIntervalSince1970 ?? 0
+                        })
                     }
-                } else if model.unpaired { unpairedCard } else if showsOfflineCard { offlineCard } else if showsTrialBanner {
-                    RelayTrialBanner(open: { relayOffer = true }, close: {
-                        trialBannerClosed = RelayLicense.shared.standing?.trialEnds?.timeIntervalSince1970 ?? 0
-                    })
+                    if !model.sessions.isEmpty {
+                        tabPicker(holders, current: current)
+                        hostRow
+                    }
                 }
+                .background(Palette.page)
             }
             .onChange(of: RelayLicense.shared.shutOut, initial: true) { offerIfOver() }
             // Another sheet was up when the trial ended: offer once it is gone.
@@ -71,8 +87,9 @@ struct SessionsView: View {
             .onChange(of: creating == nil) { offerIfOver() }
             .sheet(isPresented: $relayOffer) { RelayOfferView(shown: { offered = true }) }
             .navigationTitle("Sessions")
+            .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $query, prompt: Text("Search"))
-            .modifier(LinkWatch(shown: $link))
+            .modifier(LinkWatch(connection: activeConnection, shown: $link))
             .modifier(LinkSubtitle(state: showsOfflineCard ? .fine : link))
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -129,19 +146,20 @@ struct SessionsView: View {
             }
     }
 
-    @ViewBuilder private var content: some View {
+    @ViewBuilder private func content(here: [SessionInfo], current: String) -> some View {
         if model.sessions.isEmpty {
-            if model.sessionsLoaded {
-                emptyState
-            } else {
-                Loader(size: 30)
+            ZStack {
+                if model.sessionsLoaded {
+                    emptyState
+                } else if model.unpaired {
+                    Color.clear
+                } else {
+                    Loader(size: 30)
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Palette.page)
         } else {
-            let onHost = model.sessions.filter(onChosenHost)
-            let hidden = Holders.hiding(hiddenRaw, of: onHost)
-            let here = onHost.filter { !hidden.contains($0.backend) }
-            let holders = Holders.present(here)
-            let current = Self.current(tab, holders: holders)
             let shown = here.filter { matches($0) && (current == Self.recentTab || $0.backend == current) }
             let _ = model.settleTick
             let recent = current == Self.recentTab
@@ -152,7 +170,9 @@ struct SessionsView: View {
             let oldIds = Set(old.map(\.id))
             let groups = recent ? [] : Self.groups(sections.others.filter { !oldIds.contains($0.id) }, demo: model.isDemo)
             let page = SessionPositions.Page(tab: current, host: chosenHost, searching: !query.isEmpty)
-            let rows = visibleRows(sections, recent: recent, groups: groups, old: old)
+            // Keep the same List identity across search entry/exit so .searchable stays intact.
+            let listID = SessionPositions.Page(tab: current, host: chosenHost, searching: false)
+            let rows = visibleRows(sections, recent: recent, groups: groups, old: old, in: current)
             List {
                 // The limits are the Mac's: not over another host's sessions alone.
                 if query.isEmpty, chosenHost == "" || chosenHost == "mac", LimitsLine.shows(model.usage) {
@@ -186,24 +206,16 @@ struct SessionsView: View {
                     top("Others", sections.others, key: "top:others")
                 } else {
                     ForEach(groups, id: \.key) { group($0) }
-                    if !old.isEmpty { older(old) }
+                    if !old.isEmpty { older(old, in: current) }
                 }
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .background(Palette.page)
-            // Rows under the search field fade out instead of peeking out beside it (a blue
-            // "1" of "1 more" next to the field); the top keeps the large title's soft edge.
+            // Rows under the search field fade out instead of peeking out beside it.
             .solidEdges(.bottom)
             .modifier(KeepSessionPosition(page: page, rows: rows))
-            .id(page)
-            .safeAreaInset(edge: .top, spacing: 0) {
-                VStack(spacing: 0) {
-                    tabPicker(holders, current: current)
-                    hostRow
-                }
-                .background(Palette.page)
-            }
+            .id(listID)
         }
     }
 }
@@ -221,7 +233,7 @@ extension SessionsView {
             Text("Start Claude Code or Codex in Herdr or tmux on your computer, and it shows up here.")
         } actions: {
             // Only when the computer is there to start it.
-            if !model.unpaired, case .online = model.connection.state {
+            if !model.unpaired, case .online = activeConnection.state {
                 Button("Start agent") { creating = NewSessionView.Preset(host: chosenHost == "" || chosenHost == "mac" ? nil : chosenHost) }
                     .buttonStyle(.borderedProminent)
                     .tint(Palette.fill)
@@ -251,31 +263,44 @@ extension SessionsView {
         .padding(.vertical, 10)
         .glassCard()
         .padding(.horizontal, 12)
+        .padding(.top, 4)
         .padding(.bottom, 6)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("demo-banner")
     }
 
-    /// The computer stopped answering for a while: the sleeping cat, and that what is here is
-    /// how it last was.
+    /// The computer stopped answering: the sleeping cat, that what is here is how it last was,
+    /// and Try again to dial afresh.
     fileprivate var offlineCard: some View {
-        HStack(spacing: 12) {
-            CatImage(cat: .asleep, size: 60)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Can't reach the computer")
-                    .font(.subheadline.weight(.semibold))
-                Text("It may be asleep. Everything here is as it was when it last answered.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                CatImage(cat: .asleep, size: 56)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Can't reach the computer")
+                        .font(.subheadline.weight(.semibold))
+                    Text("It may be asleep. Everything here is as it was when it last answered.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
             }
-            Spacer(minLength: 0)
+            Button {
+                activeConnection.retry()
+            } label: {
+                Text("Try again")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity, minHeight: 40)
+            }
+            .glassButton()
+            .accessibilityIdentifier("try-again")
         }
         .padding(12)
         .glassCard()
         .padding(.horizontal, 12)
+        .padding(.top, 4)
         .padding(.bottom, 6)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("offline-card")
     }
 
@@ -299,6 +324,7 @@ extension SessionsView {
         .padding(14)
         .glassCard()
         .padding(.horizontal, 12)
+        .padding(.top, 4)
         .padding(.bottom, 6)
         .accessibilityIdentifier("unpaired")
     }
@@ -483,7 +509,7 @@ extension SessionsView {
         return unfolded.contains(g.key) ? g.sessions : Array(g.sessions.prefix(Self.latest))
     }
 
-    private func visibleRows(_ sections: Sections, recent: Bool, groups: [Group], old: [SessionInfo]) -> [SessionPositions.Row] {
+    private func visibleRows(_ sections: Sections, recent: Bool, groups: [Group], old: [SessionInfo], in current: String) -> [SessionPositions.Row] {
         var result = sections.waiting.map { SessionPositions.Row($0, in: "top:waiting") }
         result += sections.unread.map { SessionPositions.Row($0, in: "top:unread") }
         result += sections.working.map { SessionPositions.Row($0, in: "top:working") }
@@ -493,8 +519,9 @@ extension SessionsView {
             result += cards(group).map { SessionPositions.Row($0, in: group.key) }
         }
         if !old.isEmpty {
-            result.append(.group(olderKey))
-            if unfolded.contains(olderKey) { result += old.map { SessionPositions.Row($0, in: olderKey) } }
+            let key = olderKey(current)
+            result.append(.group(key))
+            if unfolded.contains(key) { result += old.map { SessionPositions.Row($0, in: key) } }
         }
         return result
     }
@@ -565,22 +592,23 @@ extension SessionsView {
     }
 
     /// Sessions nobody touched for days, folded until asked for.
-    @ViewBuilder fileprivate func older(_ list: [SessionInfo]) -> some View {
-        let open = unfolded.contains(olderKey)
+    @ViewBuilder fileprivate func older(_ list: [SessionInfo], in current: String) -> some View {
+        let key = olderKey(current)
+        let open = unfolded.contains(key)
         Section {
             if open {
-                ForEach(list, id: \.id) { row($0, place: place($0), in: olderKey) }
+                ForEach(list, id: \.id) { row($0, place: place($0), in: key) }
             }
         } header: {
             foldHeader(Text("Inactive"), count: list.count, folded: !open) {
-                if open { unfolded.remove(olderKey) } else { _ = unfolded.insert(olderKey) }
+                if open { unfolded.remove(key) } else { _ = unfolded.insert(key) }
             }
             .accessibilityIdentifier("older")
-            .sessionAnchor(.group(olderKey))
+            .sessionAnchor(.group(key))
         }
     }
 
-    private var olderKey: String { (model.isDemo ? "demo/" : "") + "\(tab)/older" }
+    private func olderKey(_ current: String) -> String { (model.isDemo ? "demo/" : "") + "\(current)/older" }
 
     /// A section's header that folds it: its name, how many it holds, the chevron.
     fileprivate func foldHeader(_ title: Text, count: Int, folded: Bool, toggle: @escaping () -> Void) -> some View {
@@ -658,13 +686,19 @@ extension SessionsView {
         .accessibilityIdentifier("host-chip")
     }
 
-    /// The filter as it applies: a host since forgotten shows every host again.
-    /// The primary computer stopped answering, its sessions are in the list, and the phone itself
-    /// is online (else it is the phone that is cut off, not the computer asleep).
+    /// The connection the list's status and retry controls operate on.
+    fileprivate var activeConnection: Connection {
+        if chosenHost != "", chosenHost != "mac", let extra = model.extras.first(where: { $0.host == chosenHost }) {
+            return extra.connection
+        }
+        if model.ticket == nil, let first = model.extras.first { return first.connection }
+        return model.connection
+    }
+
+    /// The chosen computer stopped answering (never while unpaired, where the core has stopped,
+    /// and not during the initial 12 s backoff before `macLost` latches).
     fileprivate var showsOfflineCard: Bool {
-        guard link == .lost, chosenHost == "" || chosenHost == "mac" else { return false }
-        if case .offline = model.connection.state { return false }
-        return true
+        !model.unpaired && !activeConnection.unpaired && link == .lost
     }
 
     fileprivate var chosenHost: String {
