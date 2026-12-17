@@ -378,6 +378,43 @@ final class MauDemoTests: XCTestCase {
         XCTAssertTrue(tmux.waitForExistence(timeout: 5), "tmux's tab is not back")
     }
 
+    /// Five tabs (Recent and four holders) keep full labels and scroll sideways instead of crowding.
+    func testManyHolderTabsScrollWithoutCrowding() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["MAU_DEMO"] = "1"
+        app.launchEnvironment["MAU_DEMO_HOLDERS"] = "1"
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+
+        let ids = ["tab-recent", "tab-herdr", "tab-herdr-gui", "tab-codex-app", "tab-tmux"]
+        let buttons = ids.map { app.buttons[$0] }
+        for b in buttons { XCTAssertTrue(b.waitForExistence(timeout: 10), "missing \(b.identifier)") }
+        let strip = app.descendants(matching: .any)["sessions-tab"]
+        for i in 0..<(buttons.count - 1) {
+            XCTAssertLessThanOrEqual(buttons[i].frame.maxX, buttons[i + 1].frame.minX,
+                                     "\(ids[i]) overlaps \(ids[i + 1])")
+        }
+        XCTAssertGreaterThan(buttons[2].frame.width, 90, "Herdr GUI tab was squeezed: \(buttons[2].frame)")
+        keep("many-tabs-start")
+
+        let tmux = app.buttons["tab-tmux"]
+        for _ in 0..<3 where !tmux.isHittable { strip.swipeLeft() }
+        XCTAssertTrue(tmux.isHittable, "tmux tab never scrolled into reach")
+        tmux.tap()
+        let disk = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == 'session-row' AND label CONTAINS 'Disk usage'")).firstMatch
+        XCTAssertTrue(disk.waitForExistence(timeout: 5), "tmux tab did not open")
+        keep("many-tabs-tmux")
+
+        let recent = app.buttons["tab-recent"]
+        for _ in 0..<3 where !recent.isHittable { strip.swipeRight() }
+        recent.tap()
+        let login = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == 'session-row' AND label CONTAINS 'Fix flaky login'")).firstMatch
+        XCTAssertTrue(login.waitForExistence(timeout: 5), "Recent tab did not return")
+    }
+
     /// The computer stops answering: a card with the sleeping cat says so over the list.
     func testOfflineCardWhenTheComputerStopsAnswering() {
         continueAfterFailure = false
