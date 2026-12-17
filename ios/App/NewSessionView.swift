@@ -84,9 +84,16 @@ struct NewSessionView: View {
                 }
                 Section {
                     VStack(spacing: 10) {
-                        Segments(items: pickable.map { ($0.id, Catalog.shared.word($0.name)) }, selection: agent, tag: "agent") { savedAgent = $0 }
+                        Segments(items: pickable.map { ($0.id, Catalog.shared.word($0.name)) }, selection: agent, tag: "agent") {
+                            savedAgent = $0
+                            startFailed = nil
+                            resumeFailed = nil
+                        }
                         if let place, places.count > 1 {
-                            Segments(items: places.map { ($0, placeName($0)) }, selection: place.holder, tag: "holder") { pick(Place(holder: $0)) }
+                            Segments(items: places.map { ($0, placeName($0)) }, selection: place.holder, tag: "holder") {
+                                pick(Place(holder: $0))
+                                startFailed = nil
+                            }
                         }
                     }
                     .listRowInsets(EdgeInsets())
@@ -100,7 +107,7 @@ struct NewSessionView: View {
                                 focusName = id == SpaceList.new && starts != nil
                             }
                         } label: {
-                            LabeledContent("Workspace", value: space == SpaceList.new ? String(localized: "New") : spaces.first { $0.id == space }?.name ?? space)
+                            LabeledContent("Workspace", value: space == SpaceList.new ? String(localized: "New") : spaces(of: place.holder).first { $0.id == space }?.name ?? space)
                         }
                         .accessibilityIdentifier("space")
                         // A computer from before names calls it after its folder.
@@ -178,7 +185,11 @@ struct NewSessionView: View {
                 guard focusName else { return }
                 focusName = false
                 proxy.scrollTo("space-name", anchor: .center)
-                naming = true
+                // Yield one tick so a recreated space-name field has mounted after the pop.
+                Task { @MainActor in
+                    await Task.yield()
+                    naming = true
+                }
             }
             .onDisappear {
                 // NavigationStack restores the same field's first responder on Back.
@@ -199,7 +210,7 @@ struct NewSessionView: View {
             .navigationDestination(for: Page.self) { page in
                 switch page {
                 case .folders:
-                    FolderList(folders: $folders, failed: $loadFailed, chosen: shownFolder, retry: { Task { await load() } }) { picked in
+                    FolderList(folders: $folders, failed: $loadFailed, chosen: shownFolder, retry: { Task { await reloadAll() } }) { picked in
                         folder = picked
                         pages = []
                     }
@@ -216,7 +227,11 @@ struct NewSessionView: View {
             .task(id: host) {
                 if !hostChosen {
                     hostChosen = true
-                    host = preset.host ?? (model.ticket == nil ? model.extras.first?.host ?? "" : "")
+                    let initial = preset.host ?? (model.ticket == nil ? model.extras.first?.host ?? "" : "")
+                    if initial != host {
+                        host = initial
+                        return
+                    }
                 }
                 let now = host.isEmpty ? nil : host
                 if model.newSessionHost != now {
@@ -229,14 +244,10 @@ struct NewSessionView: View {
                     placed = false
                     past = []
                     picked = nil
+                    startFailed = nil
+                    resumeFailed = nil
                 }
-                // All at once, each section filled as its answer comes: the past conversations
-                // take the Mac longest (it reads their transcripts) and must not hold the rest up.
-                async let f: Void = load()
-                async let r: Void = loadPast(on: now)
-                async let m: Void = loadModels()
-                async let s: Void = loadSpaces(on: now)
-                _ = await (f, r, m, s)
+                await reloadAll()
             }
         }
     }
@@ -403,7 +414,7 @@ struct NewSessionView: View {
                 Text(verbatim: loadFailed)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-                Button("Retry") { Task { await load() } }
+                Button("Retry") { Task { await reloadAll() } }
                     .frame(minHeight: 44)
             }
         } else {
@@ -469,11 +480,22 @@ struct NewSessionView: View {
         await model.refreshCapabilities(on: chosenHost)
     }
 
+    /// All at once, each section filled as its answer comes: the past conversations take the
+    /// Mac longest (it reads their transcripts) and must not hold the rest up.
+    private func reloadAll() async {
+        let now = model.newSessionHost
+        async let f: Void = load()
+        async let r: Void = loadPast(on: now)
+        async let m: Void = loadModels()
+        async let s: Void = loadSpaces(on: now)
+        _ = await (f, r, m, s)
+    }
+
     /// `host`: the computer they are asked of (nil: the Mac).
     private func loadSpaces(on host: String?) async {
         guard spaces.isEmpty, starts == nil else { return }
         let p = await model.places()
-        guard model.newSessionHost == host else { return }
+        guard !Task.isCancelled, model.newSessionHost == host else { return }
         spaces = p.spaces
         starts = p.starts
         makes = p.makes
