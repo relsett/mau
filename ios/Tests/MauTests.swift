@@ -1200,4 +1200,19 @@ final class HoldersTests: XCTestCase {
         conn.disconnect()
         XCTAssertFalse(conn.macLost)
     }
+
+    @MainActor func testConnectionWakeHandlesColdLaunchBackgroundLaunchAndResume() {
+        let now = Date()
+        // Normal cold foreground launch: does not mark away or interrupt the initial dial.
+        let cold = Connection(askForPush: false)
+        XCTAssertFalse(cold.wake(now: now))
+        // Launched in background (no didEnterBackground) and opened later: treated as away.
+        let bgLaunch = Connection(askForPush: false)
+        XCTAssertTrue(bgLaunch.wake(now: now.addingTimeInterval(10)))
+        // Quick switcher (<3s) vs long background (>3s).
+        cold.didEnterBackground()
+        XCTAssertFalse(cold.wake(now: Date().addingTimeInterval(1)))
+        cold.didEnterBackground()
+        XCTAssertTrue(cold.wake(now: Date().addingTimeInterval(10)))
+    }
 }

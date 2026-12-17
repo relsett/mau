@@ -42,6 +42,8 @@ final class Connection {
     /// Paired, but the phone's key could not be read (keychain locked): try again on wake.
     @ObservationIgnored private var waitingForKey = false
     @ObservationIgnored private var backgroundAt: Date?
+    @ObservationIgnored private let createdAt = Date()
+    @ObservationIgnored private var hasBeenActive = false
     /// The demo's Mac: never really there, never lost.
     @ObservationIgnored private var pretending = false
 
@@ -293,15 +295,29 @@ final class Connection {
     /// Back in the foreground. Returns whether the app was away long enough that what is on
     /// screen may be old.
     @discardableResult
-    func wake() -> Bool {
+    func wake(now: Date = Date()) -> Bool {
         if pretending { return false }
-        if waitingForKey, let ticket { connect(ticket) }
-        let away = backgroundAt.map { Date().timeIntervalSince($0) > 3 } ?? false
+        let since: Date? = backgroundAt ?? (!hasBeenActive ? createdAt : nil)
+        let away = since.map { now.timeIntervalSince($0) > 3 } ?? false
+        let firstLaunch = !hasBeenActive && backgroundAt == nil && !away
         backgroundAt = nil
+        hasBeenActive = true
+        if waitingForKey, let ticket {
+            connect(ticket)
+            return away
+        }
+        // Cold foreground launch: `connect` just started dialing, do not interrupt it.
+        if firstLaunch { return false }
         // Until the Mac answers, what is on screen is the cache. Say so (a live connection
         // answers in a moment and the pill never shows).
         if away, case .online = state { state = .connecting }
-        mau?.wake()
+        if away {
+            // After suspension the socket or VPN/Wi-Fi IP may have gone stale: refresh the IP
+            // and drop any pre-suspension connect attempt instead of waiting out its timeout.
+            mau?.setNetwork(physicalIp: PhysicalIP.behindVPN())
+        } else {
+            mau?.wake()
+        }
         return away
     }
 
