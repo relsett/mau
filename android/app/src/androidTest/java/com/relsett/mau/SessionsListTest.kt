@@ -164,9 +164,12 @@ class SessionsListTest {
         Ui.launch("MAU_DEMO" to "1", "MAU_DEMO_HOLDERS" to "1").use {
             val ids = listOf("tab-recent", "tab-herdr", "tab-herdr-gui", "tab-codex-app", "tab-tmux")
             for (id in ids) compose.waitFor(id)
-            val boxes = ids.map { compose.tag(it).fetchSemanticsNode().boundsInRoot }
-            for (i in 0 until boxes.lastIndex) {
-                assertTrue("${ids[i]} overlaps ${ids[i + 1]}", boxes[i].right <= boxes[i + 1].left)
+            val spans = ids.map {
+                val n = compose.tag(it).fetchSemanticsNode()
+                n.positionInRoot.x to (n.positionInRoot.x + n.size.width)
+            }
+            for (i in 0 until spans.lastIndex) {
+                assertTrue("${ids[i]} overlaps ${ids[i + 1]}", spans[i].second <= spans[i + 1].first)
             }
             compose.tag("tab-tmux").performScrollTo().performClick()
             compose.tag("tab-tmux").assertIsSelected()
