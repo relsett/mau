@@ -231,10 +231,10 @@ private struct HostPage: View {
             Button("Forget", role: .destructive) {
                 if let host {
                     model.forgetHost(host)
-                    dismiss()
                 } else {
                     model.forget()
                 }
+                dismiss()
             }
         } message: {
             if host != nil { Text("Its sessions keep running there.") }

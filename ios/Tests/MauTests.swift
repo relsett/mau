@@ -1186,4 +1186,18 @@ final class HoldersTests: XCTestCase {
         XCTAssertEqual(TabRowLayout.widths(natural: many, available: 0, spacing: 4), many)
         XCTAssertEqual(TabRowLayout.widths(natural: [], available: 354, spacing: 4), [])
     }
+
+    @MainActor func testConnectionRetryClearsLostAndReconnects() {
+        let conn = Connection(askForPush: false)
+        conn.pretendOnline()
+        conn.pretendLost()
+        conn.markLostForTest()
+        XCTAssertTrue(conn.macLost)
+        conn.retry()
+        XCTAssertFalse(conn.macLost)
+        if case .connecting = conn.state {} else { XCTFail("expected connecting, got \(conn.state)") }
+        conn.markLostForTest()
+        conn.disconnect()
+        XCTAssertFalse(conn.macLost)
+    }
 }

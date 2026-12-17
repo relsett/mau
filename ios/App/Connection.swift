@@ -83,6 +83,7 @@ final class Connection {
     #if DEBUG
     /// MAU_DEMO_LOST=1: the Mac stops answering.
     func pretendLost() { state = .connecting }
+    func markLostForTest() { macLost = true }
     #endif
 
     // MARK: Pairing
@@ -154,6 +155,9 @@ final class Connection {
         listener = nil
         ticket = nil
         unpaired = false
+        lostTimer?.cancel()
+        lostTimer = nil
+        macLost = false
     }
 
     /// Ends the link like `disconnect`, but hands over the core object still running, for one
@@ -303,6 +307,22 @@ final class Connection {
 
     func didEnterBackground() {
         backgroundAt = Date()
+    }
+
+    /// Try again, pressed: a new connect at once, not only a nudge. A wake is heard only between
+    /// connects, so one hanging on a dead path would keep the button doing nothing for its whole
+    /// timeout; a network change ends it and dials afresh.
+    func retry() {
+        if waitingForKey {
+            if let ticket { connect(ticket) }
+            return
+        }
+        AppModel.trace("link try again")
+        lostTimer?.cancel()
+        lostTimer = nil
+        macLost = false
+        state = .connecting
+        if !pretending { mau?.setNetwork(physicalIp: PhysicalIP.behindVPN()) }
     }
 
     // MARK: Push

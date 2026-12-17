@@ -425,8 +425,12 @@ final class MauDemoTests: XCTestCase {
         app.launch()
         let card = app.descendants(matching: .any)["offline-card"]
         XCTAssertTrue(card.waitForExistence(timeout: 30), "no card when the computer stopped answering")
-        XCTAssertTrue(card.label.contains("Can't reach the computer"), "card: \(card.label)")
+        XCTAssertTrue(app.staticTexts["Can't reach the computer"].exists, "missing offline card title")
+        let retry = app.buttons["try-again"]
+        XCTAssertTrue(retry.exists, "no Try again button on offline card")
         keep("offline-card")
+        retry.tap()
+        XCTAssertTrue(card.waitForNonExistence(timeout: 5), "Try again did not start reconnecting")
     }
 
     /// The session waiting for you says so on its card; a working one has its plan's step in
