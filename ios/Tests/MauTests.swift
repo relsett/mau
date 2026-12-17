@@ -1215,4 +1215,48 @@ final class HoldersTests: XCTestCase {
         cold.didEnterBackground()
         XCTAssertTrue(cold.wake(now: Date().addingTimeInterval(10)))
     }
+
+    @MainActor func testSessionTabsStretchScrollAndTagSegments() {
+        let view = TabsScrollView(frame: CGRect(x: 0, y: 0, width: 402, height: TabsScrollView.totalHeight))
+        let few = [
+            SessionTabItem(value: "recent", title: "Recent", accessibilityID: "tab-recent"),
+            SessionTabItem(value: "herdr", title: "Herdr", accessibilityID: "tab-herdr"),
+        ]
+        view.update(items: few, selection: "recent", animated: false)
+        view.layoutIfNeeded()
+        XCTAssertFalse(view.isScrollEnabled, "two tabs fit and should not scroll")
+        XCTAssertFalse(view.delaysContentTouches, "two tabs should activate the lens without delay")
+
+        let many = [
+            SessionTabItem(value: "recent", title: "Recent", accessibilityID: "tab-recent"),
+            SessionTabItem(value: "herdr", title: "Herdr TUI", accessibilityID: "tab-herdr"),
+            SessionTabItem(value: "herdr-gui", title: "Herdr GUI", accessibilityID: "tab-herdr-gui"),
+            SessionTabItem(value: "codex-app", title: "Codex", accessibilityID: "tab-codex-app"),
+            SessionTabItem(value: "tmux", title: "tmux", accessibilityID: "tab-tmux"),
+        ]
+        view.update(items: many, selection: "herdr-gui", animated: false)
+        view.layoutIfNeeded()
+        XCTAssertTrue(view.isScrollEnabled, "five tabs should scroll horizontally")
+        XCTAssertTrue(view.delaysContentTouches, "overflowing tabs should let immediate swipes scroll")
+
+        func orderedIDs(in root: UIView) -> [String] {
+            var found: [(CGFloat, String)] = []
+            func walk(_ v: UIView) {
+                if let id = v.accessibilityIdentifier, id.hasPrefix("tab-") {
+                    found.append((v.convert(v.bounds, to: root).minX, id))
+                }
+                for sub in v.subviews { walk(sub) }
+            }
+            walk(root)
+            return found.sorted { $0.0 < $1.0 }.map(\.1)
+        }
+        XCTAssertEqual(orderedIDs(in: view), many.map(\.accessibilityID))
+
+        // Scrolling right while overflowing, then shrinking back to two tabs, must reset offset.
+        view.contentOffset.x = 60
+        view.update(items: few, selection: "recent", animated: false)
+        view.layoutIfNeeded()
+        XCTAssertFalse(view.isScrollEnabled)
+        XCTAssertEqual(view.contentOffset.x, -TabsScrollView.horizontalInset, accuracy: 0.5)
+    }
 }
