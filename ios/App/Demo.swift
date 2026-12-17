@@ -328,10 +328,10 @@ enum Demo {
                 agent("omp", [], switchModel: "/switch {}", idleOnly: true, effort: "/effort {}", compact: false,
                       commands: ["/compact", "/clear", "/new", "/model", "/switch", "/effort", "/plan"]),
             ],
-            holders: named("holder", ["herdr", "codex-app", "tmux"]),
+            holders: named("holder", ["herdr", "herdr-gui", "codex-app", "tmux"]),
             words: [
                 "en": ["agent.claude": "Claude", "agent.codex": "Codex", "agent.codex-app": "Codex app", "agent.omp": "Oh My Pi",
-                       "holder.herdr": "Herdr", "holder.codex-app": "Codex", "holder.tmux": "tmux",
+                       "holder.herdr": "Herdr", "holder.herdr-gui": "Herdr GUI", "holder.codex-app": "Codex", "holder.tmux": "tmux",
                        "mode.default": "Ask", "mode.acceptEdits": "Edits", "mode.plan": "Plan", "mode.auto": "Auto",
                        "effort.low": "Low", "effort.medium": "Medium", "effort.high": "High", "effort.max": "Max"],
                 "ru": ["mode.default": "Спрашивать", "mode.acceptEdits": "Правки", "mode.plan": "План", "mode.auto": "Авто",
@@ -420,7 +420,8 @@ enum Demo {
             }
         }
         // Two holders for the tests of their tabs (MAU_DEMO_TMUX): tmux's sessions, by its own.
-        if ProcessInfo.processInfo.environment["MAU_DEMO_TMUX"] == "1" {
+        let allHolders = ProcessInfo.processInfo.environment["MAU_DEMO_HOLDERS"] == "1"
+        if ProcessInfo.processInfo.environment["MAU_DEMO_TMUX"] == "1" || allHolders {
             func tmux(_ id: String, _ title: String, _ cwd: String, _ session: String, _ order: UInt32, _ ago: Int64) -> SessionInfo {
                 SessionInfo(id: id, backend: "tmux", agent: "claude", title: title, cwd: cwd, status: .idle,
                             activityMs: now - ago, hasChat: true, lastMessageMs: now - ago, lastReplyMs: now - ago,
@@ -429,6 +430,19 @@ enum Demo {
             }
             list += [tmux("demo:t1", "✳ Nightly backup script", "/Users/me/ops", "ops", 1, 600_000),
                      tmux("demo:t2", "✳ Disk usage report", "/Users/me/ops/reports", "ops", 1, 1_200_000)]
+        }
+        // All four holders besides Recent (MAU_DEMO_HOLDERS), to exercise horizontal tab scrolling.
+        if allHolders {
+            list += [
+                SessionInfo(id: "demo:g1", backend: "herdr-gui", agent: "claude", title: "✳ Desktop window layout",
+                            cwd: "/Users/me/src/mau", status: .idle, activityMs: now - 500_000, hasChat: true,
+                            lastMessageMs: now - 500_000, lastReplyMs: now - 500_000, seenMs: now, group: "Desktop",
+                            space: "gui1", spaceOrder: 0),
+                SessionInfo(id: "demo:c1", backend: "codex-app", agent: "codex", title: "Codex thread review",
+                            cwd: "/Users/me/src/mau", status: .idle, activityMs: now - 700_000, hasChat: true,
+                            lastMessageMs: now - 700_000, lastReplyMs: now - 700_000, seenMs: now, group: "mau",
+                            space: nil, spaceOrder: 0),
+            ]
         }
         func msg(_ i: UInt64, _ role: Role, _ text: String) -> ChatItem {
             ChatItem(idx: i, role: role, text: text, detail: nil, atMs: at, tool: nil, clipped: false)
