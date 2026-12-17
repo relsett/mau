@@ -4,8 +4,10 @@ import android.icu.text.DateFormat
 import android.icu.text.MeasureFormat
 import android.icu.util.Measure
 import android.icu.util.MeasureUnit
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.spring
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import kotlinx.coroutines.Job
@@ -84,6 +86,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -101,6 +104,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -119,6 +125,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import com.relsett.mau.AppModel
 import com.relsett.mau.Connection
@@ -504,32 +511,123 @@ private fun SearchField(query: String, change: (String) -> Unit) {
 }
 
 /**
+ * Tab widths in one row: equal when every tab fits in an equal slot, stretched to fill
+ * `available` when their natural widths fit, or natural widths for horizontal scrolling.
+ */
+internal fun tabWidths(natural: List<Int>, available: Int, spacing: Int): List<Int> {
+    if (natural.isEmpty()) return emptyList()
+    val gaps = spacing * (natural.size - 1)
+    val total = natural.sum() + gaps
+    if (available <= total) return natural
+    val equal = (available - gaps) / natural.size
+    if (natural.max() <= equal) {
+        // Spread any remainder pixels so the tabs fill `available` without a gap.
+        val rem = (available - gaps) - equal * natural.size
+        return List(natural.size) { i -> equal + if (i < rem) 1 else 0 }
+    }
+    val extra = (available - total) / natural.size
+    val rem = (available - total) - extra * natural.size
+    return natural.mapIndexed { i, w -> w + extra + if (i < rem) 1 else 0 }
+}
+
+/**
  * Recent, then a tab for each holder: big and easy to hit, the highlight sliding from one to the
- * other. A holder's name is its product's own, not translated.
+ * other, scrolling sideways once the labels would crowd each other. A holder's name is its
+ * product's own, not translated.
  */
 @Composable
 private fun TabSwitch(holders: List<String>, current: String, choose: (String) -> Unit) {
     val p = LocalPalette.current
+    val density = LocalDensity.current
     val tabs = listOf(ListPrefs.RECENT to stringResource(R.string.list_recent)) + holders.map { it to Holders.name(it) }
-    BoxWithConstraints(
-        Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth()
-            .background(p.sunken, CircleShape).padding(2.dp).testTag("sessions-tab"),
-    ) {
-        val width = maxWidth / tabs.size
-        val x by animateDpAsState(width * tabs.indexOfFirst { it.first == current }.coerceAtLeast(0), label = "tab")
-        Box(Modifier.offset(x = x).width(width).height(44.dp).shadow(2.dp, CircleShape).background(p.surface, CircleShape))
-        Row {
-            for ((t, words) in tabs) {
-                val on = current == t
-                Box(
-                    Modifier.weight(1f).height(44.dp).clip(CircleShape)
-                        .selectable(selected = on, role = Role.Tab) { choose(t) }.testTag("tab-$t"),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        words, Modifier.padding(horizontal = 4.dp), fontWeight = FontWeight.SemiBold,
-                        color = if (on) p.text else p.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
+    val selected = tabs.indexOfFirst { it.first == current }.coerceAtLeast(0)
+    val scroll = rememberScrollState()
+    val slots = remember { mutableStateMapOf<String, Pair<Int, Int>>() }
+    val pillX = remember { Animatable(0f) }
+    val pillW = remember { Animatable(0f) }
+    var placed by remember { mutableStateOf(false) }
+    var lastTab by remember { mutableStateOf(current) }
+
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val marginPx = with(density) { 16.dp.roundToPx() }
+        val trackPadPx = with(density) { 2.dp.roundToPx() }
+        val spacingPx = with(density) { 4.dp.roundToPx() }
+        val minTabPx = with(density) { 44.dp.roundToPx() }
+        val availablePx = (constraints.maxWidth - marginPx * 2 - trackPadPx * 2).coerceAtLeast(0)
+
+        val currentSlot = slots[current]
+        LaunchedEffect(current, currentSlot, availablePx, scroll.maxValue) {
+            val (x, w) = currentSlot ?: return@LaunchedEffect
+            val scrollTo = (x + w / 2 - availablePx / 2).coerceIn(0, scroll.maxValue)
+            if (!placed) {
+                pillX.snapTo(x.toFloat())
+                pillW.snapTo(w.toFloat())
+                placed = true
+                lastTab = current
+                scroll.scrollTo(scrollTo)
+            } else if (lastTab != current) {
+                lastTab = current
+                val spec = spring<Float>(stiffness = Spring.StiffnessMediumLow)
+                launch { pillX.animateTo(x.toFloat(), spec) }
+                launch { pillW.animateTo(w.toFloat(), spec) }
+                scroll.animateScrollTo(scrollTo)
+            } else {
+                pillX.snapTo(x.toFloat())
+                pillW.snapTo(w.toFloat())
+                scroll.scrollTo(scrollTo)
+            }
+        }
+
+        Box(Modifier.fillMaxWidth().horizontalScroll(scroll).padding(horizontal = 16.dp, vertical = 4.dp)) {
+            Box(Modifier.background(p.sunken, CircleShape).padding(2.dp).testTag("sessions-tab")) {
+                Layout(
+                    content = {
+                        Box(Modifier.shadow(2.dp, CircleShape).background(p.surface, CircleShape))
+                        for ((t, words) in tabs) {
+                            val on = current == t
+                            Box(
+                                Modifier.heightIn(min = 44.dp).clip(CircleShape)
+                                    .onPlaced { coords ->
+                                        val pos = coords.positionInParent().x.roundToInt() to coords.size.width
+                                        if (slots[t] != pos) slots[t] = pos
+                                    }
+                                    .selectable(selected = on, role = Role.Tab) { choose(t) }.testTag("tab-$t"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    words, Modifier.padding(horizontal = 14.dp), fontWeight = FontWeight.SemiBold,
+                                    color = if (on) p.text else p.secondary, maxLines = 1, softWrap = false,
+                                )
+                            }
+                        }
+                    },
+                ) { measurables, _ ->
+                    val pillMeasurable = measurables[0]
+                    val tabMeasurables = measurables.subList(1, measurables.size)
+                    val natural = tabMeasurables.map { it.maxIntrinsicWidth(Constraints.Infinity).coerceAtLeast(minTabPx) }
+                    val widths = tabWidths(natural, availablePx, spacingPx)
+                    val height = tabMeasurables.maxOfOrNull { it.minIntrinsicHeight(Constraints.Infinity) }
+                        ?.coerceAtLeast(minTabPx) ?: minTabPx
+                    val tabPlaceables = tabMeasurables.mapIndexed { i, m ->
+                        m.measure(Constraints.fixed(widths[i], height))
+                    }
+                    val xs = IntArray(widths.size)
+                    var cursor = 0
+                    for (i in widths.indices) {
+                        xs[i] = cursor
+                        cursor += widths[i] + if (i < widths.lastIndex) spacingPx else 0
+                    }
+                    val selW = (if (placed) pillW.value.roundToInt() else widths.getOrElse(selected) { 0 })
+                        .coerceIn(0, cursor)
+                    val selX = (if (placed) pillX.value.roundToInt() else xs.getOrElse(selected) { 0 })
+                        .coerceIn(0, (cursor - selW).coerceAtLeast(0))
+                    val pillPlaceable = pillMeasurable.measure(Constraints.fixed(selW, height))
+                    layout(cursor, height) {
+                        pillPlaceable.placeRelative(selX, 0)
+                        for (i in tabPlaceables.indices) {
+                            tabPlaceables[i].placeRelative(xs[i], 0)
+                        }
+                    }
                 }
             }
         }

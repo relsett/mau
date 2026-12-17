@@ -33,6 +33,8 @@ struct SessionsView: View {
     @AppStorage("hiddenHolders") private var hiddenRaw = ""
     /// The highlight that slides from one tab to the other.
     @Namespace private var tabHighlight
+    /// The tab strip's viewport width, so tabs stretch to fill it when they fit and scroll when they don't.
+    @State private var tabsWidth: CGFloat = 0
 
     /// Once the trial is over and the relay keeps the phone out: the offer, once a launch,
     /// when no other sheet is up (it would not show).
@@ -198,8 +200,6 @@ struct SessionsView: View {
             .safeAreaInset(edge: .top, spacing: 0) {
                 VStack(spacing: 0) {
                     tabPicker(holders, current: current)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 4)
                     hostRow
                 }
                 .background(Palette.page)
@@ -371,18 +371,41 @@ extension SessionsView {
     }
 
     /// Recent, then a tab for each holder: big and easy to hit (the system's segmented control
-    /// stays small).
+    /// stays small), scrolling sideways once the labels would crowd each other.
     fileprivate func tabPicker(_ holders: [String], current: String) -> some View {
-        HStack(spacing: 4) {
-            tabButton(Text("Recent"), Self.recentTab, current: current, id: "tab-recent")
-            ForEach(holders, id: \.self) { h in
-                tabButton(Text(verbatim: Holders.name(h)), h, current: current, id: "tab-\(h)")
+        // Outer horizontal margin (16 × 2) + capsule track padding (2 × 2) = 36.
+        let innerWidth = max(0, tabsWidth - 36)
+        return ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                TabRowLayout(spacing: 4, minTotalWidth: innerWidth) {
+                    tabButton(Text("Recent"), Self.recentTab, current: current, id: "tab-recent")
+                        .id(Self.recentTab)
+                    ForEach(holders, id: \.self) { h in
+                        tabButton(Text(verbatim: Holders.name(h)), h, current: current, id: "tab-\(h)")
+                            .id(h)
+                    }
+                }
+                // Only the highlight slides: the list itself changes at once, as it did.
+                .animation(.snappy, value: current)
+                .padding(2)
+                .background(Palette.sunken, in: Capsule())
+                // Vertical padding inside the scroll view keeps the pill's shadow from clipping.
+                .padding(.horizontal, 16)
+                .padding(.vertical, 4)
+            }
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { tabsWidth = $0 }
+            .onAppear { proxy.scrollTo(current, anchor: .center) }
+            .onChange(of: tabsWidth) { old, new in
+                if old == 0, new > 0 { proxy.scrollTo(current, anchor: .center) }
+            }
+            .onChange(of: current) {
+                withAnimation(.snappy) { proxy.scrollTo(current, anchor: .center) }
+            }
+            .onChange(of: holders) {
+                proxy.scrollTo(current, anchor: .center)
             }
         }
-        // Only the highlight slides: the list itself changes at once, as it did.
-        .animation(.snappy, value: current)
-        .padding(2)
-        .background(Palette.sunken, in: Capsule())
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("sessions-tab")
     }
@@ -396,7 +419,8 @@ extension SessionsView {
                 .font(.body.weight(.semibold))
                 .foregroundStyle(on ? .primary : .secondary)
                 .lineLimit(1)
-                .minimumScaleFactor(0.7)
+                .fixedSize()
+                .padding(.horizontal, 14)
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .background {
                     if on {
@@ -829,6 +853,53 @@ struct StatusSign: View {
             if unread {
                 MovingCat(moment: .dozing, size: 48, still: stale, phase: phase, label: Text("Finished"))
             }
+        }
+    }
+}
+
+/// Tabs in one row: equal widths when every label fits comfortably, stretched proportionally
+/// when their natural widths fit, or natural widths for horizontal scrolling when they overflow.
+struct TabRowLayout: Layout {
+    var spacing: CGFloat = 4
+    var minTotalWidth: CGFloat = 0
+
+    static func widths(natural: [CGFloat], available: CGFloat, spacing: CGFloat) -> [CGFloat] {
+        guard !natural.isEmpty else { return [] }
+        let gaps = spacing * CGFloat(max(0, natural.count - 1))
+        let total = natural.reduce(0, +) + gaps
+        guard available > total else { return natural }
+        let equal = (available - gaps) / CGFloat(natural.count)
+        if (natural.max() ?? 0) <= equal {
+            return Array(repeating: equal, count: natural.count)
+        }
+        let extra = (available - total) / CGFloat(natural.count)
+        return natural.map { $0 + extra }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard !subviews.isEmpty else { return .zero }
+        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        let natural = sizes.map { max(44, $0.width) }
+        let widths = Self.widths(natural: natural, available: minTotalWidth, spacing: spacing)
+        let gaps = spacing * CGFloat(max(0, widths.count - 1))
+        let totalWidth = widths.reduce(0, +) + gaps
+        let height = sizes.map(\.height).max() ?? 44
+        return CGSize(width: totalWidth, height: max(44, height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard !subviews.isEmpty else { return }
+        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        let natural = sizes.map { max(44, $0.width) }
+        let widths = Self.widths(natural: natural, available: minTotalWidth, spacing: spacing)
+        var x = bounds.minX
+        for (subview, width) in zip(subviews, widths) {
+            subview.place(
+                at: CGPoint(x: x, y: bounds.midY),
+                anchor: .leading,
+                proposal: ProposedViewSize(width: width, height: bounds.height)
+            )
+            x += width + spacing
         }
     }
 }

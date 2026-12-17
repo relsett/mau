@@ -20,6 +20,7 @@ import androidx.compose.ui.test.junit4.ComposeTestRule
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
@@ -155,6 +156,24 @@ class SessionsListTest {
             compose.tag("holder-herdr").assertIsEnabled()
             compose.tag("back").performClick()
             compose.waitFor("tab-tmux")
+        }
+    }
+
+    /** Five tabs (Recent and four holders) keep full labels and scroll sideways instead of crowding. */
+    @Test fun manyHolderTabsScrollWithoutCrowding() {
+        Ui.launch("MAU_DEMO" to "1", "MAU_DEMO_HOLDERS" to "1").use {
+            val ids = listOf("tab-recent", "tab-herdr", "tab-herdr-gui", "tab-codex-app", "tab-tmux")
+            for (id in ids) compose.waitFor(id)
+            val boxes = ids.map { compose.tag(it).fetchSemanticsNode().boundsInRoot }
+            for (i in 0 until boxes.lastIndex) {
+                assertTrue("${ids[i]} overlaps ${ids[i + 1]}", boxes[i].right <= boxes[i + 1].left)
+            }
+            compose.tag("tab-tmux").performScrollTo().performClick()
+            compose.tag("tab-tmux").assertIsSelected()
+            compose.waitFor("session-row", "Disk usage report")
+            compose.tag("tab-recent").performScrollTo().performClick()
+            compose.tag("tab-recent").assertIsSelected()
+            compose.waitFor("session-row", "Fix flaky login test on CI")
         }
     }
 

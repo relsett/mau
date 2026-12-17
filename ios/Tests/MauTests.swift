@@ -1172,4 +1172,18 @@ final class HoldersTests: XCTestCase {
         XCTAssertEqual(Holders.hidden(Holders.raw(["tmux", "herdr"])), ["tmux", "herdr"])
         XCTAssertEqual(Holders.hidden(""), [])
     }
+
+    func testTabRowWidthsStretchWhenTheyFitAndScrollWhenTheyOverflow() {
+        // Equal widths when every tab fits comfortably in an equal slot.
+        XCTAssertEqual(TabRowLayout.widths(natural: [80, 100], available: 354, spacing: 4), [175, 175])
+        // Total fits, but one tab exceeds an equal slot (85.5): keep natural widths plus leftover space.
+        let stretched = TabRowLayout.widths(natural: [80, 110, 70, 60], available: 354, spacing: 4)
+        XCTAssertEqual(stretched, [85.5, 115.5, 75.5, 65.5])
+        XCTAssertEqual(stretched.reduce(0, +) + 12, 354, accuracy: 0.001)
+        // Overflows the viewport: keep each tab's natural width for horizontal scrolling.
+        let many: [CGFloat] = [84, 104, 108, 79, 69]
+        XCTAssertEqual(TabRowLayout.widths(natural: many, available: 354, spacing: 4), many)
+        XCTAssertEqual(TabRowLayout.widths(natural: many, available: 0, spacing: 4), many)
+        XCTAssertEqual(TabRowLayout.widths(natural: [], available: 354, spacing: 4), [])
+    }
 }
