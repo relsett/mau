@@ -31,10 +31,6 @@ struct SessionsView: View {
     @AppStorage("sessionsTab2") private var tab = Self.recentTab
     /// Holders hidden in Settings: their tab and their sessions, everywhere in the list.
     @AppStorage("hiddenHolders") private var hiddenRaw = ""
-    /// The highlight that slides from one tab to the other.
-    @Namespace private var tabHighlight
-    /// The tab strip's viewport width, so tabs stretch to fill it when they fit and scroll when they don't.
-    @State private var tabsWidth: CGFloat = 0
 
     /// Once the trial is over and the relay keeps the phone out: the offer, once a launch,
     /// when no other sheet is up (it would not show).
@@ -57,30 +53,31 @@ struct SessionsView: View {
         let here = onHost.filter { !hidden.contains($0.backend) }
         let holders = Holders.present(here)
         let current = Self.current(tab, holders: holders)
-        content(here: here, current: current)
-            // One opaque top chrome avoids a double safeAreaInset (where scrolled cards bled
-            // behind transparent banner edges) and keeps inline title + tabs flush.
-            .safeAreaInset(edge: .top, spacing: 0) {
-                VStack(spacing: 0) {
-                    if model.leaveDemo != nil {
-                        demoCard
-                        if showsOfflineCard { offlineCard }
-                    } else if model.unpaired {
-                        unpairedCard
-                    } else if showsOfflineCard {
-                        offlineCard
-                    } else if showsTrialBanner {
-                        RelayTrialBanner(open: { relayOffer = true }, close: {
-                            trialBannerClosed = RelayLicense.shared.standing?.trialEnds?.timeIntervalSince1970 ?? 0
-                        })
-                    }
-                    if !model.sessions.isEmpty {
-                        tabPicker(holders, current: current)
-                        hostRow
-                    }
+        // Keep the top chrome in a VStack above the list rather than a top safeAreaInset so
+        // scrolling or switching tabs (which replaces the List) can never leave a stale inset gap.
+        VStack(spacing: 0) {
+            VStack(spacing: 0) {
+                if model.leaveDemo != nil {
+                    demoCard
+                    if showsOfflineCard { offlineCard }
+                } else if model.unpaired {
+                    unpairedCard
+                } else if showsOfflineCard {
+                    offlineCard
+                } else if showsTrialBanner {
+                    RelayTrialBanner(open: { relayOffer = true }, close: {
+                        trialBannerClosed = RelayLicense.shared.standing?.trialEnds?.timeIntervalSince1970 ?? 0
+                    })
                 }
-                .background(Palette.page)
+                if !model.sessions.isEmpty {
+                    tabPicker(holders, current: current)
+                    hostRow
+                }
             }
+            .zIndex(1)
+            content(here: here, current: current)
+        }
+        .background(Palette.page)
             .onChange(of: RelayLicense.shared.shutOut, initial: true) { offerIfOver() }
             // Another sheet was up when the trial ended: offer once it is gone.
             .onChange(of: showSettings) { offerIfOver() }
@@ -88,7 +85,7 @@ struct SessionsView: View {
             .sheet(isPresented: $relayOffer) { RelayOfferView(shown: { offered = true }) }
             .navigationTitle("Sessions")
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $query, prompt: Text("Search"))
+            .modifier(SessionsSearchable(query: $query))
             .modifier(LinkWatch(connection: activeConnection, shown: $link))
             .modifier(LinkSubtitle(state: showsOfflineCard ? .fine : link))
             .toolbar {
@@ -210,6 +207,9 @@ struct SessionsView: View {
                 }
             }
             .listStyle(.plain)
+            .listSectionSpacing(0)
+            .contentMargins(.top, 0, for: .scrollContent)
+            .modifier(CompactPlainSections())
             .scrollContentBackground(.hidden)
             .background(Palette.page)
             // Rows under the search field fade out instead of peeking out beside it.
@@ -396,70 +396,16 @@ extension SessionsView {
         return holders.contains(tab) ? tab : recentTab
     }
 
-    /// Recent, then a tab for each holder: big and easy to hit (the system's segmented control
-    /// stays small), scrolling sideways once the labels would crowd each other.
+    /// Recent, then a tab for each holder: native Liquid Glass segmented control that stretches
+    /// when tabs fit and scrolls sideways with press-and-drag lens when they overflow.
     fileprivate func tabPicker(_ holders: [String], current: String) -> some View {
-        // Outer horizontal margin (16 × 2) + capsule track padding (2 × 2) = 36.
-        let innerWidth = max(0, tabsWidth - 36)
-        return ScrollViewReader { proxy in
-            ScrollView(.horizontal, showsIndicators: false) {
-                TabRowLayout(spacing: 4, minTotalWidth: innerWidth) {
-                    tabButton(Text("Recent"), Self.recentTab, current: current, id: "tab-recent")
-                        .id(Self.recentTab)
-                    ForEach(holders, id: \.self) { h in
-                        tabButton(Text(verbatim: Holders.name(h)), h, current: current, id: "tab-\(h)")
-                            .id(h)
-                    }
-                }
-                // Only the highlight slides: the list itself changes at once, as it did.
-                .animation(.snappy, value: current)
-                .padding(2)
-                .background(Palette.sunken, in: Capsule())
-                // Vertical padding inside the scroll view keeps the pill's shadow from clipping.
-                .padding(.horizontal, 16)
-                .padding(.vertical, 4)
-            }
-            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { tabsWidth = $0 }
-            .onAppear { proxy.scrollTo(current, anchor: .center) }
-            .onChange(of: tabsWidth) { old, new in
-                if old == 0, new > 0 { proxy.scrollTo(current, anchor: .center) }
-            }
-            .onChange(of: current) {
-                withAnimation(.snappy) { proxy.scrollTo(current, anchor: .center) }
-            }
-            .onChange(of: holders) {
-                proxy.scrollTo(current, anchor: .center)
-            }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("sessions-tab")
-    }
-
-    private func tabButton(_ title: Text, _ value: String, current: String, id: String) -> some View {
-        let on = current == value
-        return Button {
-            tab = value
-        } label: {
-            title
-                .font(.body.weight(.semibold))
-                .foregroundStyle(on ? .primary : .secondary)
-                .lineLimit(1)
-                .fixedSize()
-                .padding(.horizontal, 14)
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .background {
-                    if on {
-                        Capsule().fill(Palette.surface)
-                            .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
-                            .matchedGeometryEffect(id: "tab", in: tabHighlight)
-                    }
-                }
-                .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(on ? .isSelected : [])
-        .accessibilityIdentifier(id)
+        let items = [SessionTabItem(value: Self.recentTab, title: String(localized: "Recent"), accessibilityID: "tab-recent")]
+            + holders.map { h in SessionTabItem(value: h, title: Holders.name(h), accessibilityID: "tab-\(h)") }
+        return SessionTabs(
+            items: items,
+            selection: Binding(get: { current }, set: { tab = $0 })
+        )
+        .frame(height: TabsScrollView.totalHeight)
     }
 
     struct Sections {
@@ -891,12 +837,9 @@ struct StatusSign: View {
     }
 }
 
-/// Tabs in one row: equal widths when every label fits comfortably, stretched proportionally
-/// when their natural widths fit, or natural widths for horizontal scrolling when they overflow.
-struct TabRowLayout: Layout {
-    var spacing: CGFloat = 4
-    var minTotalWidth: CGFloat = 0
-
+/// Width math for a row of tabs: equal widths when every label fits comfortably, stretched
+/// proportionally when their natural widths fit, or natural widths for horizontal scrolling.
+enum TabRowLayout {
     static func widths(natural: [CGFloat], available: CGFloat, spacing: CGFloat) -> [CGFloat] {
         guard !natural.isEmpty else { return [] }
         let gaps = spacing * CGFloat(max(0, natural.count - 1))
@@ -909,31 +852,30 @@ struct TabRowLayout: Layout {
         let extra = (available - total) / CGFloat(natural.count)
         return natural.map { $0 + extra }
     }
+}
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        guard !subviews.isEmpty else { return .zero }
-        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
-        let natural = sizes.map { max(44, $0.width) }
-        let widths = Self.widths(natural: natural, available: minTotalWidth, spacing: spacing)
-        let gaps = spacing * CGFloat(max(0, widths.count - 1))
-        let totalWidth = widths.reduce(0, +) + gaps
-        let height = sizes.map(\.height).max() ?? 44
-        return CGSize(width: totalWidth, height: max(44, height))
+/// On iOS 26 search sits at the bottom bar; on iOS 18–25 keep the top search bar visible
+/// because the tab strip sits in a VStack above the List rather than inside a safeAreaInset.
+private struct SessionsSearchable: ViewModifier {
+    @Binding var query: String
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26, *) {
+            content.searchable(text: $query, prompt: Text("Search"))
+        } else {
+            content.searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: Text("Search"))
+        }
     }
+}
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        guard !subviews.isEmpty else { return }
-        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
-        let natural = sizes.map { max(44, $0.width) }
-        let widths = Self.widths(natural: natural, available: minTotalWidth, spacing: spacing)
-        var x = bounds.minX
-        for (subview, width) in zip(subviews, widths) {
-            subview.place(
-                at: CGPoint(x: x, y: bounds.midY),
-                anchor: .leading,
-                proposal: ProposedViewSize(width: width, height: bounds.height)
-            )
-            x += width + spacing
+/// Removes the default plain-list top section margin on iOS 26 so sections stay snug
+/// below the tab bar and limits line when scrolling up and down.
+private struct CompactPlainSections: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26, *) {
+            content.listSectionMargins(.top, 0)
+        } else {
+            content
         }
     }
 }
