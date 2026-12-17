@@ -109,6 +109,7 @@ import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -126,6 +127,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.relsett.mau.AppModel
 import com.relsett.mau.Connection
@@ -539,6 +541,7 @@ internal fun tabWidths(natural: List<Int>, available: Int, spacing: Int): List<I
 private fun TabSwitch(holders: List<String>, current: String, choose: (String) -> Unit) {
     val p = LocalPalette.current
     val density = LocalDensity.current
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val tabs = listOf(ListPrefs.RECENT to stringResource(R.string.list_recent)) + holders.map { it to Holders.name(it) }
     val selected = tabs.indexOfFirst { it.first == current }.coerceAtLeast(0)
     val scroll = rememberScrollState()
@@ -570,11 +573,12 @@ private fun TabSwitch(holders: List<String>, current: String, choose: (String) -
                 val spec = spring<Float>(stiffness = Spring.StiffnessMediumLow)
                 launch { pillX.animateTo(x.toFloat(), spec) }
                 launch { pillW.animateTo(w.toFloat(), spec) }
-                scroll.animateScrollTo(scrollTo)
+                // Own child job so a user drag interrupting scroll does not cancel the pill animation.
+                launch { scroll.animateScrollTo(scrollTo) }
             } else {
                 pillX.snapTo(x.toFloat())
                 pillW.snapTo(w.toFloat())
-                scroll.scrollTo(scrollTo)
+                launch { scroll.scrollTo(scrollTo) }
             }
         }
 
@@ -588,7 +592,12 @@ private fun TabSwitch(holders: List<String>, current: String, choose: (String) -
                             Box(
                                 Modifier.heightIn(min = 44.dp).clip(CircleShape)
                                     .onPlaced { coords ->
-                                        val pos = coords.positionInParent().x.roundToInt() to coords.size.width
+                                        val parentW = coords.parentLayoutCoordinates?.size?.width ?: 0
+                                        val physX = coords.positionInParent().x.roundToInt()
+                                        val w = coords.size.width
+                                        // Logical start offset so RTL placeRelative and horizontalScroll both agree.
+                                        val logicalX = if (rtl) (parentW - physX - w).coerceAtLeast(0) else physX
+                                        val pos = logicalX to w
                                         if (slots[t] != pos) slots[t] = pos
                                     }
                                     .selectable(selected = on, role = Role.Tab) { choose(t) }.testTag("tab-$t"),

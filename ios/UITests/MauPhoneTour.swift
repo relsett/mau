@@ -512,7 +512,9 @@ final class MauPhoneTour: XCTestCase {
         let spaces = app.buttons[tab]
         if spaces.exists && !spaces.isHittable {
             let strip = element("sessions-tab")
-            for _ in 0..<3 where !spaces.isHittable { strip.swipeLeft() }
+            for _ in 0..<3 where !spaces.isHittable {
+                if spaces.frame.midX < strip.frame.minX { strip.swipeRight() } else { strip.swipeLeft() }
+            }
         }
         if spaces.exists && spaces.isHittable { spaces.tap(); sleep(1) }
         let search = app.searchFields.firstMatch
