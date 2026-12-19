@@ -237,7 +237,7 @@ final class SessionStore {
         // must not save it once per message.
         if outbox.contains(where: { $0.deliveredAt != nil }) {
             var box = outbox
-            for item in new where item.role == .user {
+            for item in new where item.role == .user && item.from == nil {
                 let said = Self.normalized(item.text)
                 // Also one already said not to be in the chat: its copy came late after all.
                 if let i = box.firstIndex(where: { o in
@@ -320,7 +320,7 @@ final class SessionStore {
         let said = Self.normalized(outbox[i].text)
         // Only a copy written after it was sent counts (the same "ok" may be in the history).
         let since = Self.since(outbox[i])
-        let match = items.suffix(30).last { $0.role == .user && $0.atMs >= since && Self.same(said, Self.normalized($0.text)) }
+        let match = items.suffix(30).last { $0.role == .user && $0.from == nil && $0.atMs >= since && Self.same(said, Self.normalized($0.text)) }
         if let match, let images = outbox[i].images, !images.isEmpty {
             attachments[match.idx] = images
             chatDirty = true

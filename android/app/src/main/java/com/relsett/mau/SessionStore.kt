@@ -246,7 +246,7 @@ class SessionStore(val id: String, val storage: MacStorage?) {
         if (outbox.any { it.deliveredAt != null }) {
             var box = outbox.toMutableList()
             for (item in new) {
-                if (item.role != Role.USER) continue
+                if (item.role != Role.USER || item.from != null) continue
                 val said = normalized(item.text)
                 // Also one already said not to be in the chat: its copy came late after all.
                 val i = box.indexOfFirst { o -> o.deliveredAt != null && item.atMs >= since(o) && same(normalized(o.text), said) }
@@ -329,7 +329,7 @@ class SessionStore(val id: String, val storage: MacStorage?) {
         val o = outbox[i]
         val said = normalized(o.text)
         // Only a copy written after it was sent counts (the same "ok" may be in the history).
-        val match = list.takeLast(30).lastOrNull { it.role == Role.USER && it.atMs >= since(o) && same(said, normalized(it.text)) }
+        val match = list.takeLast(30).lastOrNull { it.role == Role.USER && it.from == null && it.atMs >= since(o) && same(said, normalized(it.text)) }
         if (match != null) {
             o.images?.takeIf { it.isNotEmpty() }?.let {
                 attachments = attachments + (match.idx to it)

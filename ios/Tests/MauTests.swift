@@ -161,6 +161,24 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertTrue(s.outbox.isEmpty)
     }
 
+    func testPeerMessagesDoNotMatchOrInvalidateOutbox() {
+        let s = SessionStore(id: "s", storage: nil)
+        s.apply([.chat([msg(0, .assistant, "hello")], false, "k", 1)])
+        let sent = Date(timeIntervalSinceNow: -20)
+        let o = Outgoing(text: "DONE: ok", now: sent)
+        s.outbox.append(o)
+        s.delivered(o.id)
+        let peer = ChatItem(idx: 1, role: .user, text: "DONE: ok", detail: nil, atMs: AppModel.nowMs, tool: nil, clipped: false, from: "t77")
+        s.apply([.chat([peer], false, nil, 2)])
+        XCTAssertEqual(s.outbox.count, 1)
+        XCTAssertEqual(s.outbox[0].failed, false)
+        // Nor does delivered() match an already-present peer message.
+        let o2 = Outgoing(text: "DONE: ok", now: sent)
+        s.outbox.append(o2)
+        s.delivered(o2.id)
+        XCTAssertEqual(s.outbox.count, 2)
+    }
+
     /// After Stop, Claude Code put the stopped prompt back and an older host typed the next
     /// message after it: the chat has the two joined. That copy is this message's.
     func testAMessageJoinedToAnotherIsTakenByThatCopy() {

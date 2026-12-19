@@ -278,6 +278,18 @@ final class WatchLinkTests: XCTestCase {
         XCTAssertEqual(chat.items.map(\.text), ["kept"])
         withExtendedLifetime(model) {}
     }
+
+    func testPeerMessageIsSentWithSenderPrefix() async throws {
+        let model = model()
+        model.list.didList([info("s", .idle, last: 1)], visible: nil)
+        let peer = ChatItem(idx: 0, role: .user, text: "DONE: ok", detail: nil, atMs: 0, tool: nil, clipped: false, from: "t77")
+        model.store("s").apply([.chat([peer], false, "k", 1)])
+        let answered = await WatchLink.shared.respond(WatchMessage(op: .chat, id: "s"))
+        let chat = try XCTUnwrap(WatchMessage(answered)?.decode(WatchChat.self))
+        XCTAssertEqual(chat.items.map(\.role), ["assistant"])
+        XCTAssertEqual(chat.items.map(\.text), ["t77: DONE: ok"])
+        withExtendedLifetime(model) {}
+    }
 }
 
 /// A spoken reply on its way to the phone: straight away and as a file at once.

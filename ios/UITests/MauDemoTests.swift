@@ -25,6 +25,21 @@ final class MauDemoTests: XCTestCase {
         XCTAssertFalse(elements["check-computer"].exists)
     }
 
+    func testPeerMessageShowsSenderBadge() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment = ["MAU_DEMO": "1", "MAU_DEMO_OPEN": "demo:1", "MAU_DEMO_PEER": "1"]
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        let card = app.descendants(matching: .any)["peer-message"]
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["t77"].exists)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'DONE [03-dynamic-packages]'")).firstMatch.exists)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '<hc'")).firstMatch.exists)
+        XCTAssertLessThan(card.frame.minX, app.frame.midX / 2)
+        keep("peer-message")
+    }
+
     func testDemoScreens() {
         continueAfterFailure = false
         let app = XCUIApplication()
