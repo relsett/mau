@@ -1332,7 +1332,8 @@ class AppModel(
             // Tests pair with hosts of their own under an identity of their own: on the owner's
             // phone they run in the owner's app, and forgetting a test host must leave the
             // identity the owner's computer knows.
-            val relays = RelayList(platform.secrets)
+            // A test's launch keeps its relays in memory so it cannot alter the owner's list.
+            val relays = RelayList(if (launch.testMode) null else platform.secrets)
             // A test's launch gets no pushes: they are the owner's app's.
             val pushKeys = if (Push.configured && !launch.isTest) PushKeys(platform.secrets) else null
             val connection = Connection(platform.secrets, scope, if (launch.testMode) "phone-key.test" else "phone-key", LinkSetup(relays, pushKeys))

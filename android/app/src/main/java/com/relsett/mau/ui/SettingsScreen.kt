@@ -33,9 +33,12 @@ import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.relsett.mau.AppModel
@@ -61,7 +64,7 @@ fun SettingsScreen(model: AppModel, list: ListPrefs, back: () -> Unit, open: (St
     val statistics by Telemetry.shared.enabled.collectAsState()
     val sessions by model.sessions.collectAsState()
     val scope = rememberCoroutineScope()
-    val ru = remember(context) { context.resources.configuration.locales[0].language == "ru" }
+    val ru = LocalConfiguration.current.locales[0].language == "ru"
     Page(stringResource(R.string.settings), back, Modifier.testTag("settings")) {
         model.leaveDemo?.let { leave ->
             Section {
@@ -186,8 +189,19 @@ fun SettingRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         icon?.let { RowIcon(it) }
-        Text(title, Modifier.weight(1f), color = color)
-        value?.let { Text(it, color = LocalPalette.current.secondary) }
+        if (value == null) {
+            Text(title, Modifier.weight(1f), color = color)
+        } else {
+            Text(title, color = color, maxLines = 1)
+            Text(
+                value,
+                Modifier.weight(1f).padding(start = 12.dp),
+                color = LocalPalette.current.secondary,
+                textAlign = TextAlign.End,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 

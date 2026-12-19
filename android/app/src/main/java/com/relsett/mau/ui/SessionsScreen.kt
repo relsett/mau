@@ -203,10 +203,12 @@ fun SessionsScreen(
         extras.any { it.host == prefs.host } -> prefs.host
         else -> ""
     }
+    val chosenExtra = extras.firstOrNull { it.host == chosen }
+    val chosenExtraName = chosenExtra?.name?.collectAsState()?.value
     val chosenName = when (chosen) {
         "" -> null
         "mac" -> primaryName
-        else -> extras.firstOrNull { it.host == chosen }?.name?.value
+        else -> chosenExtraName
     }
     val chosenHost = if (chosen == "" || chosen == "mac") null else chosen
     fun onChosen(s: SessionInfo) = when (chosen) {

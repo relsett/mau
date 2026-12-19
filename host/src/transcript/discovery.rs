@@ -47,7 +47,12 @@ pub fn find_omp(cwd: &str, title: &str, taken: &[PathBuf]) -> Option<PathBuf> {
         .filter_map(|p| Some((std::fs::metadata(&p).ok()?.modified().ok()?, p)))
         .collect();
     files.sort_by_key(|f| std::cmp::Reverse(f.0));
-    let want = title.trim().trim_start_matches("π").trim_start().trim_start_matches('>').trim();
+    let want = title
+        .trim()
+        .trim_start_matches('π')
+        .trim_start()
+        .trim_start_matches(|c: char| matches!(c, '>' | '!' | '\u{2800}'..='\u{28FF}'))
+        .trim();
     let folder = Path::new(cwd).file_name().and_then(|s| s.to_str()).unwrap_or_default();
     let untitled = want.is_empty() || want == folder;
     let head = |p: &Path| -> (String, String) {
@@ -342,9 +347,13 @@ unfinished"#);
         // SAFETY: tests in this module read MAU_OMP_SESSIONS only here.
         unsafe { std::env::set_var("MAU_OMP_SESSIONS", &root) };
         assert_eq!(find_omp(cwd, "π > 🧲 Old work", &[]), Some(old.clone()));
+        assert_eq!(find_omp(cwd, "π ⠋ 🧲 Old work", &[]), Some(old.clone()), "spinner while working");
+        assert_eq!(find_omp(cwd, "π ! 🧲 Old work", &[]), Some(old.clone()), "blocked marker");
         assert_eq!(find_omp(cwd, "π > proj", &[]), None, "a fresh pane shows the folder name");
+        assert_eq!(find_omp(cwd, "π ⠋ proj", &[]), None, "a fresh pane spinning shows the folder name");
         let new = file("2_new.jsonl", "");
         assert_eq!(find_omp(cwd, "π > proj", &[]), Some(new.clone()));
+        assert_eq!(find_omp(cwd, "π ⠋ proj", &[]), Some(new.clone()));
         assert_eq!(find_omp(cwd, "π > proj", &[new]), None, "another pane already shows it");
         assert_eq!(find_omp(cwd, "π > 🧲 Old wo…", &[]), Some(old));
         unsafe { std::env::remove_var("MAU_OMP_SESSIONS") };
