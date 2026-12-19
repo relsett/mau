@@ -14,6 +14,7 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -28,12 +29,20 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.relsett.mau.R
+import com.relsett.mau.Telemetry
 import com.relsett.mau.Voice
 import com.relsett.mau.VoiceEngine
 
 /** Speech engine: Whisper on the computer, or OpenRouter with your key (ios/App/VoiceSettingsView.swift). */
 @Composable
 fun VoiceSettingsScreen(back: () -> Unit) {
+    var tracked by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (!tracked) {
+            tracked = true
+            Telemetry.shared.track(Telemetry.Event.VoiceSettingsOpened)
+        }
+    }
     val voice = Voice.get(LocalContext.current)
     val settings = voice.settings
     val engine by settings.engine.collectAsState()

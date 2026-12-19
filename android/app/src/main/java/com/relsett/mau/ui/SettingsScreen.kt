@@ -41,13 +41,14 @@ import androidx.compose.ui.unit.dp
 import com.relsett.mau.AppModel
 import com.relsett.mau.Holders
 import com.relsett.mau.R
+import com.relsett.mau.Telemetry
 
 /**
  * Settings, from the gear over the sessions (ios/App/SettingsView.swift): Leave the demo (in
  * the demo), Connection (Computers, Relays), Sessions (the holders shown, `ListPrefs.hidden`),
- * Voice, Privacy, Help (How it works, Send log, Verbose log), About (Licenses, version).
- * Statistics and the relay's purchase are not on Android. `open` goes to one of its pages
- * (`Routes`).
+ * Voice, Privacy (anonymous statistics, policy), Help (How it works, Send log, Verbose log),
+ * About (Licenses, version). The relay's purchase is not on Android. `open` goes to one of its
+ * pages (`Routes`).
  */
 @Composable
 fun SettingsScreen(model: AppModel, list: ListPrefs, back: () -> Unit, open: (String) -> Unit) {
@@ -57,6 +58,7 @@ fun SettingsScreen(model: AppModel, list: ListPrefs, back: () -> Unit, open: (St
         "${info.versionName} (${info.longVersionCode})"
     }
     val verbose by model.verboseLog.collectAsState()
+    val statistics by Telemetry.shared.enabled.collectAsState()
     val sessions by model.sessions.collectAsState()
     val scope = rememberCoroutineScope()
     val ru = remember(context) { context.resources.configuration.locales[0].language == "ru" }
@@ -92,6 +94,14 @@ fun SettingsScreen(model: AppModel, list: ListPrefs, back: () -> Unit, open: (St
             SettingRow(stringResource(R.string.voice), Modifier.testTag("menu-voice"), icon = R.drawable.ic_setting_voice, onClick = { open(Routes.VOICE) })
         }
         Section(stringResource(R.string.privacy)) {
+            ToggleRow(
+                stringResource(R.string.share_statistics),
+                statistics,
+                Modifier.testTag("menu-statistics"),
+                set = { Telemetry.shared.isEnabled = it },
+                icon = R.drawable.ic_setting_statistics,
+            )
+            Divider(ICON_INSET)
             SettingRow(stringResource(R.string.privacy_policy), Modifier.testTag("menu-privacy"), icon = R.drawable.ic_setting_privacy, onClick = { Outside.open(context, privacyPolicyUrl(ru)) })
         }
         Section(stringResource(R.string.help)) {

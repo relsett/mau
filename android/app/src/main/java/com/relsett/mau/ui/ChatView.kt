@@ -238,7 +238,7 @@ private fun BlockRow(
                     send = {
                         // Sent through the outbox: one that does not go stays there with a Retry.
                         store.ran = store.ran + "${k.item.idx} $it"
-                        model.send(it, store)
+                        model.send(it, store, input = com.relsett.mau.Telemetry.Input.RUN)
                     },
                 ) else null
                 MessageMenu(remember(k.item.text) { Markdown.plain(k.item.text) }) {
