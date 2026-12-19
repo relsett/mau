@@ -319,6 +319,7 @@ class Dictation(
             if (!permission()) {
                 if (mine != generation) return
                 owner = null
+                Telemetry.shared.track(Telemetry.Event.DictationFailed(settings.engine.value, null, reason = Telemetry.DictationFailure.Microphone))
                 jobs[session] = Job(nextId++, File(takes, NONE), Phase.Failed(Words.Res(R.string.voice_allow_microphone)), app, null)
                 publish()
                 return
@@ -336,6 +337,13 @@ class Dictation(
             } catch (e: Exception) {
                 Log.i("mau", "dictation: recording failed: $e")
                 owner = null
+                Telemetry.shared.track(
+                    Telemetry.Event.DictationFailed(
+                        settings.engine.value,
+                        null,
+                        reason = Telemetry.DictationFailure.Error(Telemetry.Reason.of(e)),
+                    ),
+                )
                 jobs[session] = Job(nextId++, File(takes, NONE), Phase.Failed(Words.Res(R.string.voice_couldnt_record)), app, null)
                 publish()
             }
@@ -458,11 +466,17 @@ class Dictation(
         }
         val preparing = { done: Long, total: Long -> getting(if (total > 0) (done.toFloat() / total).coerceIn(0f, 1f) else 0f) }
         val run = scope.launch {
+            val length = Telemetry.SpeechLength.of(Wav.seconds(take))
             try {
                 val text = transcriber(Take(take, engine, session, app?.backend ?: current?.backend, preparing) { getting(null) })
                 if (jobs[session]?.id != job.id) return@launch
                 jobs.remove(session)
                 publish()
+                if (text.isEmpty()) {
+                    Telemetry.shared.track(Telemetry.Event.DictationFailed(engine, length, reason = Telemetry.DictationFailure.Empty))
+                } else {
+                    Telemetry.shared.track(Telemetry.Event.DictationCompleted(engine, length))
+                }
                 if (kept != null) kept.keep(take, text, engine, app) else take.delete()
                 if (text.isNotEmpty()) deliver(text, session, job)
             } catch (e: Throwable) {
@@ -470,6 +484,7 @@ class Dictation(
                 if (e is CancellationException && !isActive) throw e
                 Log.i("mau", "dictation: transcription failed: ${e.javaClass.simpleName}")
                 if (jobs[session]?.id != job.id) return@launch
+                Telemetry.shared.track(Telemetry.Event.DictationFailed(engine, length, reason = Telemetry.DictationFailure.Error(Telemetry.Reason.of(e))))
                 job.phase = Phase.Failed(Words.of(e))
                 job.preparing = null
                 publish()

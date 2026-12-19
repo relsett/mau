@@ -211,7 +211,7 @@ private fun NavGraphBuilder.moreRoutes(model: AppModel, nav: NavHostController) 
 private fun Scanner(model: AppModel, nav: NavHostController) {
     ScannerScreen(
         // A scan and a paste, or two taps, at once: only the first is taken.
-        onCode = { code -> if (nav.popUntil(Routes.SCAN)) model.pair(code) },
+        onCode = { code, via -> if (nav.popUntil(Routes.SCAN)) model.pair(code, via) },
         close = { nav.popUntil(Routes.SCAN) },
     )
 }

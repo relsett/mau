@@ -2,6 +2,8 @@ package com.relsett.mau
 
 import android.Manifest
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -32,7 +34,12 @@ class SettingsTest {
     @Test fun everyRow() {
         Ui.launch("MAU_DEMO" to "1").use {
             openSettings()
-            for (t in listOf("menu-hosts", "menu-relays", "menu-privacy", "menu-guide", "menu-log", "menu-verbose", "menu-licenses")) compose.waitFor(t)
+            for (t in listOf("menu-hosts", "menu-relays", "menu-statistics", "menu-privacy", "menu-guide", "menu-log", "menu-verbose", "menu-licenses")) compose.waitFor(t)
+            compose.tag("menu-statistics").assertIsOn()
+            compose.tag("menu-statistics").performClick()
+            compose.tag("menu-statistics").assertIsOff()
+            compose.tag("menu-statistics").performClick()
+            compose.tag("menu-statistics").assertIsOn()
             Shots.take("settings")
         }
     }

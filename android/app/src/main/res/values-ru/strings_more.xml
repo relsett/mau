@@ -68,6 +68,7 @@
     <string name="relay_ok">ОК</string>
     <!-- Settings -->
     <string name="privacy">Приватность</string>
+    <string name="share_statistics">Отправлять анонимную статистику</string>
     <string name="privacy_policy">Политика конфиденциальности</string>
     <string name="help">Помощь</string>
     <string name="how_it_works">Как это работает</string>
