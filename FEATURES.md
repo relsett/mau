@@ -144,6 +144,13 @@ Claude's "while you were away" recap shown as its own row.
 - Protocol: `Role::Recap`
 - Tests: claude.rs `claude_recap`; UI `test18_recap`
 
+### Peer thread messages (`hc send`)
+Messages `herdr-core` pastes between threads (`<hc from="t77">…</hc>`, with optional `reach="…"`) strip the XML on the host across all agents (Antigravity, Claude, Codex, Oh My Pi) and carry the sender in `ChatItem.from`; bare `<hc>…</hc>` parent notifications become `Role::Note`. Shown left-aligned in sunken fill with a sender badge instead of a user bubble, prefixed with `<from>:` on the watch, and ignored by outbox matching.
+- Code: `host/src/transcript/{mod,agy,codex,tail}.rs`, `core/src/proto.rs` (`ChatItem.from`), `ios/App/ChatRows.swift` (`PeerBubble`), `ios/App/ChatView.swift`, `ios/App/SessionStore.swift`, `ios/App/WatchLink.swift`, `android/app/src/main/java/com/relsett/mau/ui/ChatRows.kt` (`PeerBubble`), `android/app/src/main/java/com/relsett/mau/ui/ChatView.kt`, `android/app/src/main/java/com/relsett/mau/SessionStore.kt`
+- Protocol: `ChatItem.from` (optional)
+- Flag: `MAU_DEMO_PEER=1` (debug)
+- Tests: proto.rs `chat_item_from_is_optional_both_ways`; transcript/mod.rs `hc_peer_and_parent_notes`; agy.rs `only_the_request_and_visible_reply`; codex.rs `codex_injected_turns`; `SessionStoreTests.testPeerMessagesDoNotMatchOrInvalidateOutbox`; `WatchLinkTests.testPeerMessageIsSentWithSenderPrefix`; Android `OutboxTest.peerMessagesDoNotMatchOrInvalidateOutbox`, `SessionTest.peerMessageShowsSenderBadge`; UI `MauDemoTests.testPeerMessageShowsSenderBadge`
+
 ### Pictures the agent mentions
 Images at absolute paths in messages shown under them; tap for full screen. The first 8 of a message load by themselves; the rest show "Tap to load" (a copy from before shows anyway).
 - Code: `ios/App/RemoteImages.swift`, `host/src/server.rs` (`image_roots`, `image_path`)

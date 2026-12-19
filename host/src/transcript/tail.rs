@@ -157,7 +157,7 @@ impl Tail {
             if let Some(key) = p.key.filter(|_| running) {
                 self.pending.insert(key, i);
             }
-            let mut item = ChatItem { idx: i as u64, role: p.role, text: p.text, detail: p.detail, at_ms: p.at, tool: p.tool, clipped: false };
+            let mut item = ChatItem { idx: i as u64, role: p.role, text: p.text, detail: p.detail, at_ms: p.at, tool: p.tool, clipped: false, from: p.from };
             clip(&mut item);
             self.items.push(item);
             self.origins.push(Origin { line: at, nth, result: None });

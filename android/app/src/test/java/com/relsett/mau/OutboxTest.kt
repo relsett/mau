@@ -226,6 +226,23 @@ class OutboxTest {
         assertFalse(st.dataDir.exists())
     }
 
+    @Test fun peerMessagesDoNotMatchOrInvalidateOutbox() {
+        val s = SessionStore("s", null)
+        s.apply(listOf(chat(msg(0, Role.ASSISTANT, "hello"), key = "k", resume = 1)))
+        val sent = System.currentTimeMillis() - 20_000
+        val o = Outgoing.new("DONE: ok").copy(sentAt = sent, sentMs = sent)
+        s.updateOutbox(listOf(o))
+        s.delivered(o.id)
+        val peer = ChatItem(1uL, Role.USER, "DONE: ok", null, System.currentTimeMillis(), null, false, "t77")
+        s.apply(listOf(chat(peer, resume = 2)))
+        assertEquals(1, s.outbox.size)
+        assertFalse(s.outbox[0].failed)
+        val o2 = Outgoing.new("DONE: ok").copy(sentAt = sent, sentMs = sent)
+        s.updateOutbox(s.outbox + o2)
+        s.delivered(o2.id)
+        assertEquals(2, s.outbox.size)
+    }
+
     @Test fun photosOfUnsentMessagesAreKept() {
         val st = storage()
         st.setOutbox(Outgoing.encode(listOf(
