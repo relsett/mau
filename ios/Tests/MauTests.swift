@@ -1205,6 +1205,7 @@ final class HoldersTests: XCTestCase {
         XCTAssertEqual(TabRowLayout.widths(natural: [], available: 354, spacing: 4), [])
     }
 
+    #if DEBUG
     @MainActor func testConnectionRetryClearsLostAndReconnects() {
         let conn = Connection(askForPush: false)
         conn.pretendOnline()
@@ -1218,6 +1219,7 @@ final class HoldersTests: XCTestCase {
         conn.disconnect()
         XCTAssertFalse(conn.macLost)
     }
+    #endif
 
     @MainActor func testConnectionWakeHandlesColdLaunchBackgroundLaunchAndResume() {
         let now = Date()
