@@ -1859,7 +1859,7 @@ mod tests {
 
     fn item(idx: u64, running: bool) -> ChatItem {
         let state = if running { ToolState::Running } else { ToolState::Done };
-        ChatItem { idx, role: Role::Tool, text: String::new(), detail: None, at_ms: 0, tool: Some(Tool { name: "Bash".into(), state, output: None, agent: None, files: vec![] }), clipped: false }
+        ChatItem { idx, role: Role::Tool, text: String::new(), detail: None, at_ms: 0, tool: Some(Tool { name: "Bash".into(), state, output: None, agent: None, files: vec![] }), clipped: false, from: None }
     }
 
     #[tokio::test(start_paused = true)]

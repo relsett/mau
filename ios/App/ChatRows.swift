@@ -207,6 +207,44 @@ struct UserBubble: View {
     }
 }
 
+/// A message from another terminal (`hc send`): left-aligned in sunken fill with a sender badge,
+/// distinct from your own blue bubbles and this agent's replies.
+struct PeerBubble: View {
+    let from: String
+    let text: String
+    @State private var all = false
+
+    var body: some View {
+        let clipped = all ? nil : LongText.clip(text, limit: UserBubble.limit)
+        VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 5) {
+                    Image(systemName: "arrow.turn.down.right")
+                    Text(verbatim: from)
+                }
+                .font(.caption.weight(.semibold).monospaced())
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(Palette.quiet, in: Capsule())
+                .accessibilityIdentifier("peer-from")
+                Text(verbatim: clipped ?? text)
+                    .font(ChatFont.text)
+                    .lineSpacing(ChatFont.lineSpacing - 1)
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Palette.sunken, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
+            .messageMenu(text)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("peer-message")
+            if clipped != nil { ShowAllButton { all = true } }
+        }
+    }
+}
+
 /// A long press on a message: copy all of it, or open it to select a part. In place of
 /// selecting a paragraph at a time, which took the long press for itself.
 private struct MessageMenu: ViewModifier {

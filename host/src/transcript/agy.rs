@@ -4,7 +4,7 @@
 use mau_core::proto::{FormOption, FormQuestion, PlanStep, QuestionForm, Role, ToolState};
 use serde_json::{Value, json};
 
-use super::{P, TailMeta, between, chrono_like_ms, clip_output, edited_file, step_state, tool_detail, tool_summary};
+use super::{P, TailMeta, between, chrono_like_ms, clip_output, edited_file, hc_messages, step_state, tool_detail, tool_summary};
 
 /// Use the same names and fields as the other agents for tool cards and file changes.
 fn tool<'a>(name: &'a str, args: &Value) -> (&'a str, Value) {
@@ -35,7 +35,11 @@ pub(super) fn items(v: &Value) -> Vec<P> {
         Some("USER_INPUT") if v["source"] == "USER_EXPLICIT" => {
             // The same field includes the CLI's metadata and settings after the request.
             if let Some(text) = between(content, "<USER_REQUEST>", "</USER_REQUEST>").filter(|s| !s.is_empty()) {
-                out.push(P::new(Role::User, text.into(), None, at));
+                if let Some(items) = hc_messages(text, at) {
+                    out.extend(items);
+                } else {
+                    out.push(P::new(Role::User, text.into(), None, at));
+                }
             }
         }
         Some("PLANNER_RESPONSE") => {
@@ -163,6 +167,9 @@ mod tests {
         let reply = items(&json!({"type":"PLANNER_RESPONSE","content":"Answer","thinking":"hidden"}));
         assert_eq!(reply.len(), 1);
         assert_eq!((reply[0].role, reply[0].text.as_str()), (Role::Assistant, "Answer"));
+        let peer = items(&json!({"type":"USER_INPUT","source":"USER_EXPLICIT","created_at":"2026-11-05T09:15:10Z",
+            "content":"<USER_REQUEST>\n<hc from=\"t77\">DONE: ready</hc>\n</USER_REQUEST>\n<ADDITIONAL_METADATA>x</ADDITIONAL_METADATA>"}));
+        assert_eq!((peer[0].role, peer[0].from.as_deref(), peer[0].text.as_str()), (Role::User, Some("t77"), "DONE: ready"));
     }
 
     #[test]

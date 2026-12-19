@@ -587,6 +587,12 @@ object Demo {
             val s = seeds.getValue("demo:1")
             seeds["demo:1"] = s.copy(choices = emptyList(), question = null, form = s.form?.copy(requestId = "test-request"))
         }
+        if ("PEER" in flags) {
+            val s = seeds.getValue("demo:1")
+            val next = s.items.size.toULong()
+            val peer = ChatItem(next, Role.USER, t("DONE [03-dynamic-packages]: Report ready.", "DONE [03-dynamic-packages]: Отчёт готов."), null, now, null, false, "t77")
+            seeds["demo:1"] = s.copy(items = s.items + peer, choices = emptyList(), question = null, status = Status.IDLE)
+        }
         return list to seeds
     }
 

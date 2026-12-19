@@ -178,6 +178,33 @@ fun UserBubble(text: com.relsett.mau.UserText) {
     }
 }
 
+/** A message from another terminal (`hc send`): left-aligned in sunken fill with a sender badge. */
+@Composable
+fun PeerBubble(from: String, text: String) {
+    val p = LocalPalette.current
+    var all by rememberSaveable { mutableStateOf(false) }
+    val clipped = if (all) null else remember(text) { LongText.clip(text, USER_LIMIT) }
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.Start, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        MessageMenu(text) {
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(Radius.card)).background(p.sunken).padding(14.dp).testTag("peer-message"),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    Modifier.clip(RoundedCornerShape(50)).background(p.text.copy(alpha = 0.07f)).padding(horizontal = 8.dp, vertical = 3.dp).testTag("peer-from"),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(13.dp), tint = p.secondary)
+                    Text(from, style = ChatFont.small, fontWeight = FontWeight.SemiBold, color = p.secondary)
+                }
+                Text(clipped ?: text, style = ChatFont.text, color = p.text)
+            }
+        }
+        if (clipped != null) ShowAllButton { all = true }
+    }
+}
+
 /**
  * A long press on a message: copy all of it, or open it to select a part (MessageMenu in
  * ios/App/ChatRows.swift). `text` is what goes to the clipboard: the text as shown.
