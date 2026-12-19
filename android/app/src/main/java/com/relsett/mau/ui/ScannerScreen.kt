@@ -52,6 +52,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.relsett.mau.QrDecoder
 import com.relsett.mau.R
+import com.relsett.mau.Telemetry
 import java.util.concurrent.Executors
 
 /** Why the camera is not there to scan with. */
@@ -67,7 +68,7 @@ private sealed interface Problem {
  * always a way out.
  */
 @Composable
-fun ScannerScreen(onCode: (String) -> Unit, close: () -> Unit) {
+fun ScannerScreen(onCode: (String, Telemetry.PairVia) -> Unit, close: () -> Unit) {
     val context = LocalContext.current
     val hasCamera = remember { context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY) }
     var granted by remember { mutableStateOf(allowed(context)) }
@@ -93,13 +94,13 @@ fun ScannerScreen(onCode: (String) -> Unit, close: () -> Unit) {
             val p = problem
             when {
                 p != null -> ProblemView(p, retry = { problem = null })
-                granted -> Camera(onCode, failed = { problem = Problem.Failed(it) })
+                granted -> Camera({ onCode(it, Telemetry.PairVia.QR) }, failed = { problem = Problem.Failed(it) })
                 else -> CircularProgressIndicator(Modifier.size(26.dp))
             }
         }
         // The code copied on the computer, in place of a scan.
         Button(
-            { onCode(clipboard(context)) },
+            { onCode(clipboard(context), Telemetry.PairVia.PASTE) },
             Modifier.align(Alignment.CenterHorizontally).navigationBarsPadding().padding(16.dp).heightIn(min = 48.dp).testTag("paste-code"),
         ) { Text(stringResource(R.string.paste_code)) }
     }
