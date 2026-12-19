@@ -566,6 +566,14 @@ enum Demo {
             seeds["demo:1"]?.choices = []
             seeds["demo:1"]?.question = nil
         }
+        if ProcessInfo.processInfo.environment["MAU_DEMO_PEER"] == "1" {
+            let next = UInt64(seeds["demo:1"]?.items.count ?? 0)
+            seeds["demo:1"]?.items.append(ChatItem(idx: next, role: .user, text: t("DONE [03-dynamic-packages]: Report ready.", "DONE [03-dynamic-packages]: Отчёт готов."),
+                                                   detail: nil, atMs: at, tool: nil, clipped: false, from: "t77"))
+            seeds["demo:1"]?.choices = []
+            seeds["demo:1"]?.question = nil
+            seeds["demo:1"]?.status = .idle
+        }
         // MAU_DEMO_LONG=1: "Relay reconnect backoff" has a long chat (scrolling checks).
         if ProcessInfo.processInfo.environment["MAU_DEMO_LONG"] == "1" { seeds["demo:4"] = long(now) }
         // MAU_DEMO_ITEMS=<file>: a real chat (the host's items as JSON) in "Relay reconnect
@@ -616,7 +624,7 @@ enum Demo {
                      output: t["output"] as? String, agent: t["agent"] as? String, files: t["files"] as? [String] ?? [])
             }
             return ChatItem(idx: idx, role: role, text: text, detail: d["detail"] as? String,
-                            atMs: d["at_ms"] as? Int64 ?? 0, tool: tool, clipped: d["clipped"] as? Bool ?? false)
+                            atMs: d["at_ms"] as? Int64 ?? 0, tool: tool, clipped: d["clipped"] as? Bool ?? false, from: d["from"] as? String)
         }
     }
 

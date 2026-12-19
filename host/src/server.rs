@@ -1500,9 +1500,9 @@ async fn watch_sessions(server: Arc<Server>, mut send: SendStream, mut recv: Rec
 }
 
 /// Names a transcript, including the conversation for agents with a fixed file name.
-/// The suffix changes whenever items are numbered differently, so phones drop their cache.
+/// The suffix changes whenever items are numbered or shaped differently, so phones drop their cache.
 fn transcript_key(path: &std::path::Path) -> String {
-    format!("{}.5", sessions::transcript_stem(path))
+    format!("{}.6", sessions::transcript_stem(path))
 }
 
 /// A chat item as the transcript has it, unclipped.

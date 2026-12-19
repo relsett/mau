@@ -138,6 +138,10 @@ pub struct ChatItem {
     /// `detail` or the tool output was cut short; `Request::Item` has the rest.
     #[serde(default)]
     pub clipped: bool,
+    /// Who sent the message when it came from another terminal (`<hc from="t77">…</hc>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[uniffi(default = None)]
+    pub from: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, uniffi::Record)]
@@ -808,5 +812,20 @@ mod tests {
         let json = capabilities_to_json(c.clone());
         assert_eq!(capabilities_from_json(json), Some(c));
         assert_eq!(capabilities_from_json("not json".into()), None);
+    }
+
+    #[test]
+    fn chat_item_from_is_optional_both_ways() {
+        let old = r#"{"idx":0,"role":"User","text":"hi","detail":null,"at_ms":1}"#;
+        let item: ChatItem = serde_json::from_str(old).unwrap();
+        assert_eq!(item.from, None);
+        assert!(!serde_json::to_string(&item).unwrap().contains("from"));
+        let peer = ChatItem { from: Some("t77".into()), ..item };
+        let json = serde_json::to_string(&peer).unwrap();
+        let back: ChatItem = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.from.as_deref(), Some("t77"));
+        let mut v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        v.as_object_mut().unwrap().insert("unknown_later".into(), 1.into());
+        assert!(serde_json::from_value::<ChatItem>(v).is_ok());
     }
 }
