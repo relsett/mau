@@ -50,6 +50,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -116,7 +118,14 @@ fun SessionSettings(model: AppModel, title: String, store: SessionStore, agent: 
     ModalBottomSheet(dismiss, sheetState = sheet, containerColor = p.page, modifier = Modifier.testTag("session-settings-sheet")) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Box(Modifier.fillMaxWidth()) {
-                Text(meta?.model ?: Format.agent(agent), Modifier.align(Alignment.Center), style = ChatFont.heading, color = p.text)
+                Text(
+                    meta?.model ?: Format.agent(agent),
+                    Modifier.align(Alignment.Center).padding(horizontal = 72.dp),
+                    style = ChatFont.heading,
+                    color = p.text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 TextButton(dismiss, Modifier.align(Alignment.CenterEnd).testTag("settings-done")) { Text(stringResource(R.string.done), fontWeight = FontWeight.SemiBold) }
             }
             Group {
@@ -193,9 +202,18 @@ fun SessionSettings(model: AppModel, title: String, store: SessionStore, agent: 
                         Row(
                             Modifier.fillMaxWidth().clickable(enabled = !waits) { picking = true }.heightIn(min = 48.dp).padding(horizontal = 16.dp).testTag("model"),
                             verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Text(stringResource(R.string.model), Modifier.weight(1f), style = ChatFont.text, color = if (waits) p.secondary else p.text)
-                            Text(offered.firstOrNull { it.id == (askedModel ?: running) }?.name ?: meta?.model ?: "", style = ChatFont.text, color = p.secondary)
+                            Text(stringResource(R.string.model), style = ChatFont.text, color = if (waits) p.secondary else p.text, maxLines = 1)
+                            Text(
+                                offered.firstOrNull { it.id == (askedModel ?: running) }?.name ?: meta?.model ?: "",
+                                Modifier.weight(1f),
+                                style = ChatFont.text,
+                                color = p.secondary,
+                                textAlign = TextAlign.End,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                             Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(18.dp), tint = p.secondary)
                         }
                     }

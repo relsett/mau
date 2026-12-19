@@ -422,7 +422,7 @@ fun NewSessionScreen(model: AppModel, preset: NewSessionPreset, close: () -> Uni
                 }
                 if (place != null && places.size > 1) {
                     val names = places.map { it to placeName(it) }
-                    Segments(names, place.holder, "holder") { pick(Place(it)) }
+                    Segments(names, place.holder, "holder") { if (it != place.holder) pick(Place(it)) }
                 }
             }
             Section {
