@@ -273,4 +273,12 @@ class NewSessionTest {
         row("place-row", "Mau").performScrollTo().performClick()
         compose.waitFor("folder", "~/src/mau")
     }
+
+    /** Tapping the already-selected holder keeps a preset folder instead of resetting to the default workspace. */
+    @Test fun tappingSelectedHolderKeepsFolder() {
+        show(preset = NewSessionPreset(folder = "/Users/me/elsewhere", holder = "herdr"))
+        compose.waitFor("folder", "~/elsewhere")
+        tap("holder-herdr")
+        compose.waitFor("folder", "~/elsewhere")
+    }
 }
