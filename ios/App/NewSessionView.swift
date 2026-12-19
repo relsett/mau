@@ -91,6 +91,7 @@ struct NewSessionView: View {
                         }
                         if let place, places.count > 1 {
                             Segments(items: places.map { ($0, placeName($0)) }, selection: place.holder, tag: "holder") {
+                                guard $0 != place.holder else { return }
                                 pick(Place(holder: $0))
                                 startFailed = nil
                             }
