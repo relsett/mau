@@ -424,7 +424,7 @@ impl Registry {
             pids.push(pid);
             let screen_text = self.backends.tmux.screen(&pane.id).await.unwrap_or_default();
             let reading = screen::read_agent(&screen::parse(&screen_text), &pane.title, &agent);
-            let transcript = ids.transcript_for_pid(&agent, pid, &pane.cwd, procs).await;
+            let transcript = ids.transcript_for_pid(&agent, pid, &pane.cwd, &pane.title, procs).await;
             let in_front = pane.visible && active;
             let session = Session {
                 info: SessionInfo {
@@ -644,7 +644,7 @@ async fn herdr_session(herdr: &Herdr, a: crate::herdr::Agent, procs: &[Proc], pr
         // Without a session id (e.g. Claude started without hooks), look at the process
         // as in tmux. A different agent running in the same pane is not this one.
         (Some(Kind::Claude | Kind::Agy), None) => match ids.herdr_shell(herdr, &a.pane_id).await.and_then(|shell| agent_in(procs, shell)) {
-            Some((agent, pid)) if agent == a.agent => ids.transcript_for_pid(&agent, pid, &a.cwd, procs).await,
+            Some((agent, pid)) if agent == a.agent => ids.transcript_for_pid(&agent, pid, &a.cwd, &a.title, procs).await,
             _ => None,
         },
         (Some(Kind::Codex), Some(t)) => ids.codex_file(t).await.map(|p| (p, Kind::Codex)),
@@ -728,7 +728,7 @@ async fn herdr_session(herdr: &Herdr, a: crate::herdr::Agent, procs: &[Proc], pr
 #[allow(clippy::too_many_arguments)]
 async fn herdr_gui_session(core: &HerdrCore, t: crate::herdr_core::Terminal, agent: String, pid: u32, layout: &crate::herdr_core::Layout, in_front: bool, procs: &[Proc], prev: &[Session], ids: &mut IdCache) -> (Session, bool) {
     let id = format!("{}:{}", Backend::HerdrGui.name(), t.address);
-    let transcript = ids.transcript_for_pid(&agent, pid, &t.cwd, procs).await;
+    let transcript = ids.transcript_for_pid(&agent, pid, &t.cwd, &t.title, procs).await;
     // The program's own word for what it does ("done" until you look at a finished turn, as in
     // Herdr TUI); one that says nothing is read off the screen, as in tmux.
     let reported = t.state.as_deref().map(|state| match state {
@@ -1064,7 +1064,7 @@ impl IdCache {
         *e
     }
 
-    async fn transcript_for_pid(&mut self, agent: &str, pid: u32, cwd: &str, procs: &[Proc]) -> Option<(PathBuf, Kind)> {
+    async fn transcript_for_pid(&mut self, agent: &str, pid: u32, cwd: &str, title: &str, procs: &[Proc]) -> Option<(PathBuf, Kind)> {
         match Kind::of(agent)? {
             Kind::Claude => {
                 let quick = std::env::var_os("MAU_CLAUDE_AGENTS_DIR").is_some();
@@ -1099,7 +1099,7 @@ impl IdCache {
                 self.files.insert(key, (file.clone(), Instant::now()));
                 file.map(|p| (p, Kind::Agy))
             }
-            Kind::Omp => self.omp_file(&format!("pid:{pid}"), cwd, "").await.map(|p| (p, Kind::Omp)),
+            Kind::Omp => self.omp_file(&format!("pid:{pid}"), cwd, title).await.map(|p| (p, Kind::Omp)),
         }
     }
 
