@@ -11,12 +11,12 @@ use mau_core::proto::{AgentSpec, Capabilities, Named};
 
 use crate::{sessions::KNOWN_AGENTS, transcript::Kind};
 
-/// How long the answer waits for Oh My Pi's catalog when it is not kept (it is listed when a
+/// How long the answer waits for the model catalogs when not kept (listed when a
 /// phone connects): New Session asks again when it opens.
-const OMP_WAIT: Duration = Duration::from_secs(10);
+const MODEL_WAIT: Duration = Duration::from_secs(10);
 
 /// The agents New Session can start, when this computer has them.
-const STARTS: &[&str] = &["claude", "codex", "omp"];
+const STARTS: &[&str] = &["claude", "codex", "omp", "agy"];
 /// Which of them this computer has, looked up again after this long (one is installed now and
 /// then, and the lookup starts a login shell).
 const INSTALLED_FRESH: Duration = Duration::from_secs(60);
@@ -29,7 +29,7 @@ const DONE: &str = "mau-lookup-done";
 
 /// The holders (`SessionInfo::backend`) in the order of the list's tabs. The Codex app's is
 /// named here before this host has it, so its tab has a name the day it does.
-const HOLDERS: &[&str] = &["herdr", "codex-app", "tmux"];
+const HOLDERS: &[&str] = &["herdr", "herdr-gui", "codex-app", "tmux"];
 
 /// Every name the phone shows: key, English, Russian (None: as in English). Product names stay
 /// as they are written; the rest is short, as the apps' own words (CONTRIBUTING.md).
@@ -37,6 +37,7 @@ const WORDS: &[(&str, &str, Option<&str>)] = &[
     ("agent.claude", "Claude", None),
     ("agent.codex", "Codex", None),
     ("agent.codex-app", "Codex app", None),
+    ("agent.agy", "Antigravity", None),
     ("agent.omp", "Oh My Pi", None),
     ("agent.opencode", "OpenCode", None),
     ("agent.gemini", "Gemini", None),
@@ -46,7 +47,9 @@ const WORDS: &[(&str, &str, Option<&str>)] = &[
     ("agent.aider", "Aider", None),
     ("agent.goose", "Goose", None),
     ("agent.droid", "Droid", None),
-    ("holder.herdr", "Herdr", None),
+    // Herdr TUI and Herdr's desktop app run separate agents, so each has its own tab.
+    ("holder.herdr", "Herdr TUI", None),
+    ("holder.herdr-gui", "Herdr GUI", None),
     ("holder.codex-app", "Codex", None),
     ("holder.tmux", "tmux", None),
     ("mode.default", "Ask", Some("Спрашивать")),
@@ -61,7 +64,7 @@ const WORDS: &[(&str, &str, Option<&str>)] = &[
 
 /// `with_codex_app`: this host has Codex Desktop, so New Session can start a thread there.
 pub async fn get(with_codex_app: bool) -> Capabilities {
-    let (models, installed) = tokio::join!(crate::agent_models::list(OMP_WAIT, with_codex_app), installed());
+    let (models, installed) = tokio::join!(crate::agent_models::list(MODEL_WAIT, with_codex_app), installed());
     build(models, with_codex_app, installed.as_deref())
 }
 
@@ -71,7 +74,7 @@ fn build(models: Vec<mau_core::proto::AgentModel>, with_codex_app: bool, install
     // The agents New Session starts first, then those only recognised in a pane. Codex
     // Desktop is Codex itself: the same settings, its threads in its own holder. An agent
     // this computer does not have stays named, for its sessions, but is not started.
-    let starts: &[&str] = if with_codex_app { &["claude", "codex", "codex-app", "omp"] } else { STARTS };
+    let starts: &[&str] = if with_codex_app { &["claude", "codex", "codex-app", "omp", "agy"] } else { STARTS };
     let mut agents: Vec<AgentSpec> = starts
         .iter()
         .filter_map(|id| Kind::of(if *id == "codex-app" { "codex" } else { id }).map(|k| k.spec(id)))
@@ -169,11 +172,11 @@ mod tests {
         ];
         let c = build(models.clone(), false, None);
         let ids: Vec<_> = c.agents.iter().filter(|a| a.starts).map(|a| a.id.as_str()).collect();
-        assert_eq!(ids, ["claude", "codex", "omp"]);
+        assert_eq!(ids, ["claude", "codex", "omp", "agy"]);
         assert!(c.agents.iter().any(|a| a.id == "codex-app" && !a.starts), "named, for its sessions");
         let with_app = build(models.clone(), true, None);
         let ids: Vec<_> = with_app.agents.iter().filter(|a| a.starts).map(|a| a.id.as_str()).collect();
-        assert_eq!(ids, ["claude", "codex", "codex-app", "omp"]);
+        assert_eq!(ids, ["claude", "codex", "codex-app", "omp", "agy"]);
         assert_eq!(with_app.agents[2].effort_command.as_deref(), Some("/model --reasoning={}"));
         let codex = &c.agents[1];
         assert_eq!(codex.models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["gpt"]);
@@ -181,6 +184,10 @@ mod tests {
         let claude = &c.agents[0];
         assert!(claude.send_now && claude.shell && claude.modes[0].id == "default");
         assert_eq!(c.agents[2].switch_model.as_deref(), Some("/switch {}"));
+        let agy = &c.agents[3];
+        assert!(agy.chat && agy.idle_only && agy.efforts.is_empty() && agy.modes.is_empty());
+        assert_eq!(agy.switch_model.as_deref(), Some("/model {}"));
+        assert_eq!(c.words["en"][&agy.name], "Antigravity");
         assert!(c.agents.iter().any(|a| a.id == "gemini" && !a.starts && !a.chat));
         assert_eq!(c.holders.iter().map(|h| h.id.as_str()).collect::<Vec<_>>(), HOLDERS);
     }
@@ -200,6 +207,7 @@ mod tests {
         let text = format!("Agent pid 75217\n/opt/homebrew/bin/claude\nalias omp='bun x omp'\n/usr/local/bin/codexx\n{DONE}\n");
         assert_eq!(found(&text).unwrap(), ["claude", "omp"]);
         assert_eq!(found(&format!("alias claude=/Users/me/.claude/local/claude\ncodex\n{DONE}")).unwrap(), ["claude", "codex"]);
+        assert_eq!(found(&format!("/home/me/.local/bin/agy\n{DONE}")).unwrap(), ["agy"]);
         assert_eq!(found(DONE).unwrap(), Vec::<String>::new(), "none here");
         assert_eq!(found(""), None, "the shell never got to the lookup");
         assert_eq!(found("/opt/homebrew/bin/claude\n"), None, "nor to its end");

@@ -13,7 +13,7 @@ import com.relsett.mau.core.PastSession
 import com.relsett.mau.core.Progress
 import com.relsett.mau.core.RemoteFile
 import com.relsett.mau.core.SessionListener
-import com.relsett.mau.core.Space
+import com.relsett.mau.core.Places
 import com.relsett.mau.core.TranscribeListener
 import com.relsett.mau.core.WatcherInterface
 import java.io.File
@@ -35,7 +35,7 @@ interface Backend {
     suspend fun key(key: String, session: String)
     /** Picks a choice only if the agent still asks `question` (from a notification). */
     suspend fun answer(key: String, question: String?, session: String)
-    suspend fun answerForm(answers: List<FormAnswer>, session: String)
+    suspend fun answerForm(answers: List<FormAnswer>, requestId: String?, session: String)
     suspend fun setMode(mode: String, session: String)
     suspend fun complete(word: String, session: String): List<Completion>
     suspend fun taskOutput(path: String): String
@@ -51,11 +51,11 @@ interface Backend {
     suspend fun folders(): List<String>
     /** What `host`'s agents and holders are, their models and their words (null: the primary). */
     suspend fun capabilities(host: String?): Capabilities
-    suspend fun spaces(): List<Space>
+    suspend fun places(): Places
     suspend fun dir(path: String): Dir
     suspend fun recent(): List<PastSession>
     /** Starts an agent; returns its session's id, qualified by `host`. */
-    suspend fun newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, host: String?): String
+    suspend fun newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, holder: String?, spaceName: String?, host: String?): String
     /** The computer `session` is on reads the take at `path` (`languages`: the phone's, BCP 47). */
     suspend fun transcribe(path: String, session: String, languages: List<String>, listener: TranscribeListener): Heard
     /** Kept dictations go to the primary computer. */
@@ -110,9 +110,9 @@ class LiveBackend(private val connection: Connection) : Backend {
         mau.answer(id, key, question)
     }
 
-    override suspend fun answerForm(answers: List<FormAnswer>, session: String) {
+    override suspend fun answerForm(answers: List<FormAnswer>, requestId: String?, session: String) {
         val (mau, id) = route(session)
-        mau.answerForm(id, answers)
+        mau.answerForm(id, answers, requestId)
     }
 
     override suspend fun setMode(mode: String, session: String) {
@@ -156,12 +156,12 @@ class LiveBackend(private val connection: Connection) : Backend {
 
     override suspend fun folders(): List<String> = mau(newSessionHost).folders()
     override suspend fun capabilities(host: String?): Capabilities = mau(host).capabilities()
-    override suspend fun spaces(): List<Space> = mau(newSessionHost).spaces()
+    override suspend fun places(): Places = mau(newSessionHost).places()
     override suspend fun dir(path: String): Dir = mau(newSessionHost).dir(path)
     override suspend fun recent(): List<PastSession> = mau(newSessionHost).recent()
 
-    override suspend fun newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, host: String?): String {
-        val id = mau(host).newSession(agent, cwd, prompt, resume, space, model)
+    override suspend fun newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, holder: String?, spaceName: String?, host: String?): String {
+        val id = mau(host).newSession(agent, cwd, prompt, resume, space, model, holder, spaceName)
         return HostID.qualify(id, host)
     }
 

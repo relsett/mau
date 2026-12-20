@@ -24,15 +24,13 @@ struct SessionsView: View {
     /// Groups folded to their header, by `Group.key`, one per line.
     @AppStorage("foldedGroups") private var foldedRaw = ""
     /// Groups showing all their sessions, not only the latest few.
-    @State private var unfolded: Set<String> = []
-    /// "recent": one list of what ran lately, or a holder's sessions grouped its way
+    @AppStorage("expandedGroups") private var expandedRaw = ""
+    /// "recent": what ran lately by status, or a holder's sessions grouped its way
     /// (`Holders`). "spaces", from before the holders had tabs, is the first holder's. A new
     /// key once: Recent became the default, and a choice made while it was not should not keep it.
     @AppStorage("sessionsTab2") private var tab = Self.recentTab
     /// Holders hidden in Settings: their tab and their sessions, everywhere in the list.
     @AppStorage("hiddenHolders") private var hiddenRaw = ""
-    /// The highlight that slides from one tab to the other.
-    @Namespace private var tabHighlight
 
     /// Once the trial is over and the relay keeps the phone out: the offer, once a launch,
     /// when no other sheet is up (it would not show).
@@ -50,27 +48,45 @@ struct SessionsView: View {
     }
 
     var body: some View {
-        content
-            .safeAreaInset(edge: .top, spacing: 0) {
+        let onHost = model.sessions.filter(onChosenHost)
+        let hidden = Holders.hiding(hiddenRaw, of: onHost)
+        let here = onHost.filter { !hidden.contains($0.backend) }
+        let holders = Holders.present(here)
+        let current = Self.current(tab, holders: holders)
+        // Keep the top chrome in a VStack above the list rather than a top safeAreaInset so
+        // scrolling or switching tabs (which replaces the List) can never leave a stale inset gap.
+        VStack(spacing: 0) {
+            VStack(spacing: 0) {
                 if model.leaveDemo != nil {
-                    VStack(spacing: 0) {
-                        demoCard
-                        if showsOfflineCard { offlineCard }
-                    }
-                } else if model.unpaired { unpairedCard } else if showsOfflineCard { offlineCard } else if showsTrialBanner {
+                    demoCard
+                    if showsOfflineCard { offlineCard }
+                } else if model.unpaired {
+                    unpairedCard
+                } else if showsOfflineCard {
+                    offlineCard
+                } else if showsTrialBanner {
                     RelayTrialBanner(open: { relayOffer = true }, close: {
                         trialBannerClosed = RelayLicense.shared.standing?.trialEnds?.timeIntervalSince1970 ?? 0
                     })
                 }
+                if !model.sessions.isEmpty {
+                    tabPicker(holders, current: current)
+                    hostRow
+                }
             }
+            .zIndex(1)
+            content(here: here, current: current)
+        }
+        .background(Palette.page)
             .onChange(of: RelayLicense.shared.shutOut, initial: true) { offerIfOver() }
             // Another sheet was up when the trial ended: offer once it is gone.
             .onChange(of: showSettings) { offerIfOver() }
             .onChange(of: creating == nil) { offerIfOver() }
             .sheet(isPresented: $relayOffer) { RelayOfferView(shown: { offered = true }) }
             .navigationTitle("Sessions")
-            .searchable(text: $query, prompt: Text("Search"))
-            .modifier(LinkWatch(shown: $link))
+            .navigationBarTitleDisplayMode(.inline)
+            .modifier(SessionsSearchable(query: $query))
+            .modifier(LinkWatch(connection: activeConnection, shown: $link))
             .modifier(LinkSubtitle(state: showsOfflineCard ? .fine : link))
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -82,7 +98,7 @@ struct SessionsView: View {
                     .accessibilityIdentifier("menu")
                 }
                 ToolbarItem(placement: .primaryAction) {
-                    Button { creating = NewSessionView.Preset(host: chosenHost == "" || chosenHost == "mac" ? nil : chosenHost) } label: {
+                    Button { creating = NewSessionView.Preset(holder: shownHolder, host: chosenHost == "" || chosenHost == "mac" ? nil : chosenHost) } label: {
                         Image(systemName: "plus")
                             .frame(minWidth: 44, minHeight: 44)
                     }
@@ -127,36 +143,34 @@ struct SessionsView: View {
             }
     }
 
-    @ViewBuilder private var content: some View {
+    @ViewBuilder private func content(here: [SessionInfo], current: String) -> some View {
         if model.sessions.isEmpty {
-            if model.sessionsLoaded {
-                emptyState
-            } else {
-                Loader(size: 30)
+            ZStack {
+                if model.sessionsLoaded {
+                    emptyState
+                } else if model.unpaired {
+                    Color.clear
+                } else {
+                    Loader(size: 30)
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Palette.page)
         } else {
-            let onHost = model.sessions.filter(onChosenHost)
-            let hidden = Holders.hiding(hiddenRaw, of: onHost)
-            let here = onHost.filter { !hidden.contains($0.backend) }
-            let holders = Holders.present(here)
-            let current = Self.current(tab, holders: holders)
             let shown = here.filter { matches($0) && (current == Self.recentTab || $0.backend == current) }
             let _ = model.settleTick
-            // On top until you have dealt with them: a question, a reply you have not read,
-            // a turn still running. Read and quiet, a session goes back to its space.
-            let blocked = shown.filter { model.steadyStatus($0) == .blocked }
-            let working = shown.filter { model.steadyStatus($0) == .working }
-            let quiet = shown.filter { model.steadyStatus($0) != .blocked && model.steadyStatus($0) != .working }
-            let unread = quiet.filter { model.isUnread($0) }
-            let read = quiet.filter { !model.isUnread($0) }
+            let recent = current == Self.recentTab
+            let sections = Self.sections(shown, recent: recent, searching: !query.isEmpty,
+                                         status: model.steadyStatus, unread: model.isUnread)
             // Untouched for days: out of the spaces, into one folded section at the bottom.
-            // A search looks everywhere.
-            let old = query.isEmpty ? read.filter(Self.isOld) : []
+            let old = !recent && query.isEmpty ? sections.others.filter(Self.isOld) : []
             let oldIds = Set(old.map(\.id))
-            let groups = Self.groups(read.filter { !oldIds.contains($0.id) })
+            let groups = recent ? [] : Self.groups(sections.others.filter { !oldIds.contains($0.id) }, demo: model.isDemo)
+            let page = SessionPositions.Page(tab: current, host: chosenHost, searching: !query.isEmpty)
+            // Keep the same List identity across search entry/exit so .searchable stays intact.
+            let listID = SessionPositions.Page(tab: current, host: chosenHost, searching: false)
+            let rows = visibleRows(sections, recent: recent, groups: groups, old: old, in: current)
             List {
-                tabPicker(holders, current: current)
-                hostRow
                 // The limits are the Mac's: not over another host's sessions alone.
                 if query.isEmpty, chosenHost == "" || chosenHost == "mac", LimitsLine.shows(model.usage) {
                     LimitsLine(usage: model.usage)
@@ -177,24 +191,31 @@ struct SessionsView: View {
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
                 }
-                if current == Self.recentTab {
-                    recent(shown)
+                top("Waiting for you", sections.waiting, key: "top:waiting")
+                top("New replies", sections.unread, key: "top:unread")
+                top("Working", sections.working, key: "top:working")
+                if recent {
+                    if sections.isEmpty && !shown.isEmpty {
+                        ContentUnavailableView("Nothing in the last 24 hours", systemImage: "clock")
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                    }
+                    top("Others", sections.others, key: "top:others")
                 } else {
-                    // What needs you and what is running, from all its groups, above them.
-                    top("Waiting for you", blocked)
-                    top("New replies", unread)
-                    top("Working", working)
                     ForEach(groups, id: \.key) { group($0) }
-                    if !old.isEmpty { older(old) }
+                    if !old.isEmpty { older(old, in: current) }
                 }
             }
             .listStyle(.plain)
+            .listSectionSpacing(0)
+            .contentMargins(.top, 0, for: .scrollContent)
+            .modifier(CompactPlainSections())
             .scrollContentBackground(.hidden)
             .background(Palette.page)
-            // Rows under the search field fade out instead of peeking out beside it (a blue
-            // "1" of "1 more" next to the field); the top keeps the large title's soft edge.
+            // Rows under the search field fade out instead of peeking out beside it.
             .solidEdges(.bottom)
-            .modifier(FreezeWhileScrolling())
+            .modifier(KeepSessionPosition(page: page, rows: rows))
+            .id(listID)
         }
     }
 }
@@ -212,7 +233,7 @@ extension SessionsView {
             Text("Start Claude Code or Codex in Herdr or tmux on your computer, and it shows up here.")
         } actions: {
             // Only when the computer is there to start it.
-            if !model.unpaired, case .online = model.connection.state {
+            if !model.unpaired, case .online = activeConnection.state {
                 Button("Start agent") { creating = NewSessionView.Preset(host: chosenHost == "" || chosenHost == "mac" ? nil : chosenHost) }
                     .buttonStyle(.borderedProminent)
                     .tint(Palette.fill)
@@ -242,31 +263,44 @@ extension SessionsView {
         .padding(.vertical, 10)
         .glassCard()
         .padding(.horizontal, 12)
+        .padding(.top, 4)
         .padding(.bottom, 6)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("demo-banner")
     }
 
-    /// The computer stopped answering for a while: the sleeping cat, and that what is here is
-    /// how it last was.
+    /// The computer stopped answering: the sleeping cat, that what is here is how it last was,
+    /// and Try again to dial afresh.
     fileprivate var offlineCard: some View {
-        HStack(spacing: 12) {
-            CatImage(cat: .asleep, size: 60)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Can't reach the computer")
-                    .font(.subheadline.weight(.semibold))
-                Text("It may be asleep. Everything here is as it was when it last answered.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                CatImage(cat: .asleep, size: 56)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Can't reach the computer")
+                        .font(.subheadline.weight(.semibold))
+                    Text("It may be asleep. Everything here is as it was when it last answered.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
             }
-            Spacer(minLength: 0)
+            Button {
+                activeConnection.retry()
+            } label: {
+                Text("Try again")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity, minHeight: 40)
+            }
+            .glassButton()
+            .accessibilityIdentifier("try-again")
         }
         .padding(12)
         .glassCard()
         .padding(.horizontal, 12)
+        .padding(.top, 4)
         .padding(.bottom, 6)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("offline-card")
     }
 
@@ -290,6 +324,7 @@ extension SessionsView {
         .padding(14)
         .glassCard()
         .padding(.horizontal, 12)
+        .padding(.top, 4)
         .padding(.bottom, 6)
         .accessibilityIdentifier("unpaired")
     }
@@ -305,7 +340,7 @@ extension SessionsView {
     /// A holder's sessions by its own groups (`holderGroup`: Herdr's spaces, tmux's sessions)
     /// in its own order; from an older host, by Herdr space, else by folder, the latest news
     /// first.
-    fileprivate struct Group {
+    struct Group {
         let key: String
         let name: String
         let space: String?
@@ -315,7 +350,7 @@ extension SessionsView {
         var sessions: [SessionInfo]
     }
 
-    fileprivate static func groups(_ list: [SessionInfo]) -> [Group] {
+    static func groups(_ list: [SessionInfo], demo: Bool) -> [Group] {
         var out: [Group] = []
         var at: [String: Int] = [:]
         // The list comes newest first, so first seen is the order where the holder has none.
@@ -324,8 +359,9 @@ extension SessionsView {
             let host = HostID.split(s.id).host.map { "\($0)/" } ?? ""
             let folder = s.cwd.count > 1 && s.cwd.hasSuffix("/") ? String(s.cwd.dropLast()) : s.cwd
             // A Herdr space by its id: two spaces may share a name, and folded ones stay folded.
-            let own = s.space.map { "space:\($0)" } ?? s.holderGroup.map { "\(s.backend):\($0)" }
-            let key = host + (own ?? "folder:\(folder)")
+            let spacePrefix = s.backend == "herdr" ? "space:" : "\(s.backend):space:"
+            let own = s.space.map { spacePrefix + $0 } ?? s.holderGroup.map { "\(s.backend):\($0)" }
+            let key = (demo ? "demo/" : "") + host + (own ?? "folder:\(folder)")
             if let i = at[key] { out[i].sessions.append(s) } else {
                 at[key] = out.count
                 let name = s.holderGroup ?? (s.group.isEmpty ? Format.folder(s.cwd) : s.group)
@@ -346,89 +382,58 @@ extension SessionsView {
 
     static let recentTab = "recent"
 
+    /// The holder of the tab on screen; nil on Recent.
+    private var shownHolder: String? {
+        let onHost = model.sessions.filter(onChosenHost)
+        let hidden = Holders.hiding(hiddenRaw, of: onHost)
+        let current = Self.current(tab, holders: Holders.present(onHost.filter { !hidden.contains($0.backend) }))
+        return current == Self.recentTab ? nil : current
+    }
+
     /// The tab to show: the one picked while its holder is there, else Recent.
     static func current(_ tab: String, holders: [String]) -> String {
         if tab == "spaces" { return holders.first ?? recentTab }
         return holders.contains(tab) ? tab : recentTab
     }
 
-    /// Recent, then a tab for each holder: big and easy to hit (the system's segmented control
-    /// stays small).
+    /// Recent, then a tab for each holder: native Liquid Glass segmented control that stretches
+    /// when tabs fit and scrolls sideways with press-and-drag lens when they overflow.
     fileprivate func tabPicker(_ holders: [String], current: String) -> some View {
-        HStack(spacing: 4) {
-            tabButton(Text("Recent"), Self.recentTab, current: current, id: "tab-recent")
-            ForEach(holders, id: \.self) { h in
-                tabButton(Text(verbatim: Holders.name(h)), h, current: current, id: "tab-\(h)")
+        let items = [SessionTabItem(value: Self.recentTab, title: String(localized: "Recent"), accessibilityID: "tab-recent")]
+            + holders.map { h in SessionTabItem(value: h, title: Holders.name(h), accessibilityID: "tab-\(h)") }
+        return SessionTabs(
+            items: items,
+            selection: Binding(get: { current }, set: { tab = $0 })
+        )
+        .frame(height: TabsScrollView.totalHeight)
+    }
+
+    struct Sections {
+        var waiting: [SessionInfo] = []
+        var unread: [SessionInfo] = []
+        var working: [SessionInfo] = []
+        var others: [SessionInfo] = []
+
+        var isEmpty: Bool { waiting.isEmpty && unread.isEmpty && working.isEmpty && others.isEmpty }
+    }
+
+    /// Keep SessionList's newest-first order within each section. Only quiet sessions
+    /// age out of Recent, and a search looks everywhere. Read the status once per row
+    /// so a turn settling during the pass cannot put its session in two sections.
+    static func sections(_ shown: [SessionInfo], recent: Bool, searching: Bool,
+                         status: (SessionInfo) -> Status, unread: (SessionInfo) -> Bool,
+                         now: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) -> Sections {
+        var out = Sections()
+        for s in shown {
+            switch status(s) {
+            case .blocked: out.waiting.append(s)
+            case .working: out.working.append(s)
+            default:
+                if recent && !searching && s.sortMs <= now - 86_400_000 { continue }
+                if unread(s) { out.unread.append(s) } else { out.others.append(s) }
             }
         }
-        // Only the highlight slides: the list itself changes at once, as it did.
-        .animation(.snappy, value: current)
-        .padding(2)
-        .background(Palette.sunken, in: Capsule())
-        .accessibilityElement(children: .contain)
-        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 6, trailing: 16))
-        .listRowSeparator(.hidden)
-        .listRowBackground(Color.clear)
-        .accessibilityIdentifier("sessions-tab")
-    }
-
-    private func tabButton(_ title: Text, _ value: String, current: String, id: String) -> some View {
-        let on = current == value
-        return Button {
-            tab = value
-        } label: {
-            title
-                .font(.body.weight(.semibold))
-                .foregroundStyle(on ? .primary : .secondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .background {
-                    if on {
-                        Capsule().fill(Palette.surface)
-                            .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
-                            .matchedGeometryEffect(id: "tab", in: tabHighlight)
-                    }
-                }
-                .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(on ? .isSelected : [])
-        .accessibilityIdentifier(id)
-    }
-
-    /// A message in the last 24 hours (the time on its card), or a question or a turn still
-    /// open. Not the pane's output: a status line redrawn keeps that fresh in a quiet session.
-    fileprivate func isRecent(_ s: SessionInfo) -> Bool {
-        let status = model.steadyStatus(s)
-        if status == .blocked || status == .working { return true }
-        return Date().timeIntervalSince1970 * 1000 - Double(s.sortMs) < 86_400_000
-    }
-
-    /// The latest first, and a question above everything: asking is not a message, so a
-    /// waiting session's time can be older than a quiet one's.
-    static func recentOrder(_ list: [SessionInfo], status: (SessionInfo) -> Status) -> [SessionInfo] {
-        list.sorted {
-            let (a, b) = (status($0) == .blocked, status($1) == .blocked)
-            return a != b ? a : $0.sortMs > $1.sortMs
-        }
-    }
-
-    /// Every space's sessions from the last day in one list, the latest first. A search looks
-    /// everywhere.
-    @ViewBuilder fileprivate func recent(_ shown: [SessionInfo]) -> some View {
-        let list = Self.recentOrder(query.isEmpty ? shown.filter(isRecent) : shown, status: model.steadyStatus)
-        if list.isEmpty {
-            if !shown.isEmpty {
-                ContentUnavailableView("Nothing in the last 24 hours", systemImage: "clock")
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-            }
-        } else {
-            Section {
-                ForEach(list, id: \.id) { row($0, place: place($0)) }
-            }
-        }
+        return out
     }
 
     /// How many of a group's sessions show before "N more".
@@ -439,15 +444,43 @@ extension SessionsView {
         nonmutating set { foldedRaw = newValue.sorted().joined(separator: "\n") }
     }
 
+    private var unfolded: Set<String> {
+        get { Set(expandedRaw.split(separator: "\n").map(String.init)) }
+        nonmutating set { expandedRaw = newValue.sorted().joined(separator: "\n") }
+    }
+
+    private func cards(_ g: Group) -> [SessionInfo] {
+        if !query.isEmpty { return g.sessions }
+        if folded.contains(g.key) { return [] }
+        return unfolded.contains(g.key) ? g.sessions : Array(g.sessions.prefix(Self.latest))
+    }
+
+    private func visibleRows(_ sections: Sections, recent: Bool, groups: [Group], old: [SessionInfo], in current: String) -> [SessionPositions.Row] {
+        var result = sections.waiting.map { SessionPositions.Row($0, in: "top:waiting") }
+        result += sections.unread.map { SessionPositions.Row($0, in: "top:unread") }
+        result += sections.working.map { SessionPositions.Row($0, in: "top:working") }
+        if recent { result += sections.others.map { SessionPositions.Row($0, in: "top:others") } }
+        for group in groups {
+            result.append(.group(group.key))
+            result += cards(group).map { SessionPositions.Row($0, in: group.key) }
+        }
+        if !old.isEmpty {
+            let key = olderKey(current)
+            result.append(.group(key))
+            if unfolded.contains(key) { result += old.map { SessionPositions.Row($0, in: key) } }
+        }
+        return result
+    }
+
     /// Where a session is, for a card outside its group: its space, or its folder.
     private func place(_ s: SessionInfo) -> String {
         s.group.isEmpty ? Format.folder(s.cwd) : s.group
     }
 
-    @ViewBuilder fileprivate func top(_ title: LocalizedStringKey, _ list: [SessionInfo]) -> some View {
+    @ViewBuilder fileprivate func top(_ title: LocalizedStringKey, _ list: [SessionInfo], key: String) -> some View {
         if !list.isEmpty {
             Section {
-                ForEach(list, id: \.id) { row($0, place: place($0)) }
+                ForEach(list, id: \.id) { row($0, place: place($0), in: key) }
             } header: {
                 header(Text(title))
                     .padding(.top, 6)
@@ -460,14 +493,13 @@ extension SessionsView {
     @ViewBuilder fileprivate func group(_ g: Group) -> some View {
         let searching = !query.isEmpty
         let isFolded = folded.contains(g.key) && !searching
-        let all = searching || unfolded.contains(g.key)
-        let visible = all ? g.sessions : Array(g.sessions.prefix(Self.latest))
+        let visible = cards(g)
         Section {
             if !isFolded {
                 ForEach(visible, id: \.id) { s in
                     // A space can hold several folders: the card names its own.
                     let folder = Format.folder(s.cwd)
-                    row(s, place: !g.byFolder && folder.caseInsensitiveCompare(g.name) != .orderedSame ? folder : nil)
+                    row(s, place: !g.byFolder && folder.caseInsensitiveCompare(g.name) != .orderedSame ? folder : nil, in: g.key)
                 }
                 if visible.count < g.sessions.count {
                     Button {
@@ -497,29 +529,32 @@ extension SessionsView {
             .disabled(searching)
             .contextMenu {
                 Button {
-                    creating = NewSessionView.Preset(folder: g.sessions.first?.cwd, space: g.space, name: g.name, host: HostID.split(g.sessions.first?.id ?? "").host)
+                    creating = NewSessionView.Preset(folder: g.sessions.first?.cwd, space: g.space, holder: g.sessions.first?.backend, host: HostID.split(g.sessions.first?.id ?? "").host)
                 } label: { Label("New session here", systemImage: "plus") }
             }
             .accessibilityIdentifier("project")
+            .sessionAnchor(.group(g.key))
         }
     }
 
     /// Sessions nobody touched for days, folded until asked for.
-    @ViewBuilder fileprivate func older(_ list: [SessionInfo]) -> some View {
-        let open = unfolded.contains(Self.olderKey)
+    @ViewBuilder fileprivate func older(_ list: [SessionInfo], in current: String) -> some View {
+        let key = olderKey(current)
+        let open = unfolded.contains(key)
         Section {
             if open {
-                ForEach(list, id: \.id) { row($0, place: place($0)) }
+                ForEach(list, id: \.id) { row($0, place: place($0), in: key) }
             }
         } header: {
             foldHeader(Text("Inactive"), count: list.count, folded: !open) {
-                if open { unfolded.remove(Self.olderKey) } else { _ = unfolded.insert(Self.olderKey) }
+                if open { unfolded.remove(key) } else { _ = unfolded.insert(key) }
             }
             .accessibilityIdentifier("older")
+            .sessionAnchor(.group(key))
         }
     }
 
-    fileprivate static let olderKey = "older"
+    private func olderKey(_ current: String) -> String { (model.isDemo ? "demo/" : "") + "\(current)/older" }
 
     /// A section's header that folds it: its name, how many it holds, the chevron.
     fileprivate func foldHeader(_ title: Text, count: Int, folded: Bool, toggle: @escaping () -> Void) -> some View {
@@ -568,9 +603,7 @@ extension SessionsView {
                 }
                 .padding(.horizontal, 16)
             }
-            .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 6, trailing: 0))
-            .listRowSeparator(.hidden)
-            .listRowBackground(Color.clear)
+            .padding(.bottom, 6)
             .accessibilityIdentifier("host-filter")
         }
     }
@@ -599,13 +632,19 @@ extension SessionsView {
         .accessibilityIdentifier("host-chip")
     }
 
-    /// The filter as it applies: a host since forgotten shows every host again.
-    /// The primary computer stopped answering, its sessions are in the list, and the phone itself
-    /// is online (else it is the phone that is cut off, not the computer asleep).
+    /// The connection the list's status and retry controls operate on.
+    fileprivate var activeConnection: Connection {
+        if chosenHost != "", chosenHost != "mac", let extra = model.extras.first(where: { $0.host == chosenHost }) {
+            return extra.connection
+        }
+        if model.ticket == nil, let first = model.extras.first { return first.connection }
+        return model.connection
+    }
+
+    /// The chosen computer stopped answering (never while unpaired, where the core has stopped,
+    /// and not during the initial 12 s backoff before `macLost` latches).
     fileprivate var showsOfflineCard: Bool {
-        guard link == .lost, chosenHost == "" || chosenHost == "mac" else { return false }
-        if case .offline = model.connection.state { return false }
-        return true
+        !model.unpaired && !activeConnection.unpaired && link == .lost
     }
 
     fileprivate var chosenHost: String {
@@ -632,7 +671,7 @@ extension SessionsView {
         }
     }
 
-    fileprivate func row(_ s: SessionInfo, place: String?) -> some View {
+    fileprivate func row(_ s: SessionInfo, place: String?, in group: String) -> some View {
         // Asked of the Mac: offered only while it answers.
         let live = model.reaches(s.id)
         return SessionCard(session: s, unread: model.isUnread(s), place: place)
@@ -653,6 +692,7 @@ extension SessionsView {
             }
             .accessibilityIdentifier("session-row")
             .modifier(TestID(id: s.id))
+            .sessionAnchor(.init(s, in: group))
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                 Button { closing = s } label: { Label("Close", systemImage: "xmark") }
                     .tint(Palette.danger)
@@ -797,6 +837,49 @@ struct StatusSign: View {
     }
 }
 
+/// Width math for a row of tabs: equal widths when every label fits comfortably, stretched
+/// proportionally when their natural widths fit, or natural widths for horizontal scrolling.
+enum TabRowLayout {
+    static func widths(natural: [CGFloat], available: CGFloat, spacing: CGFloat) -> [CGFloat] {
+        guard !natural.isEmpty else { return [] }
+        let gaps = spacing * CGFloat(max(0, natural.count - 1))
+        let total = natural.reduce(0, +) + gaps
+        guard available > total else { return natural }
+        let equal = (available - gaps) / CGFloat(natural.count)
+        if (natural.max() ?? 0) <= equal {
+            return Array(repeating: equal, count: natural.count)
+        }
+        let extra = (available - total) / CGFloat(natural.count)
+        return natural.map { $0 + extra }
+    }
+}
+
+/// On iOS 26 search sits at the bottom bar; on iOS 18–25 keep the top search bar visible
+/// because the tab strip sits in a VStack above the List rather than inside a safeAreaInset.
+private struct SessionsSearchable: ViewModifier {
+    @Binding var query: String
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26, *) {
+            content.searchable(text: $query, prompt: Text("Search"))
+        } else {
+            content.searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: Text("Search"))
+        }
+    }
+}
+
+/// Removes the default plain-list top section margin on iOS 26 so sections stay snug
+/// below the tab bar and limits line when scrolling up and down.
+private struct CompactPlainSections: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26, *) {
+            content.listSectionMargins(.top, 0)
+        } else {
+            content
+        }
+    }
+}
+
 /// UI tests tell sessions with the same title apart by their id.
 private struct TestID: ViewModifier {
     let id: String
@@ -810,20 +893,5 @@ private struct TestID: ViewModifier {
         #else
         content
         #endif
-    }
-}
-
-/// Holds the sessions list still while it is scrolled (iOS 18 reports the scroll phase).
-private struct FreezeWhileScrolling: ViewModifier {
-    @Environment(AppModel.self) private var model
-
-    func body(content: Content) -> some View {
-        if #available(iOS 18.0, *) {
-            content.onScrollPhaseChange { _, phase in
-                model.freezeList(phase != .idle)
-            }
-        } else {
-            content
-        }
     }
 }

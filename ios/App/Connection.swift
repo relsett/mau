@@ -42,6 +42,8 @@ final class Connection {
     /// Paired, but the phone's key could not be read (keychain locked): try again on wake.
     @ObservationIgnored private var waitingForKey = false
     @ObservationIgnored private var backgroundAt: Date?
+    @ObservationIgnored private let createdAt = Date()
+    @ObservationIgnored private var hasBeenActive = false
     /// The demo's Mac: never really there, never lost.
     @ObservationIgnored private var pretending = false
 
@@ -83,6 +85,7 @@ final class Connection {
     #if DEBUG
     /// MAU_DEMO_LOST=1: the Mac stops answering.
     func pretendLost() { state = .connecting }
+    func markLostForTest() { macLost = true }
     #endif
 
     // MARK: Pairing
@@ -154,6 +157,9 @@ final class Connection {
         listener = nil
         ticket = nil
         unpaired = false
+        lostTimer?.cancel()
+        lostTimer = nil
+        macLost = false
     }
 
     /// Ends the link like `disconnect`, but hands over the core object still running, for one
@@ -289,20 +295,50 @@ final class Connection {
     /// Back in the foreground. Returns whether the app was away long enough that what is on
     /// screen may be old.
     @discardableResult
-    func wake() -> Bool {
+    func wake(now: Date = Date()) -> Bool {
         if pretending { return false }
-        if waitingForKey, let ticket { connect(ticket) }
-        let away = backgroundAt.map { Date().timeIntervalSince($0) > 3 } ?? false
+        let since: Date? = backgroundAt ?? (!hasBeenActive ? createdAt : nil)
+        let away = since.map { now.timeIntervalSince($0) > 3 } ?? false
+        let firstLaunch = !hasBeenActive && backgroundAt == nil && !away
         backgroundAt = nil
+        hasBeenActive = true
+        if waitingForKey, let ticket {
+            connect(ticket)
+            return away
+        }
+        // Cold foreground launch: `connect` just started dialing, do not interrupt it.
+        if firstLaunch { return false }
         // Until the Mac answers, what is on screen is the cache. Say so (a live connection
         // answers in a moment and the pill never shows).
         if away, case .online = state { state = .connecting }
-        mau?.wake()
+        if away {
+            // After suspension the socket or VPN/Wi-Fi IP may have gone stale: refresh the IP
+            // and drop any pre-suspension connect attempt instead of waiting out its timeout.
+            mau?.setNetwork(physicalIp: PhysicalIP.behindVPN())
+        } else {
+            mau?.wake()
+        }
         return away
     }
 
     func didEnterBackground() {
         backgroundAt = Date()
+    }
+
+    /// Try again, pressed: a new connect at once, not only a nudge. A wake is heard only between
+    /// connects, so one hanging on a dead path would keep the button doing nothing for its whole
+    /// timeout; a network change ends it and dials afresh.
+    func retry() {
+        if waitingForKey {
+            if let ticket { connect(ticket) }
+            return
+        }
+        AppModel.trace("link try again")
+        lostTimer?.cancel()
+        lostTimer = nil
+        macLost = false
+        state = .connecting
+        if !pretending { mau?.setNetwork(physicalIp: PhysicalIP.behindVPN()) }
     }
 
     // MARK: Push

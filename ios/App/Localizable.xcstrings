@@ -1,6 +1,36 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "The question has changed.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вопрос изменился."
+          }
+        }
+      }
+    },
+    "Check on your computer.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Проверьте на компьютере."
+          }
+        }
+      }
+    },
+    "No answer needed.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ответ уже не нужен."
+          }
+        }
+      }
+    },
     "%@ arrived incomplete.": {
       "localizations": {
         "ru": {
@@ -823,16 +853,6 @@
         }
       }
     },
-    "First message": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Первое сообщение"
-          }
-        }
-      }
-    },
     "Folder": {
       "localizations": {
         "ru": {
@@ -1292,6 +1312,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "OpenRouter"
+          }
+        }
+      }
+    },
+    "Others": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Остальные"
           }
         }
       }
@@ -2824,6 +2854,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Пространство"
+          }
+        }
+      }
+    },
+    "New": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Новое"
           }
         }
       }

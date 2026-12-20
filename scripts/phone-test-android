@@ -102,29 +102,58 @@ OUT=$ROOT/build/phone-android/$NAME
 rm -rf "$OUT"; mkdir -p "$OUT/shots"
 SHOTS=/sdcard/Android/data/com.relsett.mau/files/shots
 adb shell rm -rf "$SHOTS" >/dev/null 2>&1 || true
+SPEECH_ARGS=()
+if command -v say >/dev/null && command -v afconvert >/dev/null; then
+  TMP_SPEECH=$(mktemp -d /tmp/mau-tour-speech.XXXXXX)
+  adb shell mkdir -p /sdcard/Android/data/com.relsett.mau/files >/dev/null 2>&1 || true
+  if say -o "$TMP_SPEECH/speech.aiff" "hello from android" 2>/dev/null \
+    && afconvert -f WAVE -d LEI16@16000 -c 1 "$TMP_SPEECH/speech.aiff" "$TMP_SPEECH/speech.wav" 2>/dev/null \
+    && adb push "$TMP_SPEECH/speech.wav" /sdcard/Android/data/com.relsett.mau/files/tour-speech.wav >/dev/null 2>&1; then
+    SPEECH_ARGS=(-e speech /sdcard/Android/data/com.relsett.mau/files/tour-speech.wav)
+  fi
+  rm -rf "$TMP_SPEECH"
+fi
+HOLDER=tmux
+if command -v herdr >/dev/null && herdr pane list >/dev/null 2>&1; then HOLDER=herdr
+elif command -v hc >/dev/null && hc ls >/dev/null 2>&1; then HOLDER=herdr-gui
+fi
 adb logcat -c
 # The tour's lines as they come: a long run would see the phone's log buffer wrap.
 adb logcat -s TOUR:I > "$OUT/logcat.txt" 2>&1 &
 LOGCAT=$!
-echo "tour: ${SEL:-all} in $SANDBOX"
+echo "tour: ${SEL:-all} in $SANDBOX (holder=$HOLDER)"
 set +e
 adb shell am instrument -w -r -e class "$CLASS" -e ticket "'$(cat "$TICKET_FILE")'" -e sandbox "'$SANDBOX'" \
-  -e sessions "$SESSIONS" -e shots 1 $RUNNER > "$OUT/am.log" 2>&1
+  -e sessions "$SESSIONS" -e holder "$HOLDER" -e shots 1 "${SPEECH_ARGS[@]}" $RUNNER > "$OUT/am.log" 2>&1
 set -e
 sleep 1; { kill $LOGCAT && wait $LOGCAT; } 2>/dev/null || true
 sed -E 's/^.* TOUR *: //' "$OUT/logcat.txt" > "$OUT/tour.log"; rm -f "$OUT/logcat.txt"
 adb pull "$SHOTS/." "$OUT/shots" >/dev/null 2>&1 || true
 
-# What the tour left in its sandbox: closed (only panes whose folder is the run's).
+# What the tour left in its sandbox: closed (only panes/terminals whose folder is the run's).
 if command -v herdr >/dev/null; then
   herdr pane list 2>/dev/null | python3 -c '
 import json, sys
+try: data = json.load(sys.stdin)
+except Exception: sys.exit(0)
 root = sys.argv[1]
-for p in json.load(sys.stdin)["result"]["panes"]:
+for p in (data.get("result") or {}).get("panes") or []:
     cwd = (p.get("cwd") or "").rstrip("/")
     if cwd == root or cwd.startswith(root + "/"):
         print(p["pane_id"])
-' "$SANDBOX" | while read -r pane; do herdr pane close "$pane" >/dev/null && echo "closed the pane $pane left in the sandbox"; done
+' "$SANDBOX" | while read -r pane; do herdr pane close "$pane" >/dev/null 2>&1 || true; echo "closed the pane $pane left in the sandbox"; done
+fi
+if command -v hc >/dev/null; then
+  hc ls --all --json 2>/dev/null | python3 -c '
+import json, sys
+try: data = json.load(sys.stdin)
+except Exception: sys.exit(0)
+root = sys.argv[1]
+for t in data.get("terminals") or []:
+    cwd = (t.get("cwd") or "").rstrip("/")
+    if cwd == root or cwd.startswith(root + "/"):
+        print(t["address"])
+' "$SANDBOX" | while read -r addr; do hc kill "$addr" >/dev/null 2>&1 || true; hc rm "$addr" >/dev/null 2>&1 || true; echo "closed hc terminal $addr left in the sandbox"; done
 fi
 
 grep -E "^INSTRUMENTATION_STATUS: test=|^INSTRUMENTATION_STATUS_CODE: -[24]|^OK|^FAILURES|^Tests run" "$OUT/am.log" \

@@ -8,6 +8,7 @@
     <string name="list_waiting_for_you">Waiting for you</string>
     <string name="list_new_replies">New replies</string>
     <string name="list_working">Working</string>
+    <string name="list_others">Others</string>
     <string name="list_inactive">Inactive</string>
     <plurals name="list_more">
         <item quantity="one">%d more</item>

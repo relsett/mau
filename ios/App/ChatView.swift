@@ -266,12 +266,20 @@ struct ChatView: View {
     @ViewBuilder private func row(_ block: Block, last: Bool) -> some View {
         switch block.kind {
         case .user(let item, let text):
-            VStack(alignment: .trailing, spacing: 4) {
-                UserBubble(text: text)
-                Stamp(ms: item.atMs).padding(.trailing, 4)
+            if let from = item.from {
+                VStack(alignment: .leading, spacing: 4) {
+                    PeerBubble(from: from, text: item.text)
+                    Stamp(ms: item.atMs).padding(.leading, 4)
+                }
+                .padding(.top, 10)
+            } else {
+                VStack(alignment: .trailing, spacing: 4) {
+                    UserBubble(text: text)
+                    Stamp(ms: item.atMs).padding(.trailing, 4)
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.top, 10)
             }
-            .frame(maxWidth: .infinity, alignment: .trailing)
-            .padding(.top, 10)
         case .assistant(let item, let pictures):
             VStack(alignment: .leading, spacing: 4) {
                 AssistantText(text: item.text, run: runs ? commands(item.idx) : nil)

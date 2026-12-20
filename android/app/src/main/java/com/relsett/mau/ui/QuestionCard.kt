@@ -76,6 +76,7 @@ import com.relsett.mau.core.FormQuestion
 import com.relsett.mau.core.QuestionForm
 import com.relsett.mau.core.ToolState
 import com.relsett.mau.sayFor
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /**
@@ -208,9 +209,11 @@ fun FormCard(model: AppModel, store: SessionStore, form: QuestionForm) {
     val texts = remember(form) { mutableStateListOf<String>().apply { repeat(count) { add("") } } }
     /** The answers did not reach the computer: why, above the button that sends them again. */
     var failed by remember(form) { mutableStateOf<String?>(null) }
+    // Hide the controls during a push refresh, keeping this request's draft.
+    if (store.checkQuestion) return
     fun answered(i: Int) = picks.getOrNull(i)?.isNotEmpty() == true || texts.getOrNull(i)?.isNotBlank() == true
     fun next() {
-        if (!answered(page)) return
+        if (store.formSending || !answered(page)) return
         focus.clearFocus()
         if (page < count - 1) {
             page += 1
@@ -229,7 +232,9 @@ fun FormCard(model: AppModel, store: SessionStore, form: QuestionForm) {
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         scope.launch {
             try {
-                model.answerForm(answers, store)
+                if (!model.answerForm(form, answers, store)) failed = context.getString(R.string.answer_unconfirmed)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 failed = e.sayFor(context)
             }
@@ -267,7 +272,7 @@ fun FormCard(model: AppModel, store: SessionStore, form: QuestionForm) {
                     }
                 }
             }
-            if (!q.multi) {
+            if (!q.multi || form.requestId != null) {
                 Box(Modifier.fillMaxWidth().heightIn(min = 44.dp).clip(RoundedCornerShape(Radius.inner)).background(p.sunken).padding(horizontal = 14.dp, vertical = 11.dp)) {
                     if (texts[page].isEmpty()) Text(stringResource(R.string.your_answer), style = ChatFont.text, color = p.secondary)
                     BasicTextField(
@@ -277,6 +282,7 @@ fun FormCard(model: AppModel, store: SessionStore, form: QuestionForm) {
                             if (v.isNotEmpty()) picks[page] = emptyList()
                         },
                         Modifier.fillMaxWidth().testTag("form-text"),
+                        enabled = !store.formSending,
                         textStyle = ChatFont.text.copy(color = p.text),
                         cursorBrush = SolidColor(p.accent),
                         maxLines = 3,
@@ -295,7 +301,7 @@ fun FormCard(model: AppModel, store: SessionStore, form: QuestionForm) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (page > 0) {
                 val back = stringResource(R.string.back)
-                Box(Modifier.size(44.dp).clip(CircleShape).clickable { page -= 1 }.semantics { contentDescription = back }, contentAlignment = Alignment.Center) {
+                Box(Modifier.size(44.dp).clip(CircleShape).clickable(enabled = !store.formSending) { page -= 1 }.semantics { contentDescription = back }, contentAlignment = Alignment.Center) {
                     Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, null, tint = p.text)
                 }
             }
@@ -322,6 +328,7 @@ private fun pick(
     focus: androidx.compose.ui.focus.FocusManager, go: (Int) -> Unit,
 ) {
     if (q.multi) {
+        texts[page] = ""
         picks[page] = if (index in picks[page]) picks[page] - index else picks[page] + index
     } else {
         picks[page] = listOf(index)

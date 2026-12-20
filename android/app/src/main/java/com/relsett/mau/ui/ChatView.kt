@@ -218,9 +218,19 @@ private fun BlockRow(
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         block.day?.let { DayRow(it) }
         when (val k = block.kind) {
-            is Block.Kind.User -> Column(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                UserBubble(k.text)
-                Stamp(k.item.atMs, Modifier.padding(end = 4.dp))
+            is Block.Kind.User -> {
+                val from = k.item.from
+                if (from != null) {
+                    Column(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalAlignment = Alignment.Start, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        PeerBubble(from, k.item.text)
+                        Stamp(k.item.atMs, Modifier.padding(start = 4.dp))
+                    }
+                } else {
+                    Column(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        UserBubble(k.text)
+                        Stamp(k.item.atMs, Modifier.padding(end = 4.dp))
+                    }
+                }
             }
             is Block.Kind.Assistant -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 val run = if (runs) RunCommands(
@@ -228,7 +238,7 @@ private fun BlockRow(
                     send = {
                         // Sent through the outbox: one that does not go stays there with a Retry.
                         store.ran = store.ran + "${k.item.idx} $it"
-                        model.send(it, store)
+                        model.send(it, store, input = com.relsett.mau.Telemetry.Input.RUN)
                     },
                 ) else null
                 MessageMenu(remember(k.item.text) { Markdown.plain(k.item.text) }) {

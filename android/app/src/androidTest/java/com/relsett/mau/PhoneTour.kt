@@ -2,13 +2,17 @@ package com.relsett.mau
 
 import android.util.Log
 import android.view.KeyEvent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.isSelected
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onFirst
@@ -29,6 +33,8 @@ import com.relsett.mau.ui.Routes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.After
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.FixMethodOrder
@@ -37,18 +43,18 @@ import org.junit.Test
 import org.junit.rules.TestName
 import org.junit.runner.RunWith
 import org.junit.runners.MethodSorters
+import java.io.File
 
 /**
- * A tour of the app on the real phone against its own Mac (ios/UITests/MauPhoneTour.swift, for
- * what Android has), run by `scripts/phone-test-android`. Every screen it passes is a screenshot
- * (`-e shots 1`), named in order. The Mac's sessions are only read; anything that types, sends,
- * stops, renames or closes happens in a session the tour starts in `-e sandbox` (an absolute
- * folder under ~/mau-sandbox) and closes again.
+ * Full real-phone tour of the Android app against its own Mac (matching ios/UITests/MauPhoneTour.swift
+ * for every feature Android has), run by `scripts/phone-test-android`. Every screen it passes is a
+ * screenshot (`-e shots 1`), named in order. The Mac's own sessions are only read; anything that
+ * types, sends, stops, renames or closes happens in a session the tour starts in `-e sandbox`
+ * (an absolute folder under ~/mau-sandbox) and closes again.
  *
  * It pairs under the test identity with `-e ticket` (a code of the Mac's, `mau pair`; once that
  * identity is known, an old code does), so the owner's identity, drafts, outbox and list stay as
  * they were. Skipped without `-e ticket`; the steps that write also need `-e sandbox`.
- * Problems that are not the tour's own failures are notes ("TOUR NOTE" in logcat), as on iOS.
  */
 @RunWith(AndroidJUnit4::class)
 @FixMethodOrder(MethodSorters.NAME_ASCENDING)
@@ -59,6 +65,8 @@ class PhoneTour {
     private val args = InstrumentationRegistry.getArguments()
     private val ticket: String? = args.getString("ticket")
     private val sandbox: String? = args.getString("sandbox")?.trimEnd('/')
+    private val speechWav: String? = args.getString("speech")
+    private val sandboxHolder: String = args.getString("holder") ?: "herdr"
     private val notes = mutableListOf<String>()
     private var step = 0
     private var scenario: ActivityScenario<MainActivity>? = null
@@ -93,8 +101,8 @@ class PhoneTour {
         Thread.sleep(400)
         val i = InstrumentationRegistry.getInstrumentation()
         val bitmap = i.uiAutomation.takeScreenshot() ?: return
-        val dir = java.io.File(i.targetContext.getExternalFilesDir(null), "shots").apply { mkdirs() }
-        java.io.File(dir, "%s-%03d-%s.png".format(test.methodName, step, name)).outputStream().use {
+        val dir = File(i.targetContext.getExternalFilesDir(null), "shots").apply { mkdirs() }
+        File(dir, "%s-%03d-%s.png".format(test.methodName, step, name)).outputStream().use {
             bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
         }
         say("shot $step $name")
@@ -118,6 +126,8 @@ class PhoneTour {
 
     private fun exists(m: SemanticsMatcher) = compose.onAllNodes(m, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
 
+    private fun count(m: SemanticsMatcher) = compose.onAllNodes(m, useUnmergedTree = true).fetchSemanticsNodes().size
+
     private fun has(tag: String, text: String? = null): Boolean =
         exists(if (text == null) hasTestTag(tag) else hasTestTag(tag) and (hasText(text, substring = true) or hasAnyDescendant(hasText(text, substring = true))))
 
@@ -127,7 +137,17 @@ class PhoneTour {
     private fun tag(tag: String): SemanticsNodeInteraction = compose.onAllNodes(hasTestTag(tag), useUnmergedTree = true).onFirst()
 
     /** A message that is exactly `s` (the agent's reply; the message asking for it only contains it). */
-    private fun reply(s: String) = exists(hasText(s) or hasText("$s."))
+    private fun reply(s: String) = exists(
+        hasText(s) or hasText("$s.") or SemanticsMatcher("line '$s'") { node ->
+            val texts = node.config.getOrElseNullable(SemanticsProperties.Text) { null } ?: return@SemanticsMatcher false
+            texts.any { t ->
+                t.text.lines().any { line ->
+                    val trimmed = line.trim()
+                    trimmed.equals(s, ignoreCase = true) || trimmed.equals("$s.", ignoreCase = true)
+                }
+            }
+        },
+    )
 
     private fun back() {
         InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
@@ -172,6 +192,27 @@ class PhoneTour {
         return false
     }
 
+    /** Waits for a reply whose text matches `pattern` (case-insensitive). */
+    private fun waitMatch(pattern: Regex, seconds: Int, name: String): Boolean {
+        val matcher = SemanticsMatcher("matches $pattern") { node ->
+            val texts = node.config.getOrElseNullable(SemanticsProperties.Text) { null } ?: return@SemanticsMatcher false
+            texts.any { pattern.matches(it.text.trim()) }
+        }
+        for (i in 0 until seconds) {
+            if (exists(matcher) && !has("form")) { shot("$name-came"); return true }
+            if (has("question-card") && exists(choice("Yes"))) {
+                compose.onAllNodes(choice("Yes"), useUnmergedTree = true).onFirst().performClick()
+                say("answered a question")
+                Thread.sleep(2000)
+            }
+            if (i % 15 == 14) shot("$name-waiting-${i + 1}s")
+            Thread.sleep(1000)
+        }
+        note("$name: nothing matching $pattern in $seconds s")
+        shot("$name-timeout")
+        return false
+    }
+
     private fun type(s: String) {
         if (!wait("composer")) return note("no composer")
         tag("composer").performTextReplacement(s)
@@ -190,7 +231,75 @@ class PhoneTour {
             .take(n).map { Format.title(it.title) }
     }
 
-    // A. The list
+    /**
+     * Opens New Session aimed at `sandbox` in a new Herdr workspace, picks `agent`, starts it and
+     * accepts an initial folder-trust question if the agent asks one. Never starts outside `sandbox`.
+     */
+    private fun startSandbox(agent: String, vararg extraLaunch: Pair<String, String>): Boolean {
+        val dir = sandbox ?: return false
+        start("MAU_OPEN_ROUTE" to Routes.newSession(folder = dir, holder = sandboxHolder), *extraLaunch)
+        val under = dir.replace(Regex("^/(Users|home)/[^/]+"), "~")
+        if (!wait("folder", under, ms = 30_000)) { note("$agent: sandbox folder not in New session"); return false }
+        // Wait for capabilities to load so the agent switch and localized holder names are ready.
+        if (!wait("agent-$agent", ms = 30_000)) { note("$agent: agent button not found"); return false }
+        if (agent != "claude") {
+            tag("agent-$agent").performClick()
+            Thread.sleep(500)
+        }
+        // A space of its own, not a tab in one of the owner's: the folder stays the sandbox.
+        if (wait("space", ms = 10_000)) {
+            tag("space").performScrollTo().performClick()
+            val made = hasTestTag("place-row") and (hasText(Ui.string(R.string.new_workspace)) or hasAnyDescendant(hasText(Ui.string(R.string.new_workspace))))
+            if (runCatching { compose.waitUntil(10_000) { exists(made) } }.isSuccess) {
+                compose.onAllNodes(made, useUnmergedTree = true).onFirst().performScrollTo().performClick()
+                if (wait("space-name", ms = 5_000)) {
+                    tag("space-name").performTextReplacement("mau-tour-${dir.substringAfterLast('/')}")
+                    hideKeyboard()
+                } else note("$agent: no Name for a new space")
+            } else {
+                back()
+                note("$agent: no New workspace among the spaces")
+                return false
+            }
+        }
+        if (!wait("folder", under, ms = 5_000)) { note("$agent: chosen folder isn't the sandbox: not starting"); return false }
+        if (has("prompt")) note("$agent: New Session still asks for the first message")
+        if (!runCatching { compose.waitUntil(15_000) { exists(hasTestTag("start") and isEnabled()) } }.isSuccess) {
+            note("$agent: Start button stayed disabled")
+            shot("$agent-start-disabled")
+            return false
+        }
+        shot("$agent-new-filled")
+        tag("start").performClick()
+        say("started $agent in $dir")
+        if (!wait("composer", ms = 60_000)) { shot("$agent-not-open"); note("$agent: the session did not open"); return false }
+        shot("$agent-opened")
+        for (i in 0 until 8) {
+            if (has("question-card") && exists(choice("Yes"))) {
+                compose.onAllNodes(choice("Yes"), useUnmergedTree = true).onFirst().performClick()
+                say("answered a trust question")
+                Thread.sleep(3000)
+                break
+            }
+            Thread.sleep(1000)
+        }
+        return true
+    }
+
+    /** Closes any sessions running inside `sandbox` directly through the Mac backend (never touches owner sessions). */
+    private fun closeSandboxSessions() {
+        val dir = sandbox ?: return
+        runCatching {
+            val left = model { m -> m.sessions.value.filter { it.cwd.trimEnd('/') == dir || it.cwd.startsWith("$dir/") }.map { it.id } }
+            val app = model { it }
+            for (id in left) {
+                runCatching { runBlocking(Dispatchers.IO) { app.backend.close(id) } }.onFailure { note("could not close $id: ${it.message}") }
+            }
+            if (left.isNotEmpty()) say("closed ${left.size} sandbox session(s)")
+        }
+    }
+
+    // A. The list and Settings
 
     @Test fun testA_list() {
         start()
@@ -202,7 +311,7 @@ class PhoneTour {
         }
         repeat(4) { compose.onAllNodes(hasTestTag("sessions"), useUnmergedTree = true).onFirst().performTouchInput { swipeDown() } }
         // The first holder's tab (Herdr's, when the Mac runs it).
-        val holder = listOf("herdr", "codex-app", "tmux").firstOrNull { has("tab-$it") }
+        val holder = listOf("herdr", "herdr-gui", "codex-app", "tmux").firstOrNull { has("tab-$it") }
         if (holder != null) {
             tag("tab-$holder").performClick()
             Thread.sleep(800)
@@ -217,15 +326,22 @@ class PhoneTour {
         if (wait("menu-rename", ms = 3_000)) shot("row-menu") else note("no menu on a long press")
         back()
         tag("tab-recent").performClick()
-        // Settings: voice and its way back.
+        // Settings: voice, relays, computers, licenses, statistics toggle.
         tag("menu").performClick()
         if (wait("menu-voice")) {
             shot("settings")
+            tag("menu-statistics").assertIsOn()
+            tag("menu-statistics").performClick()
+            tag("menu-statistics").assertIsOff()
+            tag("menu-statistics").performClick()
+            tag("menu-statistics").assertIsOn()
             tag("menu-voice").performClick(); Thread.sleep(1000); shot("voice-settings")
             back()
             tag("menu-relays").performClick(); Thread.sleep(1500); shot("relays")
             back()
             tag("menu-hosts").performClick(); Thread.sleep(1000); shot("computers")
+            back()
+            tag("menu-licenses").performScrollTo().performClick(); Thread.sleep(1000); shot("licenses")
             back()
         } else note("no Settings")
     }
@@ -236,21 +352,36 @@ class PhoneTour {
         start()
         if (!wait("new-session", ms = 30_000)) return note("no + button")
         tag("new-session").performClick()
-        if (!wait("folder-row", ms = 30_000)) note("no folders in 30 s")
+        if (!wait("folder", ms = 30_000)) note("no folder in 30 s")
         shot("new")
         for (agent in listOf("codex", "omp", "claude")) {
             if (has("agent-$agent")) { tag("agent-$agent").performClick(); Thread.sleep(500); shot("new-$agent") } else note("no agent $agent")
         }
         if (wait("model", ms = 15_000)) { tag("model").performScrollTo().performClick(); Thread.sleep(800); shot("new-model"); back() } else note("no Model row")
-        if (wait("space", ms = 5_000)) { tag("space").performScrollTo().performClick(); Thread.sleep(800); shot("new-space"); back() } else note("no Workspace row")
-        if (has("other-folder")) {
-            tag("other-folder").performScrollTo().performClick()
-            if (wait("browse-row", ms = 15_000)) shot("browse-home") else note("the folder browser showed nothing")
-            if (has("folder-filter")) { tag("folder-filter").performTextInput("mau"); Thread.sleep(800); shot("browse-filtered") }
-            // The keyboard first, then the browser.
-            repeat(3) { if (has("choose-folder")) back() }
-        } else note("no Other… row")
-        if (has("prompt")) { tag("prompt").performScrollTo().performTextInput("Just looking"); shot("new-prompt-typed") } else note("no First message field")
+        // Under the agents, where it runs.
+        for (holder in listOf("tmux", "herdr-gui", "herdr")) {
+            if (has("holder-$holder")) { tag("holder-$holder").performScrollTo().performClick(); Thread.sleep(500); shot("new-holder-$holder") }
+        }
+        if (!has("holder-herdr")) note("no Herdr TUI on the switch")
+        if (wait("space", ms = 5_000)) {
+            tag("space").performScrollTo().performClick(); Thread.sleep(800); shot("new-spaces")
+            val made = hasTestTag("place-row") and (hasText(Ui.string(R.string.new_workspace)) or hasAnyDescendant(hasText(Ui.string(R.string.new_workspace))))
+            if (exists(made)) {
+                compose.onAllNodes(made, useUnmergedTree = true).onFirst().performScrollTo().performClick()
+                if (wait("space-name", ms = 5_000)) { tag("space-name").performTextInput("Just looking"); shot("new-space-named"); hideKeyboard() } else note("no Name for a new space")
+            } else { note("no New workspace among the spaces"); back() }
+        } else note("no Workspace row")
+        if (has("folder")) {
+            tag("folder").performScrollTo().performClick(); Thread.sleep(800); shot("new-folders")
+            if (wait("other-folder", ms = 10_000)) {
+                tag("other-folder").performScrollTo().performClick()
+                if (wait("browse-row", ms = 15_000)) shot("browse-home") else note("the folder browser showed nothing")
+                if (has("folder-filter")) { tag("folder-filter").performTextInput("mau"); Thread.sleep(800); shot("browse-filtered") }
+                repeat(3) { if (has("choose-folder")) back() }
+            } else note("no Other… row")
+            if (has("other-folder")) back()
+        } else note("no Folder row")
+        if (has("prompt")) note("New Session still asks for the first message")
         if (has("past-session")) { tag("past-session").performScrollTo(); shot("new-continue") }
         tag("bar-close").performClick()
         Thread.sleep(800)
@@ -287,133 +418,547 @@ class PhoneTour {
                 tag("changes").performClick()
                 if (wait("changes-list", ms = 3_000)) { shot("s$i-changes"); back() }
             }
-            // Nothing typed here: these are the owner's live agents (the composer is tried in D).
             back()
             Thread.sleep(800)
             shot("s$i-back")
         }
     }
 
-    // D. A sandbox Claude session: everything that writes, then renamed and closed
+    // D. A sandbox Claude session: send, suggestions, queue, form, file, dictation, attach, stop, rename, close
 
     @Test fun testD_sandboxClaude() {
         val dir = sandbox
         assumeTrue("needs -e sandbox", dir != null)
-        start("MAU_OPEN_ROUTE" to Routes.newSession(folder = dir), "MAU_FAKE_DICTATION" to "Reply with exactly: dictated|2")
-        val folder = Format.folder(dir!!)
-        if (!wait("folder-row", folder, ms = 30_000)) return note("the sandbox folder is not in New session")
-        // Only ever in the sandbox: the chosen row must be it.
-        // The row shows the path under home as "~/…": the whole of it, not only the folder's name.
-        val under = dir.replace(Regex("^/(Users|home)/[^/]+"), "~")
-        val chosen = hasTestTag("folder-row") and isSelected() and (hasAnyDescendant(hasText(under)) or hasAnyDescendant(hasText(dir)))
-        if (!exists(chosen)) return note("the chosen folder isn't the sandbox: not starting")
-        shot("claude-new-filled")
-        tag("prompt").performScrollTo().performTextInput("Reply with exactly: tour hello")
-        shot("claude-prompt")
-        tag("start").performClick()
-        say("started Claude in $dir")
-        if (!wait("composer", ms = 60_000)) { shot("claude-not-open"); return note("the session did not open") }
-        shot("claude-opened")
-        waitFor("tour hello", 120, "claude-first")
+        assertTrue("started claude", startSandbox("claude", "MAU_FAKE_DICTATION" to "Reply with exactly: dictated|2"))
+        try {
+            send("Reply with exactly: tour hello")
+            assertTrue("claude first reply", waitFor("tour hello", 120, "claude-first"))
 
-        // The composer: "/" and "@" suggestions, a long line, cleared (here, in the sandbox only).
-        type("/co"); if (wait("suggestions", ms = 10_000)) shot("claude-slash") else note("no suggestions for /co")
-        type("@no"); Thread.sleep(2500); shot("claude-at")
-        type("A longer line that wraps onto a second and then a third line, to see the field grow with what is typed")
-        Thread.sleep(500); shot("claude-typed")
-        tag("composer").performTextClearance()
-        hideKeyboard()
+            // The composer: "/" and "@" suggestions, a long line, cleared (here, in the sandbox only).
+            type("/co"); if (wait("suggestions", ms = 10_000)) shot("claude-slash") else note("no suggestions for /co")
+            type("@no"); Thread.sleep(2500); shot("claude-at")
+            type("A longer line that wraps onto a second and then a third line, to see the field grow with what is typed")
+            Thread.sleep(500); shot("claude-typed")
+            tag("composer").performTextClearance()
+            hideKeyboard()
 
-        // Working, with a message queued behind the turn.
-        send("Write a 600-word essay about the sea, then reply with exactly: essay done")
-        if (wait("stop", ms = 20_000)) shot("claude-working") else note("no Working card")
-        send("After that, reply with exactly: queued ok")
-        Thread.sleep(1500)
-        shot("claude-queued")
-        if (!has("send-now")) note("no Send now on the queued message")
-        hideKeyboard()
-        waitFor("queued ok", 180, "claude-queue")
+            // Working, with a message queued behind the turn.
+            send("Write a 600-word essay about the sea, then reply with exactly: essay done")
+            if (wait("stop", ms = 20_000)) shot("claude-working") else note("no Working card")
+            send("After that, reply with exactly: queued ok")
+            Thread.sleep(1500)
+            shot("claude-queued")
+            if (!has("send-now")) note("no Send now on the queued message")
+            hideKeyboard()
+            assertTrue("claude queued reply", waitFor("queued ok", 180, "claude-queue"))
 
-        // A question form.
-        send("Use the AskUserQuestion tool to ask me which color I like: red, green or blue. Then reply with exactly the color I chose, in lower case.")
-        hideKeyboard()
-        if (wait("form-question", ms = 90_000)) {
-            Thread.sleep(1000); shot("claude-form")
-            if (has("form-option-2")) { tag("form-option-2").performClick(); Thread.sleep(500); shot("claude-form-picked") } else note("form without options")
-            if (has("form-next")) { tag("form-next").performClick(); Thread.sleep(2000); shot("claude-form-sent") }
-        } else if (has("question-card")) {
-            compose.onAllNodes(SemanticsMatcher("a choice") { it.config.getOrElseNullable(SemanticsProperties.TestTag) { null }?.startsWith("choice-") == true }, useUnmergedTree = true)[1].performClick()
-            shot("claude-chose")
-        } else { note("no question for AskUserQuestion"); shot("claude-no-question") }
-        waitFor("green", 90, "claude-answer")
+            // A question form.
+            send("Use the AskUserQuestion tool to ask me which color I like: red, green or blue. Then reply with exactly the color I chose, in lower case.")
+            hideKeyboard()
+            if (wait("form-question", ms = 90_000)) {
+                Thread.sleep(1000); shot("claude-form")
+                if (has("form-option-2")) { tag("form-option-2").performClick(); Thread.sleep(500); shot("claude-form-picked") } else note("form without options")
+                if (has("form-next")) { tag("form-next").performClick(); Thread.sleep(2000); shot("claude-form-sent") }
+            } else if (has("question-card")) {
+                compose.onAllNodes(SemanticsMatcher("a choice") { it.config.getOrElseNullable(SemanticsProperties.TestTag) { null }?.startsWith("choice-") == true }, useUnmergedTree = true)[1].performClick()
+                shot("claude-chose")
+            } else { note("no question for AskUserQuestion"); shot("claude-no-question") }
+            waitFor("green", 90, "claude-answer")
 
-        // A file: the changes card, the file from its card under the message.
-        send("Create notes.md here with a heading and three short bullet lines about the sea, then reply with exactly: file done at <its full path>")
-        hideKeyboard()
-        if (waitFor("file done at $dir/notes.md", 120, "claude-file")) {
-            if (wait("changes", ms = 10_000)) {
+            // A file: the changes card, the file from its card under the message.
+            send("Create notes.md here with a heading and three short bullet lines about the sea, then reply with exactly: file done at <its full path>")
+            hideKeyboard()
+            if (waitFor("file done at $dir/notes.md", 120, "claude-file")) {
+                if (wait("changes", ms = 10_000)) {
+                    tag("changes").performClick()
+                    if (wait("changes-list", ms = 5_000)) { shot("claude-changes"); back() }
+                } else note("no changes card after a file was written")
+                val card = hasTestTag("file-card") and hasAnyDescendant(hasText("notes.md"))
+                if (!exists(card)) note("no card for notes.md under the message")
+                else {
+                    compose.onAllNodes(card, useUnmergedTree = true).onLast().performClick()
+                    if (wait("file-markdown", ms = 20_000) || wait("file-content", ms = 1_000)) shot("claude-notes") else note("notes.md did not open")
+                    back()
+                }
+            }
+
+            // The session's settings and files.
+            tag("session-header").performClick()
+            if (wait("session-files", ms = 3_000)) {
+                tag("session-files").performClick(); Thread.sleep(1500); shot("claude-files"); back()
+            }
+            tag("session-header").performClick()
+            if (wait("session-settings", ms = 3_000)) {
+                tag("session-settings").performClick()
+                if (wait("settings-done", ms = 5_000)) { Thread.sleep(800); shot("claude-details"); tag("settings-done").performClick(); Thread.sleep(800) }
+            }
+
+            // Dictation: the take (MAU_FAKE_DICTATION) goes to the session.
+            if (wait("mic", ms = 5_000)) {
+                tag("mic").performClick()
+                Thread.sleep(800); shot("claude-dictating")
+                if (has("dictation-done")) tag("dictation-done").performClick()
+                waitFor("dictated", 90, "claude-dictation")
+            } else note("no mic")
+
+            // The attach menu.
+            tag("attach").performClick()
+            if (wait("attach-photo", ms = 3_000)) { shot("claude-attach-menu"); back() } else note("no attach menu")
+
+            // Stop.
+            send("Write a 1500-word essay about the history of sailing.")
+            hideKeyboard()
+            if (wait("stop", ms = 30_000)) {
+                Thread.sleep(2000)
+                tag("stop").performClick()
+                Thread.sleep(1000); shot("claude-stopping")
+                if (!runCatching { compose.waitUntil(30_000) { !has("stop") } }.isSuccess) note("Stop did not stop the turn")
+                shot("claude-stopped")
+            } else note("no Stop while working")
+
+            back()
+            tidy()
+        } finally {
+            closeSandboxSessions()
+        }
+    }
+
+    // E. Codex: send, stop, apply_patch + changes, session settings (model & effort)
+
+    @Test fun testE_sandboxCodex() {
+        assumeTrue("needs -e sandbox", sandbox != null)
+        assertTrue("started codex", startSandbox("codex"))
+        try {
+            send("Reply with exactly: codex hello")
+            assertTrue("codex first reply", waitFor("codex hello", 150, "codex-first"))
+
+            // Stop during a shell sleep.
+            send("Run `sleep 30` in the shell, then reply with exactly: codex slept")
+            hideKeyboard()
+            Thread.sleep(5000)
+            if (wait("stop", ms = 25_000)) {
+                shot("codex-working")
+                if (has("stop")) {
+                    tag("stop").performClick()
+                    Thread.sleep(5000)
+                    shot("codex-stopped")
+                }
+            } else note("codex: no Stop while working")
+
+            // Edit via apply_patch and inspect Changes card.
+            send("Create codex-notes.md with two short lines about rivers using your apply_patch tool. Then reply with exactly: patch done")
+            hideKeyboard()
+            assertTrue("codex patch reply", waitFor("patch done", 150, "codex-patch"))
+            if (wait("changes", ms = 15_000)) {
                 tag("changes").performClick()
-                if (wait("changes-list", ms = 5_000)) { shot("claude-changes"); back() }
-            } else note("no changes card after a file was written")
-            val card = hasTestTag("file-card") and hasAnyDescendant(hasText("notes.md"))
-            if (!exists(card)) note("no card for notes.md under the message")
-            else {
-                compose.onAllNodes(card, useUnmergedTree = true).onLast().performClick()
-                if (wait("file-markdown", ms = 20_000) || wait("file-content", ms = 1_000)) shot("claude-notes") else note("notes.md did not open")
+                if (wait("changes-list", ms = 5_000)) { shot("codex-changes"); back() }
+            } else note("codex: no changes card after apply_patch")
+
+            // Session settings: details, model and effort rows.
+            tag("session-header").performClick()
+            if (wait("session-settings", ms = 5_000)) {
+                tag("session-settings").performClick()
+                if (wait("settings-done", ms = 5_000)) {
+                    Thread.sleep(1000)
+                    shot("codex-details")
+                    if (!has("model")) note("codex: no Model row in settings")
+                    if (!has("effort")) note("codex: no Effort row in settings")
+                    tag("settings-done").performClick()
+                    Thread.sleep(800)
+                }
+            }
+            back()
+        } finally {
+            closeSandboxSessions()
+        }
+    }
+
+    // I. Oh My Pi: send, stop, file + changes, session settings + model catalog
+
+    @Test fun testI_sandboxOmp() {
+        assumeTrue("needs -e sandbox", sandbox != null)
+        assertTrue("started omp", startSandbox("omp"))
+        try {
+            send("Reply with exactly: pi ready")
+            assertTrue("omp first reply", waitFor("pi ready", 150, "omp-first"))
+
+            // Stop during a shell sleep.
+            send("Run `sleep 30` in the shell, then reply with exactly: omp slept")
+            hideKeyboard()
+            Thread.sleep(4000)
+            if (wait("stop", ms = 25_000)) {
+                shot("omp-working")
+                if (has("stop")) {
+                    tag("stop").performClick()
+                    Thread.sleep(6000)
+                    shot("omp-stopped")
+                }
+            } else note("omp: no Stop while working")
+
+            // File written + changes card.
+            send("Create poem.txt here with three short lines about mountains using your file-writing tool. Then reply with exactly: omp file done")
+            hideKeyboard()
+            assertTrue("omp file reply", waitFor("omp file done", 150, "omp-file"))
+            if (wait("changes", ms = 15_000)) {
+                tag("changes").performClick()
+                if (wait("changes-list", ms = 5_000)) { shot("omp-changes"); back() }
+            } else note("omp: no changes card after writing poem.txt")
+
+            // Session settings: model catalog.
+            tag("session-header").performClick()
+            if (wait("session-settings", ms = 5_000)) {
+                tag("session-settings").performClick()
+                if (wait("settings-done", ms = 5_000)) {
+                    Thread.sleep(1500)
+                    shot("omp-details")
+                    if (wait("model", ms = 10_000)) {
+                        tag("model").performScrollTo().performClick()
+                        Thread.sleep(1000)
+                        shot("omp-models")
+                        back()
+                    } else note("omp: no Model row in settings")
+                    tag("settings-done").performClick()
+                    Thread.sleep(800)
+                }
+            }
+            back()
+        } finally {
+            closeSandboxSessions()
+        }
+    }
+
+    // N1. Picture attachment seen by Claude (MAU_TEST_PHOTO=1 attaches a teal image)
+
+    @Test fun testN1_photo() {
+        assumeTrue("needs -e sandbox", sandbox != null)
+        assertTrue("started claude", startSandbox("claude", "MAU_TEST_PHOTO" to "1"))
+        try {
+            if (!wait("attached", ms = 10_000)) {
+                note("no picture attached (MAU_TEST_PHOTO=1)")
+                shot("n1-no-picture")
+                return
+            }
+            shot("n1-attached")
+            send("What is the main colour of the attached picture? Reply with one lowercase word only.")
+            hideKeyboard()
+            Thread.sleep(2000)
+            shot("n1-sent")
+            assertTrue(
+                "Claude recognised the teal picture",
+                waitMatch(Regex("^(teal|cyan|turquoise|aqua|blue|blue-green|green)\\.?$", RegexOption.IGNORE_CASE), 150, "n1-colour"),
+            )
+            back()
+        } finally {
+            closeSandboxSessions()
+        }
+    }
+
+    // N3. Continue a past sandbox conversation from New Session
+
+    @Test fun testN3_continue() {
+        val dir = sandbox
+        assumeTrue("needs -e sandbox", dir != null)
+        val run = dir!!.substringAfterLast('/')
+        start("MAU_OPEN_ROUTE" to Routes.newSession(folder = dir, holder = sandboxHolder))
+        if (!wait("folder", ms = 30_000)) return note("no folder in New session")
+        if (wait("agent-claude", ms = 30_000)) { tag("agent-claude").performClick(); Thread.sleep(500) }
+        // Keep the resumed conversation in a sandbox workspace, never one of the owner's.
+        if (wait("space", ms = 10_000)) {
+            tag("space").performScrollTo().performClick()
+            val made = hasTestTag("place-row") and (hasText(Ui.string(R.string.new_workspace)) or hasAnyDescendant(hasText(Ui.string(R.string.new_workspace))))
+            if (runCatching { compose.waitUntil(10_000) { exists(made) } }.isSuccess) {
+                compose.onAllNodes(made, useUnmergedTree = true).onFirst().performScrollTo().performClick()
+                if (wait("space-name", ms = 5_000)) {
+                    tag("space-name").performTextReplacement("mau-tour-$run")
+                    hideKeyboard()
+                }
+            } else {
                 back()
+                note("n3: no New workspace among the spaces")
+                return
             }
         }
-
-        // The session's settings and files.
-        tag("session-header").performClick()
-        if (wait("session-files", ms = 3_000)) {
-            tag("session-files").performClick(); Thread.sleep(1500); shot("claude-files"); back()
+        val past = hasTestTag("past-session") and hasAnyDescendant(hasText(run, substring = true))
+        val found = runCatching { compose.waitUntil(20_000) { exists(past) } }.isSuccess
+        shot("n3-continue-list")
+        if (!found) {
+            note("no past sandbox conversation for '$run' in Continue (run testD_sandboxClaude first)")
+            tag("bar-close").performClick()
+            return
         }
-        tag("session-header").performClick()
-        if (wait("session-settings", ms = 3_000)) {
-            tag("session-settings").performClick()
-            if (wait("settings-done", ms = 5_000)) { Thread.sleep(800); shot("claude-details"); tag("settings-done").performClick(); Thread.sleep(800) }
+        try {
+            compose.onAllNodes(past, useUnmergedTree = true).onFirst().performScrollTo().performClick()
+            assertTrue("continued session opened", wait("composer", ms = 60_000))
+            Thread.sleep(4000)
+            shot("n3-opened")
+            send("Reply with exactly: continued ok")
+            hideKeyboard()
+            assertTrue("continued session replied", waitFor("continued ok", 120, "n3-reply"))
+            back()
+        } finally {
+            closeSandboxSessions()
         }
+    }
 
-        // Dictation: the take (MAU_FAKE_DICTATION) goes to the session.
-        if (wait("mic", ms = 5_000)) {
-            tag("mic").performClick()
-            Thread.sleep(800); shot("claude-dictating")
-            if (has("dictation-done")) tag("dictation-done").performClick()
-            waitFor("dictated", 90, "claude-dictation")
-        } else note("no mic")
+    // N7. Background and reconnect: app returns from Home without getting stuck offline
 
-        // The attach menu.
-        tag("attach").performClick()
-        if (wait("attach-photo", ms = 3_000)) { shot("claude-attach-menu"); back() } else note("no attach menu")
-
-        // Stop.
-        send("Write a 1500-word essay about the history of sailing.")
-        hideKeyboard()
-        if (wait("stop", ms = 30_000)) {
-            Thread.sleep(2000)
-            tag("stop").performClick()
-            Thread.sleep(1000); shot("claude-stopping")
-            if (!runCatching { compose.waitUntil(30_000) { !has("stop") } }.isSuccess) note("Stop did not stop the turn")
-            shot("claude-stopped")
-        } else note("no Stop while working")
-
+    @Test fun testN7_reconnect() {
+        start()
+        if (!wait("session-row", ms = 30_000)) return note("no sessions")
+        tag("session-row").performClick()
+        assertTrue("session opened", wait("session", ms = 10_000))
+        Thread.sleep(2000)
+        shot("n7-open")
+        // Send the app to the background for 15 seconds, then bring the same activity back to front.
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_HOME)
+        say("in background 15 s")
+        Thread.sleep(15_000)
+        shell("am start --activity-reorder-to-front -n com.relsett.mau/.MainActivity")
+        Thread.sleep(2000)
+        shot("n7-back-2s")
+        val online = runCatching {
+            compose.waitUntil(25_000) { model { it.connection.state.value is ConnState.Online } && !has("connection-lost") }
+        }.isSuccess
+        shot("n7-back-online")
+        assertTrue("reconnected after background", online)
         back()
-        tidy()
+    }
+
+    // N8. Real computer Whisper dictation (Mac transcribes a real 16 kHz mono WAV pushed to the phone)
+
+    @Test fun testN8_dictateOnComputer() {
+        val wav = speechWav
+        assumeTrue("needs -e speech <wav> (generated by scripts/phone-test-android)", wav != null && File(wav).isFile)
+        val out = File(InstrumentationRegistry.getInstrumentation().targetContext.getExternalFilesDir(null), "transcribe.txt")
+        out.delete()
+        start("MAU_TRANSCRIBE_FILE" to wav!!)
+        val got = runCatching { compose.waitUntil(120_000) { out.isFile && out.length() > 0 } }.isSuccess
+        shot("n8-transcribed")
+        assertTrue("computer wrote transcribe.txt within 120 s", got)
+        val line = out.readText().trim()
+        say("computer Whisper result: $line")
+        assertFalse("computer Whisper failed: $line", line.startsWith("failed\t"))
+        assertTrue("expected 'hello' or 'android' in Whisper output: $line", line.lowercase().let { "hello" in it || "android" in it })
+    }
+
+    // P. Agent files: Markdown + HTML WebView cards under the message, and Session → Files
+
+    @Test fun testP_agentFiles() {
+        assumeTrue("needs -e sandbox", sandbox != null)
+        assertTrue("started claude", startSandbox("claude"))
+        try {
+            send("Write two files in this folder: report.md with the heading '# Sea report' and two short lines under it, and page.html, a small HTML page whose h1 says Sea page. Then reply with Markdown links to both files, using their absolute paths.")
+            hideKeyboard()
+            val card = hasTestTag("file-card")
+            var found = false
+            for (i in 0 until 180) {
+                if (count(card) >= 2) { found = true; break }
+                if (has("question-card") && exists(choice("Yes"))) {
+                    compose.onAllNodes(choice("Yes"), useUnmergedTree = true).onFirst().performClick()
+                    say("answered a question")
+                    Thread.sleep(2000)
+                }
+                if (i % 15 == 14) shot("p-waiting-${i + 1}s")
+                Thread.sleep(1000)
+            }
+            assertTrue("two file cards appeared", found)
+            shot("p-cards")
+
+            val md = hasTestTag("file-card") and hasAnyDescendant(hasText("report.md"))
+            assertTrue("report.md card exists", exists(md))
+            compose.onAllNodes(md, useUnmergedTree = true).onLast().performClick()
+            assertTrue("report.md opened as markdown", wait("file-markdown", "Sea report", ms = 30_000))
+            shot("p-markdown")
+            back()
+
+            val html = hasTestTag("file-card") and hasAnyDescendant(hasText("page.html"))
+            assertTrue("page.html card exists", exists(html))
+            compose.onAllNodes(html, useUnmergedTree = true).onLast().performClick()
+            assertTrue("page.html opened in file viewer", wait("file-content", ms = 30_000))
+            assertTrue("page.html offers Load from the web", wait("file-remote", ms = 5_000))
+            shot("p-html")
+            back()
+
+            // Session → Files list.
+            tag("session-header").performClick()
+            assertTrue("Files menu item", wait("session-files", ms = 5_000))
+            tag("session-files").performClick()
+            assertTrue("at least 2 session files listed", runCatching { compose.waitUntil(15_000) { count(hasTestTag("session-file")) >= 2 } }.isSuccess)
+            shot("p-files-list")
+            tag("session-file").performClick()
+            assertTrue("file opened from session files list", wait("file-content", ms = 30_000))
+            shot("p-files-list-open")
+            back()
+            back()
+            back()
+        } finally {
+            closeSandboxSessions()
+        }
+    }
+
+    // R2. Settings → Relays on the real phone: ours, host picker, standing, bad address, remove & restore
+
+    @Test fun testR2_relays() {
+        start()
+        if (!wait("menu", ms = 30_000)) return note("no menu")
+        tag("menu").performClick()
+        assertTrue("Relays in Settings", wait("menu-relays"))
+        tag("menu-relays").performClick()
+        assertTrue("Mau relay listed", wait("relay-row", Ui.string(R.string.mau_relay)))
+        val picker = SemanticsMatcher("host relay picker") {
+            it.config.getOrElseNullable(SemanticsProperties.TestTag) { null }?.startsWith("relay-picker-") == true
+        }
+        assertTrue("host relay picker shown", runCatching { compose.waitUntil(5_000) { exists(picker) } }.isSuccess)
+        if (!wait("relay-standing", ms = 10_000)) note("no relay standing shown")
+        shot("r2-relays")
+
+        // Bad relay address refused.
+        tag("add-relay").performClick()
+        assertTrue("relay url field", wait("relay-url"))
+        tag("relay-url").performTextInput("not a relay")
+        tag("relay-add").performClick()
+        assertTrue("bad address refused", wait("relay-problem"))
+        shot("r2-bad-address")
+        back()
+
+        // Remove Mau relay and put it back.
+        tag("remove-relay").performClick()
+        try {
+            assertTrue("restore Mau relay shown", wait("restore-mau-relay"))
+            shot("r2-without-ours")
+            tag("restore-mau-relay").performClick()
+            assertTrue("Mau relay restored", wait("relay-row", Ui.string(R.string.mau_relay)))
+        } finally {
+            if (has("restore-mau-relay")) {
+                tag("restore-mau-relay").performClick()
+                Thread.sleep(800)
+            }
+        }
+        back()
+        back()
+    }
+
+    // R3. Store & privacy checks: statistics toggle, privacy policy, Add computer cancel, OpenRouter disclosure
+
+    @Test fun testR3_storeNotes() {
+        start()
+        if (!wait("menu", ms = 30_000)) return note("no menu")
+        tag("menu").performClick()
+        assertTrue("statistics toggle in Settings", wait("menu-statistics"))
+        assertTrue("privacy policy in Settings", wait("menu-privacy"))
+        shot("r3-privacy")
+
+        // Computers → Add computer → Cancel returns to sessions.
+        tag("menu-hosts").performClick()
+        assertTrue("Add computer button", wait("add-host"))
+        tag("add-host").performClick()
+        assertTrue("Add computer pairing screen", wait("pairing-cancel"))
+        shot("r3-add-computer")
+        tag("pairing-cancel").performClick()
+        assertTrue("back to list after cancel", wait("menu"))
+
+        // Voice → OpenRouter disclosure (Cancel leaves Computer selected).
+        tag("menu").performClick()
+        assertTrue("Voice in Settings", wait("menu-voice"))
+        tag("menu-voice").performClick()
+        assertTrue("Voice engine picker", wait("voice-engine"))
+        val computer = tag("voice-engine-computer")
+        val wasComputer = runCatching { computer.assertIsSelected() }.isSuccess
+        if (wasComputer) {
+            tag("voice-engine-openRouter").performClick()
+            if (wait("voice-cloud-cancel", ms = 3_000)) {
+                shot("r3-voice-cloud-question")
+                tag("voice-cloud-cancel").performClick()
+                computer.assertIsSelected()
+                assertFalse("key field hidden after cancel", has("voice-key"))
+            } else {
+                assertTrue("cloud disclosure shown", wait("voice-cloud-note"))
+                shot("r3-voice-cloud-note")
+                computer.performClick()
+            }
+        } else {
+            assertTrue("cloud disclosure shown", wait("voice-cloud-note"))
+            shot("r3-voice-cloud-note")
+        }
+        back()
+        back()
+    }
+
+    // R4. The guide from Settings: all 3 pages and Done
+
+    @Test fun testR4_guide() {
+        start()
+        if (!wait("menu", ms = 30_000)) return note("no menu")
+        tag("menu").performClick()
+        assertTrue("How it works in Settings", wait("menu-guide"))
+        tag("menu-guide").performScrollTo().performClick()
+        assertTrue("guide page 1", wait("guide-next"))
+        shot("r4-guide-1")
+        tag("guide-next").performClick()
+        assertTrue("guide page 2 install command", wait("guide-command"))
+        shot("r4-guide-2")
+        tag("guide-next").performClick()
+        assertTrue("guide page 3 Done", wait("guide-done"))
+        shot("r4-guide-3")
+        tag("guide-done").performClick()
+        assertTrue("back in Settings", wait("settings"))
+        back()
+    }
+
+    // R. A `! command` suggested by Claude: its Run button runs it and output comes back; long-press copies
+
+    @Test fun testR_runCommand() {
+        assumeTrue("needs -e sandbox", sandbox != null)
+        assertTrue("started claude", startSandbox("claude"))
+        try {
+            send("Reply with exactly this line and nothing else: Run `! echo mau-run-\$((6*7))` to check.")
+            hideKeyboard()
+            var found = false
+            for (i in 0 until 150) {
+                if (has("run-command")) { found = true; break }
+                if (has("question-card") && exists(choice("Yes"))) {
+                    compose.onAllNodes(choice("Yes"), useUnmergedTree = true).onFirst().performClick()
+                    Thread.sleep(2000)
+                }
+                if (i % 15 == 14) shot("r-waiting-${i + 1}s")
+                Thread.sleep(1000)
+            }
+            assertTrue("run-command button appeared", found)
+            shot("r-button")
+            assertFalse("output absent before tapping Run", exists(hasText("mau-run-42", substring = true)))
+            tag("run-command").performClick()
+            Thread.sleep(1000)
+            shot("r-tapped")
+            assertTrue(
+                "command output mau-run-42 came back",
+                runCatching { compose.waitUntil(90_000) { exists(hasText("mau-run-42", substring = true)) } }.isSuccess,
+            )
+            shot("r-output")
+
+            // Long press Claude's message text (above the Run button) shows Copy & Select.
+            compose.onAllNodes(hasTestTag("message"), useUnmergedTree = true).onFirst()
+                .performTouchInput { longClick(Offset(centerX, height * 0.2f)) }
+            assertTrue("Copy menu item on long press", wait("menu-copy", ms = 5_000))
+            shot("r-copy-menu")
+            back()
+            back()
+        } finally {
+            closeSandboxSessions()
+        }
     }
 
     /** Renames the tour's session from the list, then closes it there. */
     private fun tidy() {
         val dir = sandbox ?: return
         if (!wait("session-row", ms = 10_000)) return note("no list to tidy in")
-        // The tour's row: the only card naming the run's folder ("and5 · Claude"); the newest, so
-        // at the top of Recent. Nothing is renamed or closed unless exactly one card names it.
-        // (Not through the search: text typed into it did not take while the test drove the app.)
         val run = dir.substringAfterLast('/')
         fun only(): SemanticsMatcher? {
             Thread.sleep(1500)
             shot("list")
-            val mine = hasTestTag("session-row") and hasAnyDescendant(hasText("$run · ", substring = true))
+            val mine = hasTestTag("session-row") and (
+                hasAnyDescendant(hasText("mau-tour-$run", substring = true)) or
+                    hasAnyDescendant(hasText("$run · ", substring = true))
+                )
             val n = compose.onAllNodes(mine, useUnmergedTree = true).fetchSemanticsNodes().size
             if (n != 1) { note("$n cards for the sandbox, not one: left as they are"); return null }
             return mine
@@ -451,17 +996,10 @@ class PhoneTour {
         val dir = sandbox
         assumeTrue("needs -e sandbox", dir != null)
         start()
-        // The live list, not the one kept from before: a few seconds after the Mac answers.
         if (!runCatching { compose.waitUntil(60_000) { model { it.connection.state.value is ConnState.Online && it.sessions.value.isNotEmpty() } } }.isSuccess) {
             return note("no list from the Mac: the sandbox ($dir) may still hold sessions")
         }
         Thread.sleep(3000)
-        // Only what runs in the sandbox's own folder (or below it): never a session of the owner's.
-        val left = model { m -> m.sessions.value.filter { it.cwd.trimEnd('/') == dir || it.cwd.startsWith("$dir/") }.map { it.id } }
-        val app = model { it }
-        for (id in left) {
-            runCatching { runBlocking(Dispatchers.IO) { app.backend.close(id) } }.onFailure { note("could not close $id: ${it.message}") }
-        }
-        say("closed ${left.size} left in the sandbox")
+        closeSandboxSessions()
     }
 }

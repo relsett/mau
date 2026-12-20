@@ -38,7 +38,8 @@ rm -rf "$OUT"; mkdir -p "$OUT"
 envs=(TEST_RUNNER_MAU_PHONE=1); for e in "$@"; do envs+=("TEST_RUNNER_$e"); done
 # The tour's sandbox steps write only in ~/mau-sandbox/<SANDBOX_SUB>; without the folder they
 # fall back to ~/mau-sandbox itself and pass with a note, so make it.
-for e in "$@"; do case $e in SANDBOX_SUB=?*) mkdir -p "$HOME/mau-sandbox/${e#SANDBOX_SUB=}";; esac; done
+SANDBOX_DIR=
+for e in "$@"; do case $e in SANDBOX_SUB=?*) SANDBOX_DIR="$HOME/mau-sandbox/${e#SANDBOX_SUB=}"; mkdir -p "$SANDBOX_DIR";; esac; done
 
 XCTESTRUN() { ls "$DD"/Build/Products/*.xctestrun 2>/dev/null | head -1; }
 if [ $BUILD = 1 ] || [ -z "$(XCTESTRUN)" ]; then
@@ -74,8 +75,16 @@ XB=$!
 ticks=0
 while kill -0 $XB 2>/dev/null; do
   sleep 5; ticks=$((ticks + 1))
-  # xcodebuild may hang after the last test: done is done.
+  # xcodebuild may hang after the last test: give it time to flush result.xcresult, then stop it.
   if grep -qE "\*\* TEST (EXECUTE )?(SUCCEEDED|FAILED) \*\*|Testing failed:" "$OUT/xcode.log"; then sleep 3; kill $XB 2>/dev/null || true; break; fi
+  if grep -qE "Test Suite 'Selected tests' (passed|failed)" "$OUT/xcode.log"; then
+    for _ in $(seq 30); do
+      kill -0 $XB 2>/dev/null || break
+      grep -qE "\*\* TEST (EXECUTE )?(SUCCEEDED|FAILED) \*\*|Testing failed:" "$OUT/xcode.log" && { sleep 2; break; }
+      sleep 2
+    done
+    kill $XB 2>/dev/null || true; break
+  fi
   if grep -q "Failed to get launch progress" "$OUT/xcode.log"; then LAUNCH=1; sleep 2; kill $XB 2>/dev/null || true; break; fi
   # Nothing new for QUIET seconds: the app never launched, or xcodebuild hangs in a tear-down.
   if [ $(( $(date +%s) - $(stat -f %m "$OUT/xcode.log" 2>/dev/null || date +%s) )) -ge "$QUIET" ]; then
@@ -112,6 +121,22 @@ if grep -q "Timed out while enabling automation mode\|Not authorized for perform
   echo "the phone was locked (or touched): unlock it, Auto-Lock off, and run again"
 fi
 [ -d "$OUT/result.xcresult" ] && scripts/shots-sheet "$OUT/result.xcresult" "$OUT" >/dev/null 2>&1 && echo "screenshots: $OUT/shots, sheets: $OUT/sheets"
+if [ -n "$SANDBOX_DIR" ] && command -v hc >/dev/null; then
+  hc ls --all --json 2>/dev/null | python3 -c '
+import json, sys
+try: data = json.load(sys.stdin)
+except Exception: sys.exit(0)
+root = sys.argv[1].rstrip("/")
+for t in data.get("terminals") or []:
+    cwd = (t.get("cwd") or "").rstrip("/")
+    if cwd == root or cwd.startswith(root + "/"):
+        print(t["address"])
+' "$SANDBOX_DIR" | while read -r addr; do
+    hc kill "$addr" >/dev/null 2>&1 || true
+    for _ in $(seq 10); do hc rm "$addr" >/dev/null 2>&1 && break; sleep 0.2; done
+    echo "closed hc terminal $addr left in the sandbox"
+  done
+fi
 echo "out: $OUT"
 t2=$(date +%s)
 echo "time: build $((t1 - t0)) s, tests $((t2 - t1)) s"

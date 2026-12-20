@@ -4,6 +4,42 @@ import XCTest
 /// (MAU_DEMO=1), so it runs without a Mac host.
 @MainActor
 final class MauDemoTests: XCTestCase {
+    func testAntigravityQuestions() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment = ["MAU_DEMO": "1", "MAU_DEMO_OPEN": "demo:1", "MAU_DEMO_AGY": "1"]
+        app.launch()
+        let elements = app.descendants(matching: .any)
+        XCTAssertTrue(elements["check-computer"].waitForExistence(timeout: 10))
+        XCTAssertFalse(elements["choice-1"].exists)
+        app.terminate()
+        app.launchEnvironment["MAU_DEMO_FORM"] = "1"
+        app.launch()
+        XCTAssertTrue(elements["form-option-2"].waitForExistence(timeout: 10))
+        elements["form-option-2"].tap()
+        XCTAssertTrue(elements["form-option-3"].waitForExistence(timeout: 5))
+        elements["form-option-1"].tap()
+        elements["form-option-3"].tap()
+        elements["form-next"].tap()
+        XCTAssertTrue(elements["form-option-3"].waitForNonExistence(timeout: 5))
+        XCTAssertFalse(elements["check-computer"].exists)
+    }
+
+    func testPeerMessageShowsSenderBadge() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment = ["MAU_DEMO": "1", "MAU_DEMO_OPEN": "demo:1", "MAU_DEMO_PEER": "1"]
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        let card = app.descendants(matching: .any)["peer-message"]
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["t77"].exists)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'DONE [03-dynamic-packages]'")).firstMatch.exists)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '<hc'")).firstMatch.exists)
+        XCTAssertLessThan(card.frame.minX, app.frame.midX / 2)
+        keep("peer-message")
+    }
+
     func testDemoScreens() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -37,7 +73,7 @@ final class MauDemoTests: XCTestCase {
 
         app.navigationBars.buttons.firstMatch.tap()
         app.buttons["new-session"].tap()
-        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "folder-row").firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "folder").firstMatch.waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["start"].isEnabled)
     }
 
@@ -196,14 +232,15 @@ final class MauDemoTests: XCTestCase {
         keep("files-kept-out")
     }
 
-    /// Recent on the left, then a tab for each holder; only a holder's tab groups the
-    /// sessions, and the tab you pick is the one the app opens with next time. (Recent being
+    /// Recent on the left, then a tab for each holder; only a holder's tab has
+    /// workspace headers, and the tab you pick is the one the app opens with next time. (Recent being
     /// the first one shown is the default of `SessionsView.tab`: other tests here leave Herdr
     /// picked.)
     func testRecentAndWorkspaces() {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["MAU_DEMO"] = "1"
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launch()
         let recent = app.buttons["tab-recent"], spaces = app.buttons["tab-herdr"]
         XCTAssertTrue(recent.waitForExistence(timeout: 10))
@@ -219,7 +256,16 @@ final class MauDemoTests: XCTestCase {
         }
         recent.tap()
         XCTAssertTrue(row.waitForExistence(timeout: 10))
-        XCTAssertFalse(findGroup(), "Recent groups")
+        let titles = ["Waiting for you", "New replies", "Working", "Others"]
+        var previous: XCUIElement?
+        for title in titles {
+            let header = app.staticTexts[title]
+            if !header.exists { app.swipeUp() }
+            XCTAssertTrue(header.waitForExistence(timeout: 3), "Recent lacks \(title)")
+            if let previous, previous.exists { XCTAssertLessThan(previous.frame.minY, header.frame.minY) }
+            previous = header
+        }
+        XCTAssertFalse(findGroup(), "Recent has workspace headers")
         app.swipeDown(); app.swipeDown()
         spaces.tap()
         XCTAssertTrue(spaces.isSelected)
@@ -233,6 +279,51 @@ final class MauDemoTests: XCTestCase {
         app.swipeDown(); app.swipeDown()
         recent.tap()
         XCTAssertTrue(recent.isSelected)
+    }
+
+    func testKeepsPlaceInLongWorkspace() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["MAU_DEMO"] = "1"
+        app.launchEnvironment["MAU_DEMO_MANY"] = "1"
+        app.launch()
+        let recent = app.buttons["tab-recent"], herdr = app.buttons["tab-herdr"]
+        XCTAssertTrue(herdr.waitForExistence(timeout: 10))
+        herdr.tap()
+        let more = app.buttons["more-sessions"].firstMatch
+        let rows = app.descendants(matching: .any).matching(identifier: "session-row")
+        func row(_ title: String) -> XCUIElement {
+            rows.matching(NSPredicate(format: "label CONTAINS %@", title)).firstMatch
+        }
+        let first = row("Notes #1")
+        for _ in 0..<3 {
+            if more.exists && more.isHittable { more.tap(); break }
+            if first.exists && first.isHittable { break }
+            app.swipeUp()
+        }
+        let deep = row("Notes #20")
+        let searchTop = app.searchFields.firstMatch.exists ? app.searchFields.firstMatch.frame.minY : app.frame.maxY
+        for _ in 0..<8 where !deep.exists || !deep.isHittable || deep.frame.maxY > searchTop - 24 {
+            app.swipeUp(velocity: .slow)
+        }
+        XCTAssertTrue(deep.isHittable)
+        let y = deep.frame.minY
+        deep.tap()
+        XCTAssertTrue(app.navigationBars.buttons.firstMatch.waitForExistence(timeout: 5))
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(deep.waitForExistence(timeout: 5))
+        XCTAssertEqual(deep.frame.minY, y, accuracy: 3)
+        // A pinned tab can report isHittable == false on return. Tap the visible
+        // centre without letting XCTest scroll the list to expose it.
+        func tapTab(_ tab: XCUIElement) {
+            tab.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            XCTAssertTrue(tab.wait(for: \.isSelected, toEqual: true, timeout: 4))
+        }
+        tapTab(recent)
+        tapTab(herdr)
+        XCTAssertTrue(deep.waitForExistence(timeout: 5))
+        XCTAssertEqual(deep.frame.minY, y, accuracy: 3)
+        tapTab(recent)
     }
 
     /// Sessions in Herdr and in tmux: a tab for each, each holding only its own sessions in its
@@ -268,8 +359,15 @@ final class MauDemoTests: XCTestCase {
             app.descendants(matching: .any)
                 .matching(NSPredicate(format: "identifier == 'project' AND label CONTAINS %@", name)).firstMatch
         }
-        XCTAssertTrue(row("Nightly backup").waitForExistence(timeout: 10), "Recent leaves tmux out")
-        XCTAssertTrue(row("Fix flaky login").exists, "Recent leaves Herdr out")
+        // The quiet tmux card lives in Others, below the three sections on top.
+        func recentHasTmux() -> Bool {
+            let backup = row("Nightly backup")
+            for _ in 0..<3 where !backup.exists { app.swipeUp(velocity: .slow) }
+            return backup.exists
+        }
+        XCTAssertTrue(row("Fix flaky login").waitForExistence(timeout: 10), "Recent leaves Herdr out")
+        XCTAssertTrue(recentHasTmux(), "Recent leaves tmux out")
+        app.swipeDown()
         tmux.tap()
         XCTAssertTrue(header("ops").waitForExistence(timeout: 10), "tmux's session is not a group")
         XCTAssertTrue(row("Disk usage").exists, "tmux's tab is missing a session")
@@ -289,13 +387,104 @@ final class MauDemoTests: XCTestCase {
         XCTAssertFalse(tmux.exists, "a hidden holder keeps its tab")
         app.buttons["tab-recent"].tap()
         XCTAssertTrue(row("Fix flaky login").waitForExistence(timeout: 10))
-        XCTAssertFalse(row("Nightly backup").exists, "a hidden holder's session in Recent")
+        XCTAssertFalse(recentHasTmux(), "a hidden holder's session in Recent")
         // Shown again, for the next run.
         app.buttons["menu"].tap()
         XCTAssertTrue(tmuxSwitch.waitForExistence(timeout: 5))
         flip(tmuxSwitch)
         app.buttons["settings-done"].tap()
         XCTAssertTrue(tmux.waitForExistence(timeout: 5), "tmux's tab is not back")
+    }
+
+    /// Five tabs (Recent and four holders) keep full labels and scroll sideways instead of crowding.
+    func testManyHolderTabsScrollWithoutCrowding() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["MAU_DEMO"] = "1"
+        app.launchEnvironment["MAU_DEMO_HOLDERS"] = "1"
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+
+        let ids = ["tab-recent", "tab-herdr", "tab-herdr-gui", "tab-codex-app", "tab-tmux"]
+        let buttons = ids.map { app.buttons[$0] }
+        for b in buttons { XCTAssertTrue(b.waitForExistence(timeout: 10), "missing \(b.identifier)") }
+        let strip = app.descendants(matching: .any)["sessions-tab"]
+        for i in 0..<(buttons.count - 1) {
+            XCTAssertLessThanOrEqual(buttons[i].frame.maxX, buttons[i + 1].frame.minX,
+                                     "\(ids[i]) overlaps \(ids[i + 1])")
+        }
+        XCTAssertGreaterThan(buttons[2].frame.width, 90, "Herdr GUI tab was squeezed: \(buttons[2].frame)")
+        keep("many-tabs-start")
+
+        let tmux = app.buttons["tab-tmux"]
+        for _ in 0..<3 where !tmux.isHittable { strip.swipeLeft() }
+        XCTAssertTrue(tmux.isHittable, "tmux tab never scrolled into reach")
+        tmux.tap()
+        let disk = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == 'session-row' AND label CONTAINS 'Disk usage'")).firstMatch
+        XCTAssertTrue(disk.waitForExistence(timeout: 5), "tmux tab did not open")
+        keep("many-tabs-tmux")
+
+        let recent = app.buttons["tab-recent"]
+        for _ in 0..<3 where !recent.isHittable { strip.swipeRight() }
+        recent.tap()
+        let login = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == 'session-row' AND label CONTAINS 'Fix flaky login'")).firstMatch
+        XCTAssertTrue(login.waitForExistence(timeout: 5), "Recent tab did not return")
+    }
+
+    /// Scrolling up and down on a holder tab leaves no extra gap below the tab strip, and
+    /// pressing and dragging across the native segmented control switches tabs with the lens.
+    func testTabsPressDragAndScrollKeepsHeaderFlush() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["MAU_DEMO"] = "1"
+        app.launchEnvironment["MAU_DEMO_HOLDERS"] = "1"
+        app.launchEnvironment["MAU_DEMO_MANY"] = "1"
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+
+        let nav = app.navigationBars.firstMatch
+        let strip = app.descendants(matching: .any)["sessions-tab"]
+        let herdr = app.buttons["tab-herdr"]
+        XCTAssertTrue(herdr.waitForExistence(timeout: 10))
+        herdr.tap()
+
+        // Tab strip stays flush below the inline navigation bar through scroll up and down.
+        let stripY = strip.frame.minY
+        XCTAssertEqual(stripY, nav.frame.maxY, accuracy: 2, "gap between nav bar and tab strip")
+        let firstRow = app.descendants(matching: .any).matching(identifier: "session-row").firstMatch
+        XCTAssertTrue(firstRow.waitForExistence(timeout: 5))
+        let topRowY = firstRow.frame.minY
+        app.swipeUp()
+        app.swipeDown()
+        app.swipeDown()
+        XCTAssertEqual(strip.frame.minY, stripY, accuracy: 1, "tab strip shifted after scroll")
+        XCTAssertEqual(firstRow.frame.minY, topRowY, accuracy: 2, "top row shifted after scrolling back up")
+
+        // Herdr GUI stays snug below the tab strip without extra section top padding.
+        let gui = app.buttons["tab-herdr-gui"]
+        gui.tap()
+        let group = app.descendants(matching: .any).matching(identifier: "project").firstMatch
+        XCTAssertTrue(group.waitForExistence(timeout: 5))
+        let guiGroupY = group.frame.minY
+        app.swipeUp()
+        app.swipeDown()
+        XCTAssertEqual(strip.frame.minY, stripY, accuracy: 1)
+        XCTAssertEqual(group.frame.minY, guiGroupY, accuracy: 2)
+
+        // Press-and-hold on the tab strip and drag to Codex with the native Liquid Glass lens.
+        let codex = app.buttons["tab-codex-app"]
+        XCTAssertTrue(codex.exists)
+        gui.press(forDuration: 0.35, thenDragTo: codex)
+        XCTAssertTrue(codex.wait(for: \.isSelected, toEqual: true, timeout: 4),
+                      "press-and-drag did not switch to Codex")
+
+        // Reset persisted tab choice so subsequent demo tests start on Recent.
+        let recent = app.buttons["tab-recent"]
+        for _ in 0..<3 where !recent.isHittable { strip.swipeRight() }
+        recent.tap()
+        XCTAssertTrue(recent.wait(for: \.isSelected, toEqual: true, timeout: 4))
     }
 
     /// The computer stops answering: a card with the sleeping cat says so over the list.
@@ -308,8 +497,12 @@ final class MauDemoTests: XCTestCase {
         app.launch()
         let card = app.descendants(matching: .any)["offline-card"]
         XCTAssertTrue(card.waitForExistence(timeout: 30), "no card when the computer stopped answering")
-        XCTAssertTrue(card.label.contains("Can't reach the computer"), "card: \(card.label)")
+        XCTAssertTrue(app.staticTexts["Can't reach the computer"].exists, "missing offline card title")
+        let retry = app.buttons["try-again"]
+        XCTAssertTrue(retry.exists, "no Try again button on offline card")
         keep("offline-card")
+        retry.tap()
+        XCTAssertTrue(card.waitForNonExistence(timeout: 5), "Try again did not start reconnecting")
     }
 
     /// The session waiting for you says so on its card; a working one has its plan's step in
@@ -563,8 +756,9 @@ final class MauDemoTests: XCTestCase {
         }
     }
 
-    /// Codex Desktop is offered only when its models come from the host. Starting it uses its
-    /// own models, no Herdr workspace or terminal Codex conversation, and survives losing it.
+    /// Codex Desktop is a place for Codex, offered only when its models come from the host.
+    /// Starting it uses its own models, no Herdr workspace or terminal Codex conversation, and
+    /// survives losing it.
     func testNewSessionCodexApp() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -576,20 +770,36 @@ final class MauDemoTests: XCTestCase {
         XCTAssertTrue(plus.waitForExistence(timeout: 10))
         plus.tap()
 
-        let codexApp = app.buttons["Codex app"]
-        XCTAssertTrue(codexApp.waitForExistence(timeout: 5), "no Codex app selector")
-        let terminalCodex = app.buttons["Codex"]
-        terminalCodex.tap()
+        let codex = app.buttons["agent-codex"]
+        XCTAssertTrue(codex.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["agent-codex-app"].exists, "Codex app is still an agent")
+        // The Codex app is a place for Codex only, the first on its switch.
+        let inApp = app.buttons["holder-codex-app"]
+        let inHerdr = app.buttons["holder-herdr"]
+        app.buttons["agent-claude"].tap()
+        XCTAssertTrue(inHerdr.waitForExistence(timeout: 5), "no switch of places")
+        XCTAssertFalse(inApp.exists, "Claude in the Codex app")
+        codex.tap()
+        XCTAssertTrue(inApp.waitForExistence(timeout: 5), "the Codex app is not a place for Codex")
+        XCTAssertLessThan(inApp.frame.minX, inHerdr.frame.minX, "the Codex app is not first")
+        // In a terminal: its spaces and its own past conversations.
+        inHerdr.tap()
+        let place = app.descendants(matching: .any)["space"]
+        XCTAssertTrue(place.waitForExistence(timeout: 5), "no Workspace row for terminal Codex")
         let terminalPast = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier == 'past-session' AND label CONTAINS 'Migrate settings screen'")).firstMatch
-        app.swipeUp()
         XCTAssertTrue(terminalPast.waitForExistence(timeout: 5), "no terminal Codex conversation in the demo")
-        app.swipeDown()
-        let workspace = app.descendants(matching: .any)["space"]
-        XCTAssertTrue(workspace.waitForExistence(timeout: 5), "no Herdr workspace for terminal Codex")
-        codexApp.tap()
+        func shown(_ e: XCUIElement) -> String { "\(e.label) \(e.value as? String ?? "")" }
+        inApp.tap()
+        XCTAssertTrue(inApp.isSelected, "the Codex app is not picked")
+        XCTAssertTrue(place.waitForNonExistence(timeout: 5), "a space for the Codex app")
         XCTAssertTrue(terminalPast.waitForNonExistence(timeout: 5), "terminal Codex conversation offered under Codex app")
-        XCTAssertTrue(workspace.waitForNonExistence(timeout: 5), "Herdr workspace offered to Codex app")
+        // Claude has no Codex app; back on Codex it is picked still.
+        app.buttons["agent-claude"].tap()
+        XCTAssertTrue(inApp.waitForNonExistence(timeout: 5), "Claude in the Codex app")
+        codex.tap()
+        XCTAssertTrue(inApp.waitForExistence(timeout: 5))
+        XCTAssertTrue(inApp.isSelected, "the picked place was lost")
         let model = app.descendants(matching: .any)["model"]
         XCTAssertTrue(model.waitForExistence(timeout: 5), "no Codex app Model row")
         model.tap()
@@ -600,10 +810,9 @@ final class MauDemoTests: XCTestCase {
         XCTAssertFalse(rows.matching(NSPredicate(format: "label CONTAINS 'Sonnet'")).firstMatch.exists, "Claude's model in Codex app's list")
         appModel.tap()
         XCTAssertTrue(model.waitForExistence(timeout: 5))
-        let shown = "\(model.label) \(model.value as? String ?? "")"
-        XCTAssertTrue(shown.contains("GPT-6-App"), "the Codex app model is not shown: \(shown)")
+        XCTAssertTrue(shown(model).contains("GPT-6-App"), "the Codex app model is not shown: \(shown(model))")
 
-        XCTAssertTrue(app.descendants(matching: .any)["folder-row"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["folder"].firstMatch.waitForExistence(timeout: 5))
         let start = app.buttons["start"]
         XCTAssertTrue(start.isEnabled)
         start.tap()
@@ -619,18 +828,91 @@ final class MauDemoTests: XCTestCase {
         XCTAssertTrue(holderRow.waitForExistence(timeout: 5), "the new session is not under the Codex app holder")
         XCTAssertTrue(holderRow.label.contains("Codex"), "wrong holder row: \(holderRow.label)")
 
-        // The selection is remembered, but a computer without Codex Desktop does not list it:
-        // the sheet falls back to the first agent the computer starts.
+        // The place is remembered, but a computer without Codex Desktop does not list it: Codex
+        // starts where the computer has room.
         app.terminate()
         app.launchEnvironment["MAU_DEMO_CODEX_APP"] = nil
         app.launch()
         XCTAssertTrue(plus.waitForExistence(timeout: 10))
         plus.tap()
-        let claude = app.buttons["Claude"]
-        XCTAssertTrue(claude.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.descendants(matching: .any)["model"].waitForExistence(timeout: 5))
-        XCTAssertTrue(claude.isSelected, "a missing Codex app did not fall back to the first agent")
-        XCTAssertFalse(app.buttons["Codex app"].exists)
+        XCTAssertTrue(codex.waitForExistence(timeout: 5))
+        XCTAssertTrue(place.waitForExistence(timeout: 5), "Codex has no place without its app")
+        XCTAssertTrue(codex.isSelected, "Codex was not kept")
+        XCTAssertFalse(inApp.exists, "a missing Codex app is still a place")
+    }
+
+    /// Where a new session opens: the list's tab picks the holder on the switch under the
+    /// agents; a Herdr's spaces are a list with a new one last, which asks its name; the folder
+    /// follows the space, and stays where there is none to follow.
+    func testNewSessionWhere() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["MAU_DEMO"] = "1"
+        app.launchEnvironment["MAU_DEMO_TMUX"] = "1"
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        let tmux = app.buttons["tab-tmux"]
+        XCTAssertTrue(app.buttons["tab-herdr"].waitForExistence(timeout: 10))
+        if !tmux.exists {
+            // A run before stopped with tmux hidden.
+            app.buttons["menu"].tap()
+            let toggle = app.switches["holder-tmux"]
+            XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+            toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+            app.buttons["settings-done"].tap()
+        }
+        func shown(_ e: XCUIElement) -> String { "\(e.label) \(e.value as? String ?? "")" }
+        let place = app.descendants(matching: .any)["space"]
+        let folder = app.descendants(matching: .any)["folder"]
+        for (tab, holder) in [("tab-tmux", "holder-tmux"), ("tab-herdr", "holder-herdr")] {
+            XCTAssertTrue(app.buttons[tab].waitForExistence(timeout: 5))
+            app.buttons[tab].tap()
+            app.buttons["new-session"].tap()
+            XCTAssertTrue(app.buttons[holder].waitForExistence(timeout: 5), "no switch of places")
+            XCTAssertTrue(app.buttons[holder].isSelected, "+ on \(tab) does not start in \(holder)")
+            XCTAssertEqual(place.waitForExistence(timeout: 2), holder == "holder-herdr", "tmux has no spaces, Herdr has")
+            app.buttons["Cancel"].tap()
+        }
+        app.buttons["new-session"].tap()
+        XCTAssertTrue(place.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.descendants(matching: .any)["prompt"].exists, "New Session still asks for the first message")
+        place.tap()
+        let rows = app.descendants(matching: .any).matching(identifier: "place-row")
+        XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(rows.allElementsBoundByIndex.map(\.label), ["Mau", "Notes", "New workspace"])
+        rows.matching(NSPredicate(format: "label == 'Notes'")).firstMatch.tap()
+        XCTAssertTrue(place.waitForExistence(timeout: 5))
+        XCTAssertTrue(shown(place).contains("Notes"), "the picked space is not shown: \(shown(place))")
+        XCTAssertTrue(shown(folder).contains("~/notes"), "the folder did not follow the space: \(shown(folder))")
+        let name = app.descendants(matching: .any)["space-name"]
+        XCTAssertFalse(name.exists, "a name for a space that is there")
+        // A new one: named here, in the folder it was in.
+        place.tap()
+        rows.matching(NSPredicate(format: "label == 'New workspace'")).firstMatch.tap()
+        XCTAssertTrue(name.waitForExistence(timeout: 5), "a new space does not ask its name")
+        XCTAssertTrue(shown(folder).contains("~/notes"), "the folder left for a new space: \(shown(folder))")
+        XCTAssertTrue(name.isHittable)
+        name.typeText("Returns") // Without tapping the field first.
+        XCTAssertEqual(name.value as? String, "Returns")
+        folder.tap()
+        let mau = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == 'folder-row' AND label CONTAINS '~/src/mau'")).firstMatch
+        XCTAssertTrue(mau.waitForExistence(timeout: 5))
+        mau.tap()
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertEqual(name.value as? String, "Returns")
+        XCTAssertFalse(app.keyboards.firstMatch.waitForExistence(timeout: 1), "Folder reopened the keyboard")
+        XCTAssertTrue(shown(place).contains("New"), "the new space is not shown: \(shown(place))")
+        XCTAssertTrue(shown(folder).contains("~/src/mau"), "the chosen folder was lost")
+        // tmux has neither; the folder stays.
+        app.buttons["holder-tmux"].tap()
+        XCTAssertTrue(place.waitForNonExistence(timeout: 5), "a space in tmux")
+        XCTAssertFalse(name.exists)
+        XCTAssertTrue(shown(folder).contains("~/src/mau"), "the folder left for tmux: \(shown(folder))")
+        // Back in Herdr the space is the first again, with its folder.
+        app.buttons["holder-herdr"].tap()
+        XCTAssertTrue(place.waitForExistence(timeout: 5))
+        XCTAssertTrue(shown(folder).contains(shown(place).contains("Notes") ? "~/notes" : "~/src/mau"), "Herdr's space did not bring its folder: \(shown(place)) \(shown(folder))")
     }
 
     /// The Herdr space for a new session is picked from a list and shows on its row.
@@ -641,6 +923,9 @@ final class MauDemoTests: XCTestCase {
         let plus = app.buttons["new-session"]
         XCTAssertTrue(plus.waitForExistence(timeout: 10))
         plus.tap()
+        // A run before may have left another holder as the last one.
+        XCTAssertTrue(app.buttons["holder-herdr"].waitForExistence(timeout: 5), "no switch of places")
+        app.buttons["holder-herdr"].tap()
         let space = app.descendants(matching: .any)["space"]
         XCTAssertTrue(space.waitForExistence(timeout: 5), "no Space row")
         space.tap()
@@ -667,8 +952,11 @@ final class MauDemoTests: XCTestCase {
         let claude = app.buttons["Claude"]
         XCTAssertTrue(claude.waitForExistence(timeout: 5))
         claude.tap()
-        XCTAssertTrue(app.descendants(matching: .any)["space"].waitForExistence(timeout: 4), "spaces waited for the past conversations")
-        XCTAssertTrue(app.descendants(matching: .any)["folder-row"].firstMatch.exists, "folders waited for the past conversations")
+        // The switch of places comes with the spaces; Herdr, whichever holder was the last one.
+        XCTAssertTrue(app.buttons["holder-herdr"].waitForExistence(timeout: 4), "spaces waited for the past conversations")
+        app.buttons["holder-herdr"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["space"].waitForExistence(timeout: 2), "no Workspace row in Herdr")
+        XCTAssertTrue(app.descendants(matching: .any)["folder"].firstMatch.exists, "the folder waited for the past conversations")
         let model = app.descendants(matching: .any)["model"]
         XCTAssertTrue(model.exists, "models waited for the past conversations")
         let past = app.descendants(matching: .any)["past-session"].firstMatch

@@ -20,7 +20,7 @@ final class FakeBackend: Backend {
     func upload(_ name: String, for session: String) async throws -> String { "/Users/me/.config/mau/uploads/\(name)" }
     func key(_ key: String, in session: String) async throws {}
     func answer(_ key: String, question: String?, in session: String) async throws {}
-    func answerForm(_ answers: [FormAnswer], in session: String) async throws {}
+    func answerForm(_ answers: [FormAnswer], requestId: String?, in session: String) async throws {}
     func setMode(_ mode: String, in session: String) async throws {}
     func complete(_ word: String, in session: String) async throws -> [Completion] { [] }
     func taskOutput(_ path: String) async throws -> String { "" }
@@ -32,10 +32,10 @@ final class FakeBackend: Backend {
     func close(_ session: String) async throws {}
     func folders() async throws -> [String] { [] }
     func capabilities(on host: String?) async throws -> Capabilities { Capabilities(agents: [], holders: [], words: [:]) }
-    func spaces() async throws -> [Space] { [] }
+    func places() async throws -> Places { Places(spaces: [], starts: nil, makes: nil) }
     func dir(_ path: String) async throws -> Dir { Dir(path: path, children: []) }
     func recent() async throws -> [PastSession] { [] }
-    func newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, host: String?) async throws -> String { "new" }
+    func newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, holder: String?, spaceName: String?, host: String?) async throws -> String { "new" }
     func registerLive(token: String, start: Bool) async throws {}
     func modelInfo(_ name: String) async throws -> ModelInfo { throw MauError.Unreachable }
     func fetchModelFile(_ name: String, path: String, offset: UInt64, dest: String, progress: CopyProgress) async throws -> UInt64 { 0 }
@@ -67,6 +67,23 @@ private func step(_ idx: UInt64, running: Bool) -> ChatItem {
 
 @MainActor
 final class SessionStoreTests: XCTestCase {
+    func testQuestionTapUsesTheCurrentState() {
+        let s = SessionStore(id: "s", storage: nil)
+        s.checkQuestion = true
+        s.apply([.state(.idle, [], nil, nil, nil)])
+        XCTAssertTrue(s.questionClosed)
+        s.apply([.state(.blocked, [], nil, nil, nil)])
+        XCTAssertFalse(s.questionClosed)
+        s.checkQuestion = true
+        s.apply([.state(.blocked, [], nil, nil, nil), .state(.working, [], nil, nil, nil)])
+        XCTAssertFalse(s.questionClosed)
+        s.checkQuestion = true
+        s.apply([.gone])
+        XCTAssertFalse(s.checkQuestion)
+        XCTAssertTrue(s.gone)
+        XCTAssertNil(s.form)
+    }
+
     func testMergeReplacesByIndexKeepsOrderAndStartsOverOnReset() {
         let s = SessionStore(id: "s", storage: nil)
         s.apply([.chat([msg(0, .user, "hi"), step(1, running: true), msg(2, .assistant, "ok")], false, "k", 1)])
@@ -142,6 +159,24 @@ final class SessionStoreTests: XCTestCase {
         // A copy that comes after all still takes its place.
         s.apply([.chat([msg(3, .user, "lost in a dialog", at: AppModel.nowMs)], false, nil, 4)])
         XCTAssertTrue(s.outbox.isEmpty)
+    }
+
+    func testPeerMessagesDoNotMatchOrInvalidateOutbox() {
+        let s = SessionStore(id: "s", storage: nil)
+        s.apply([.chat([msg(0, .assistant, "hello")], false, "k", 1)])
+        let sent = Date(timeIntervalSinceNow: -20)
+        let o = Outgoing(text: "DONE: ok", now: sent)
+        s.outbox.append(o)
+        s.delivered(o.id)
+        let peer = ChatItem(idx: 1, role: .user, text: "DONE: ok", detail: nil, atMs: AppModel.nowMs, tool: nil, clipped: false, from: "t77")
+        s.apply([.chat([peer], false, nil, 2)])
+        XCTAssertEqual(s.outbox.count, 1)
+        XCTAssertEqual(s.outbox[0].failed, false)
+        // Nor does delivered() match an already-present peer message.
+        let o2 = Outgoing(text: "DONE: ok", now: sent)
+        s.outbox.append(o2)
+        s.delivered(o2.id)
+        XCTAssertEqual(s.outbox.count, 2)
     }
 
     /// After Stop, Claude Code put the stopped prompt back and an older host typed the next
@@ -1044,13 +1079,33 @@ final class RecentOrderTests: XCTestCase {
                     hasChat: true, lastMessageMs: ms, lastReplyMs: 0, seenMs: 0, group: "", space: nil, spaceOrder: 0)
     }
 
-    /// Recent: the latest message first, but a question asked after an older message still
-    /// waits on top (asking is not a message, so its time does not move).
-    func testRecentPutsQuestionsOnTop() {
-        let list = [at("old-quiet", 100, .idle), at("asks", 200, .blocked), at("new", 300, .working),
-                    at("asks-older", 50, .blocked)]
-        XCTAssertEqual(SessionsView.recentOrder(list, status: \.status).map(\.id),
-                       ["asks", "asks-older", "new", "old-quiet"])
+    func testRecentSections() {
+        let now: Int64 = 2 * 86_400_000, day: Int64 = 86_400_000
+        let list = SessionList()
+        let sessions = [at("asks", 50, .blocked), at("read", now - 10, .idle), at("old", now - day, .idle),
+                        at("new", now - 1, .idle), at("works", 20, .working), at("other", now - day + 1, .unknown),
+                        at("asks-later", 200, .blocked)]
+        list.set(sessions, visible: nil)
+        // These four have a new reply, even the ones still working or asking.
+        list.set(sessions.map { s in
+            var s = s
+            if ["asks", "new", "works", "old"].contains(s.id) { s.lastReplyMs = s.lastMessageMs }
+            return s
+        }, visible: nil)
+        func sections(searching: Bool = false) -> SessionsView.Sections {
+            SessionsView.sections(list.sessions, recent: true, searching: searching, status: list.steadyStatus,
+                                  unread: list.isUnread, now: now)
+        }
+        let recent = sections()
+        XCTAssertEqual(recent.waiting.map(\.id), ["asks-later", "asks"])
+        XCTAssertEqual(recent.unread.map(\.id), ["new"])
+        XCTAssertEqual(recent.working.map(\.id), ["works"])
+        XCTAssertEqual(recent.others.map(\.id), ["read", "other"])
+        list.markSeen("new")
+        let read = sections()
+        XCTAssertTrue(read.unread.isEmpty)
+        XCTAssertEqual(read.others.map(\.id), ["new", "read", "other"])
+        XCTAssertEqual(sections(searching: true).unread.map(\.id), ["old"])
     }
 }
 
@@ -1068,6 +1123,52 @@ final class HoldersTests: XCTestCase {
         XCTAssertEqual(Holders.present([s("zellij"), s("tmux"), s("codex-app")], order: order), ["codex-app", "tmux", "zellij"])
         XCTAssertEqual(Holders.present([], order: order), [])
         XCTAssertEqual(Holders.present([s("tmux"), s("herdr")], order: []), ["herdr", "tmux"], "none known: by name")
+    }
+
+    @MainActor func testGroupKeysKeepHoldersAndDemoApart() {
+        var tui = s("herdr"), gui = s("herdr-gui")
+        tui.space = "w1"
+        gui.space = "w1"
+        let keys = SessionsView.groups([tui, gui], demo: false).map(\.key)
+        XCTAssertEqual(keys.first, "space:w1") // Keep old folds.
+        XCTAssertEqual(Set(keys).count, 2)
+        XCTAssertFalse(keys.contains(SessionsView.groups([tui], demo: true)[0].key))
+    }
+
+    @MainActor func testMountingAListCannotEraseItsSavedPosition() {
+        var gesture = SessionPositions.Gesture()
+        XCTAssertFalse(gesture.shouldSave(.idle)) // Before the first layout on a tab switch.
+        XCTAssertFalse(gesture.shouldSave(.animating))
+        XCTAssertFalse(gesture.shouldSave(.idle))
+        XCTAssertFalse(gesture.shouldSave(.interacting))
+        XCTAssertTrue(gesture.shouldSave(.decelerating))
+        XCTAssertTrue(gesture.shouldSave(.idle))
+        XCTAssertFalse(gesture.shouldSave(.idle))
+        XCTAssertFalse(gesture.shouldSave(.interacting))
+        XCTAssertTrue(gesture.shouldSave(.idle))
+    }
+
+    @MainActor func testSessionPositionsFollowSurvivingRowsOnlyOnTheirPage() {
+        let positions = SessionPositions()
+        let herdr = SessionPositions.Page(tab: "herdr", host: "", searching: false)
+        let first = SessionPositions.Row.session("a", "original")
+        let next = SessionPositions.Row.session("b", nil)
+        let group = SessionPositions.Row.group("space:w1")
+        positions.save(herdr, [.init(row: first, offset: 23), .init(row: next, offset: 110), .init(row: group, offset: 0)])
+        XCTAssertEqual(positions.target(herdr, in: [next, first])?.offset, 23)
+        XCTAssertEqual(positions.target(herdr, in: [.session("a", "replacement"), next])?.offset, 110)
+        XCTAssertEqual(positions.target(herdr, in: [group])?.row, group)
+        XCTAssertNil(positions.target(herdr, in: []))
+        XCTAssertNil(positions.target(.init(tab: "recent", host: "", searching: false), in: [first]))
+        XCTAssertNil(positions.target(.init(tab: "herdr", host: "mac", searching: false), in: [first]))
+        XCTAssertNil(positions.target(.init(tab: "herdr", host: "", searching: true), in: [first]))
+        let a = SessionPositions.Row.session("a", "original", group: "space:w1")
+        let b = SessionPositions.Row.session("b", nil, group: "space:w1")
+        positions.save(herdr, [.init(row: a, offset: 23), .init(row: b, offset: 110)])
+        XCTAssertEqual(positions.target(herdr, in: [first, group, b])?.row, b)
+        XCTAssertEqual(positions.target(herdr, in: [first, group])?.row, group)
+        positions.save(herdr, [])
+        XCTAssertNil(positions.target(herdr, in: [first]))
     }
 
     @MainActor func testTheTabShownFallsBackToRecent() {
@@ -1088,5 +1189,94 @@ final class HoldersTests: XCTestCase {
     func testHiddenRoundTrips() {
         XCTAssertEqual(Holders.hidden(Holders.raw(["tmux", "herdr"])), ["tmux", "herdr"])
         XCTAssertEqual(Holders.hidden(""), [])
+    }
+
+    func testTabRowWidthsStretchWhenTheyFitAndScrollWhenTheyOverflow() {
+        // Equal widths when every tab fits comfortably in an equal slot.
+        XCTAssertEqual(TabRowLayout.widths(natural: [80, 100], available: 354, spacing: 4), [175, 175])
+        // Total fits, but one tab exceeds an equal slot (85.5): keep natural widths plus leftover space.
+        let stretched = TabRowLayout.widths(natural: [80, 110, 70, 60], available: 354, spacing: 4)
+        XCTAssertEqual(stretched, [85.5, 115.5, 75.5, 65.5])
+        XCTAssertEqual(stretched.reduce(0, +) + 12, 354, accuracy: 0.001)
+        // Overflows the viewport: keep each tab's natural width for horizontal scrolling.
+        let many: [CGFloat] = [84, 104, 108, 79, 69]
+        XCTAssertEqual(TabRowLayout.widths(natural: many, available: 354, spacing: 4), many)
+        XCTAssertEqual(TabRowLayout.widths(natural: many, available: 0, spacing: 4), many)
+        XCTAssertEqual(TabRowLayout.widths(natural: [], available: 354, spacing: 4), [])
+    }
+
+    #if DEBUG
+    @MainActor func testConnectionRetryClearsLostAndReconnects() {
+        let conn = Connection(askForPush: false)
+        conn.pretendOnline()
+        conn.pretendLost()
+        conn.markLostForTest()
+        XCTAssertTrue(conn.macLost)
+        conn.retry()
+        XCTAssertFalse(conn.macLost)
+        if case .connecting = conn.state {} else { XCTFail("expected connecting, got \(conn.state)") }
+        conn.markLostForTest()
+        conn.disconnect()
+        XCTAssertFalse(conn.macLost)
+    }
+    #endif
+
+    @MainActor func testConnectionWakeHandlesColdLaunchBackgroundLaunchAndResume() {
+        let now = Date()
+        // Normal cold foreground launch: does not mark away or interrupt the initial dial.
+        let cold = Connection(askForPush: false)
+        XCTAssertFalse(cold.wake(now: now))
+        // Launched in background (no didEnterBackground) and opened later: treated as away.
+        let bgLaunch = Connection(askForPush: false)
+        XCTAssertTrue(bgLaunch.wake(now: now.addingTimeInterval(10)))
+        // Quick switcher (<3s) vs long background (>3s).
+        cold.didEnterBackground()
+        XCTAssertFalse(cold.wake(now: Date().addingTimeInterval(1)))
+        cold.didEnterBackground()
+        XCTAssertTrue(cold.wake(now: Date().addingTimeInterval(10)))
+    }
+
+    @MainActor func testSessionTabsStretchScrollAndTagSegments() {
+        let view = TabsScrollView(frame: CGRect(x: 0, y: 0, width: 402, height: TabsScrollView.totalHeight))
+        let few = [
+            SessionTabItem(value: "recent", title: "Recent", accessibilityID: "tab-recent"),
+            SessionTabItem(value: "herdr", title: "Herdr", accessibilityID: "tab-herdr"),
+        ]
+        view.update(items: few, selection: "recent", animated: false)
+        view.layoutIfNeeded()
+        XCTAssertFalse(view.isScrollEnabled, "two tabs fit and should not scroll")
+        XCTAssertFalse(view.delaysContentTouches, "two tabs should activate the lens without delay")
+
+        let many = [
+            SessionTabItem(value: "recent", title: "Recent", accessibilityID: "tab-recent"),
+            SessionTabItem(value: "herdr", title: "Herdr TUI", accessibilityID: "tab-herdr"),
+            SessionTabItem(value: "herdr-gui", title: "Herdr GUI", accessibilityID: "tab-herdr-gui"),
+            SessionTabItem(value: "codex-app", title: "Codex", accessibilityID: "tab-codex-app"),
+            SessionTabItem(value: "tmux", title: "tmux", accessibilityID: "tab-tmux"),
+        ]
+        view.update(items: many, selection: "herdr-gui", animated: false)
+        view.layoutIfNeeded()
+        XCTAssertTrue(view.isScrollEnabled, "five tabs should scroll horizontally")
+        XCTAssertTrue(view.delaysContentTouches, "overflowing tabs should let immediate swipes scroll")
+
+        func orderedIDs(in root: UIView) -> [String] {
+            var found: [(CGFloat, String)] = []
+            func walk(_ v: UIView) {
+                if let id = v.accessibilityIdentifier, id.hasPrefix("tab-") {
+                    found.append((v.convert(v.bounds, to: root).minX, id))
+                }
+                for sub in v.subviews { walk(sub) }
+            }
+            walk(root)
+            return found.sorted { $0.0 < $1.0 }.map(\.1)
+        }
+        XCTAssertEqual(orderedIDs(in: view), many.map(\.accessibilityID))
+
+        // Scrolling right while overflowing, then shrinking back to two tabs, must reset offset.
+        view.contentOffset.x = 60
+        view.update(items: few, selection: "recent", animated: false)
+        view.layoutIfNeeded()
+        XCTAssertFalse(view.isScrollEnabled)
+        XCTAssertEqual(view.contentOffset.x, -TabsScrollView.horizontalInset, accuracy: 0.5)
     }
 }

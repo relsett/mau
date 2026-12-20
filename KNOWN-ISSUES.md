@@ -123,6 +123,12 @@ the desk or on the phone. Keeping such names on the host would hide a later desk
 - Seen: by design since the fix for Herdr 0.9 tabs reading "1" on the phone.
 - Code: `host/src/sessions.rs` (`herdr_default_label`).
 
+### A Herdr GUI session renamed on the phone keeps its tab's name in the app
+The core has no tab names (they are the app's), so the name stays in Mau; the app's own
+`tab.rename` works only through its window's socket.
+- Seen: by design in the first Herdr GUI support, 2026-12-14.
+- Code: `host/src/server.rs` (`rename`).
+
 ## Server
 
 ### A host the phone left keeps its place on the relay license

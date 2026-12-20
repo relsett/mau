@@ -60,15 +60,51 @@ private struct BottomBar: View {
                     StatusCard(store: store, status: status, plan: PlanCard.shows(store.meta?.plan) ? store.meta?.plan : nil)
                         .transition(Self.card)
                 }
-                if status == .blocked, let form = store.form, !form.questions.isEmpty {
-                    FormCard(store: store, form: form)
-                        .transition(Self.card)
-                } else if status == .blocked && !store.choices.isEmpty {
-                    QuestionCard(store: store, cap: questionCap)
+                let hasForm = status == .blocked && store.form?.questions.isEmpty == false
+                if hasForm, let form = store.form {
+                    // Keep FormCard mounted during checkQuestion so a half-written answer survives,
+                    // but collapse its height so no transparent dead zone sits over the chat.
+                    FormCard(store: store, form: form, cap: questionCap)
+                        .disabled(store.checkQuestion)
+                        .accessibilityHidden(store.checkQuestion)
+                        .opacity(store.checkQuestion ? 0 : 1)
+                        .frame(height: store.checkQuestion ? 0 : nil)
+                        .clipped()
+                        .allowsHitTesting(!store.checkQuestion)
                         .transition(Self.card)
                 }
+                if store.checkQuestion {
+                    Loader(size: 18)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .glass(in: Capsule())
+                        .transition(Self.card)
+                } else if !hasForm && status == .blocked && !store.choices.isEmpty {
+                    QuestionCard(store: store, cap: questionCap)
+                        .transition(Self.card)
+                } else if !hasForm && status == .blocked && agent == "agy" && !store.gone {
+                    Text("Check on your computer.")
+                        .font(.callout)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .glass(in: Capsule())
+                        .accessibilityIdentifier("check-computer")
+                        .transition(Self.card)
+                } else if !hasForm && store.questionClosed {
+                    Text("No answer needed.")
+                        .font(.callout)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .glass(in: Capsule())
+                        .accessibilityIdentifier("question-closed")
+                        .transition(Self.card)
+                        .task {
+                            try? await Task.sleep(for: .seconds(4))
+                            store.questionClosed = false
+                        }
+                }
                 Composer(store: store, agent: agent)
-                    .disabled(store.gone)
+                    .disabled(store.gone || store.checkQuestion || (agent == "agy" && status == .blocked))
             }
         }
         .padding(.horizontal, 12)
@@ -80,8 +116,11 @@ private struct BottomBar: View {
         .animation(.snappy(duration: 0.3), value: Shape(
             status: StatusCard.shows(store, status),
             plan: !Self.planInWorkingLine(store, status) && PlanCard.shows(store.meta?.plan),
-            question: status == .blocked && (store.form != nil || !store.choices.isEmpty),
-            changes: status != .working && !store.changes.isEmpty))
+            question: status == .blocked && (store.form?.questions.isEmpty == false || !store.choices.isEmpty),
+            changes: status != .working && !store.changes.isEmpty,
+            checkQuestion: store.checkQuestion,
+            checkComputer: status == .blocked && store.form?.questions.isEmpty != false && agent == "agy" && !store.gone,
+            questionClosed: store.questionClosed))
     }
 
     private static let card = AnyTransition.move(edge: .bottom).combined(with: .opacity)
@@ -97,6 +136,9 @@ private struct BottomBar: View {
         var plan: Bool
         var question: Bool
         var changes: Bool
+        var checkQuestion: Bool
+        var checkComputer: Bool
+        var questionClosed: Bool
     }
 }
 

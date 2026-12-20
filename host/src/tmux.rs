@@ -116,6 +116,11 @@ impl Tmux {
         self.run(&["kill-pane", "-t", pane]).await.map(|_| ())
     }
 
+    /// tmux is there to start a session in.
+    pub async fn installed(&self) -> bool {
+        self.run(&["-V"]).await.is_ok()
+    }
+
     pub async fn session_exists(&self, name: &str) -> bool {
         self.run(&["has-session", "-t", &format!("={name}")]).await.is_ok()
     }

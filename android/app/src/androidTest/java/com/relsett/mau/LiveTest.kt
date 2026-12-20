@@ -47,16 +47,24 @@ class LiveTest {
         assumeTrue(ticket != null && folder != null)
         val dir = folder!!
         val file = args.getString("file")!!
-        val route = Routes.newSession(folder = dir)
+        val route = Routes.newSession(folder = dir, holder = "herdr")
         var id: String? = null
         try {
             Ui.launch("MAU_TICKET" to ticket!!, "MAU_OPEN_ROUTE" to route).use {
                 val m = model("MAU_OPEN_ROUTE" to route)
-                compose.waitFor("folder-row", Format.folder(dir), ms = 30_000)
+                compose.waitFor("folder", Format.folder(dir), ms = 30_000)
                 compose.waitFor("model", ms = 20_000)
+                // In a Herdr: a space of its own, not a tab in one that is there; the folder stays the one asked for.
+                if (runCatching { compose.waitFor("space", ms = 20_000) }.isSuccess) {
+                    compose.tag("space").performScrollTo().performClick()
+                    val made = Ui.string(R.string.new_workspace)
+                    compose.waitFor("place-row", made)
+                    compose.onNode(hasTestTag("place-row") and (hasText(made) or hasAnyDescendant(hasText(made))), useUnmergedTree = true).performScrollTo().performClick()
+                    compose.waitFor("space-name")
+                    compose.waitFor("folder", Format.folder(dir))
+                }
                 Shots.take("live-new-session")
                 val before = m.sessions.value.map { it.id }.toSet()
-                compose.tag("prompt").performScrollTo().performTextInput("The report is at $file")
                 compose.tag("start").performClick()
                 // Its screen opens at once, and it is in the list under its own id.
                 try {
@@ -70,7 +78,11 @@ class LiveTest {
                         .joinToString { it.config.getOrElseNullable(androidx.compose.ui.semantics.SemanticsProperties.Text) { null }?.joinToString().orEmpty() }
                     throw AssertionError("no session: $said", e)
                 }
-                // The agent named it: the computer hands it over.
+                // Its first message is typed in the session; the agent names the file: the computer hands it over.
+                compose.waitFor("composer", ms = 30_000)
+                compose.tag("composer").performTextInput("The report is at $file")
+                compose.waitFor("send")
+                compose.tag("send").performClick()
                 val started = id!!
                 compose.waitUntil(30_000) { runBlocking(Dispatchers.IO) { runCatching { m.backend.fileInfo(file, started) }.isSuccess } }
             }

@@ -14,7 +14,13 @@ final class DemoBackend: Backend {
         self.list = list
     }
 
-    func watch(_ store: SessionStore) -> Watcher? { nil }
+    func watch(_ store: SessionStore) -> Watcher? {
+        #if DEBUG
+        // MAU_DEMO_MANY: a row above the open chat disappears while the list is away.
+        if store.id.hasPrefix("demo:many"), store.id != "demo:many1" { list.remove("demo:many1") }
+        #endif
+        return nil
+    }
 
     /// As the Mac does it: it confirms at once, and the transcript has the message a moment later.
     func send(_ text: String, to session: String, sentMs: Int64) async throws {
@@ -47,7 +53,7 @@ final class DemoBackend: Backend {
         try await self.key(key, in: session)
     }
 
-    func answerForm(_ answers: [FormAnswer], in session: String) async throws {
+    func answerForm(_ answers: [FormAnswer], requestId: String?, in session: String) async throws {
         try await key("1", in: session)
     }
 
@@ -88,7 +94,11 @@ final class DemoBackend: Backend {
 
     func capabilities(on host: String?) async throws -> Capabilities { Demo.capabilities }
 
-    func spaces() async throws -> [Space] { [Space(id: "w1", name: "Mau", number: 1), Space(id: "w2", name: Demo.t("Notes", "Заметки"), number: 2)] }
+    func places() async throws -> Places {
+        Places(spaces: [Space(id: "w1", name: "Mau", number: 1, holder: "herdr", folder: "/Users/me/src/mau"),
+                        Space(id: "w2", name: Demo.t("Notes", "Заметки"), number: 2, holder: "herdr", folder: "/Users/me/notes")],
+               starts: ["herdr", "tmux"], makes: ["herdr"])
+    }
     func dir(_ path: String) async throws -> Dir { Dir(path: path.isEmpty ? "/Users/me" : path, children: ["notes", "src"]) }
 
     func recent() async throws -> [PastSession] {
@@ -101,7 +111,7 @@ final class DemoBackend: Backend {
         ]
     }
 
-    func newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, host: String?) async throws -> String {
+    func newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, holder: String?, spaceName: String?, host: String?) async throws -> String {
         let id = "demo:\(UUID().uuidString.prefix(4))"
         if agent == "codex-app" {
             let now = AppModel.nowMs
@@ -200,7 +210,7 @@ final class DemoBackend: Backend {
                     FormOption(label: "Android", description: ""),
                     FormOption(label: "Web", description: ""),
                 ]),
-            ])
+            ], requestId: env["MAU_DEMO_AGY"] == "1" ? "test-request" : nil)
         }
         // MAU_DEMO_BURST=1: four messages arrive at once in "demo:2" two seconds in.
         if env["MAU_DEMO_BURST"] == "1" {
@@ -318,10 +328,10 @@ enum Demo {
                 agent("omp", [], switchModel: "/switch {}", idleOnly: true, effort: "/effort {}", compact: false,
                       commands: ["/compact", "/clear", "/new", "/model", "/switch", "/effort", "/plan"]),
             ],
-            holders: named("holder", ["herdr", "codex-app", "tmux"]),
+            holders: named("holder", ["herdr", "herdr-gui", "codex-app", "tmux"]),
             words: [
                 "en": ["agent.claude": "Claude", "agent.codex": "Codex", "agent.codex-app": "Codex app", "agent.omp": "Oh My Pi",
-                       "holder.herdr": "Herdr", "holder.codex-app": "Codex", "holder.tmux": "tmux",
+                       "holder.herdr": "Herdr", "holder.herdr-gui": "Herdr GUI", "holder.codex-app": "Codex", "holder.tmux": "tmux",
                        "mode.default": "Ask", "mode.acceptEdits": "Edits", "mode.plan": "Plan", "mode.auto": "Auto",
                        "effort.low": "Low", "effort.medium": "Medium", "effort.high": "High", "effort.max": "Max"],
                 "ru": ["mode.default": "Спрашивать", "mode.acceptEdits": "Правки", "mode.plan": "План", "mode.auto": "Авто",
@@ -404,8 +414,14 @@ enum Demo {
             info("demo:10", "codex", t("Trip packing list", "Список вещей в поездку"), "/Users/me/notes", .idle, 900_000_000),
             info("demo:9", "claude", t("✳ Pricing page copy", "✳ Текст страницы с ценами"), "/Users/me/src/website", .idle, 10_000_000, seen: false),
         ]
+        if ProcessInfo.processInfo.environment["MAU_DEMO_MANY"] == "1" {
+            for n in 1...30 {
+                list.append(info("demo:many\(n)", "claude", "Notes #\(n)", "/Users/me/src/mau", .idle, 30_000_000 + Int64(n) * 1000))
+            }
+        }
         // Two holders for the tests of their tabs (MAU_DEMO_TMUX): tmux's sessions, by its own.
-        if ProcessInfo.processInfo.environment["MAU_DEMO_TMUX"] == "1" {
+        let allHolders = ProcessInfo.processInfo.environment["MAU_DEMO_HOLDERS"] == "1"
+        if ProcessInfo.processInfo.environment["MAU_DEMO_TMUX"] == "1" || allHolders {
             func tmux(_ id: String, _ title: String, _ cwd: String, _ session: String, _ order: UInt32, _ ago: Int64) -> SessionInfo {
                 SessionInfo(id: id, backend: "tmux", agent: "claude", title: title, cwd: cwd, status: .idle,
                             activityMs: now - ago, hasChat: true, lastMessageMs: now - ago, lastReplyMs: now - ago,
@@ -414,6 +430,19 @@ enum Demo {
             }
             list += [tmux("demo:t1", "✳ Nightly backup script", "/Users/me/ops", "ops", 1, 600_000),
                      tmux("demo:t2", "✳ Disk usage report", "/Users/me/ops/reports", "ops", 1, 1_200_000)]
+        }
+        // All four holders besides Recent (MAU_DEMO_HOLDERS), to exercise horizontal tab scrolling.
+        if allHolders {
+            list += [
+                SessionInfo(id: "demo:g1", backend: "herdr-gui", agent: "claude", title: "✳ Desktop window layout",
+                            cwd: "/Users/me/src/mau", status: .idle, activityMs: now - 500_000, hasChat: true,
+                            lastMessageMs: now - 500_000, lastReplyMs: now - 500_000, seenMs: now, group: "Desktop",
+                            space: "gui1", spaceOrder: 0),
+                SessionInfo(id: "demo:c1", backend: "codex-app", agent: "codex", title: "Codex thread review",
+                            cwd: "/Users/me/src/mau", status: .idle, activityMs: now - 700_000, hasChat: true,
+                            lastMessageMs: now - 700_000, lastReplyMs: now - 700_000, seenMs: now, group: "mau",
+                            space: nil, spaceOrder: 0),
+            ]
         }
         func msg(_ i: UInt64, _ role: Role, _ text: String) -> ChatItem {
             ChatItem(idx: i, role: role, text: text, detail: nil, atMs: at, tool: nil, clipped: false)
@@ -531,6 +560,20 @@ enum Demo {
         ]
         var seeds = ["demo:1": first, "demo:2": second, "demo:3": third, "demo:11": pi, "demo:1#toolu_demo": sub]
         #if DEBUG
+        if ProcessInfo.processInfo.environment["MAU_DEMO_AGY"] == "1",
+           let i = list.firstIndex(where: { $0.id == "demo:1" }) {
+            list[i].agent = "agy"
+            seeds["demo:1"]?.choices = []
+            seeds["demo:1"]?.question = nil
+        }
+        if ProcessInfo.processInfo.environment["MAU_DEMO_PEER"] == "1" {
+            let next = UInt64(seeds["demo:1"]?.items.count ?? 0)
+            seeds["demo:1"]?.items.append(ChatItem(idx: next, role: .user, text: t("DONE [03-dynamic-packages]: Report ready.", "DONE [03-dynamic-packages]: Отчёт готов."),
+                                                   detail: nil, atMs: at, tool: nil, clipped: false, from: "t77"))
+            seeds["demo:1"]?.choices = []
+            seeds["demo:1"]?.question = nil
+            seeds["demo:1"]?.status = .idle
+        }
         // MAU_DEMO_LONG=1: "Relay reconnect backoff" has a long chat (scrolling checks).
         if ProcessInfo.processInfo.environment["MAU_DEMO_LONG"] == "1" { seeds["demo:4"] = long(now) }
         // MAU_DEMO_ITEMS=<file>: a real chat (the host's items as JSON) in "Relay reconnect
@@ -581,7 +624,7 @@ enum Demo {
                      output: t["output"] as? String, agent: t["agent"] as? String, files: t["files"] as? [String] ?? [])
             }
             return ChatItem(idx: idx, role: role, text: text, detail: d["detail"] as? String,
-                            atMs: d["at_ms"] as? Int64 ?? 0, tool: tool, clipped: d["clipped"] as? Bool ?? false)
+                            atMs: d["at_ms"] as? Int64 ?? 0, tool: tool, clipped: d["clipped"] as? Bool ?? false, from: d["from"] as? String)
         }
     }
 

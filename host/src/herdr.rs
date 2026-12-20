@@ -1,7 +1,7 @@
 //! Herdr backend over its socket API (newline-delimited JSON: {id, method, params} →
 //! {id, result} | {id, error}). Herdr already tracks agents, their state and session ids.
 
-use std::{path::PathBuf, time::Duration};
+use std::{collections::HashSet, path::PathBuf, sync::{Arc, Mutex}, time::Duration};
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
@@ -16,7 +16,7 @@ pub const NEW_SPACE: &str = "new";
 /// For the shell of a pane opened for an agent: oh-my-zsh asks whether to update as the shell
 /// starts, every time until answered, and would take the first letter Herdr types as the
 /// answer. The shells you open yourself still ask.
-fn shell_env() -> Value {
+pub(crate) fn shell_env() -> Value {
     json!({"DISABLE_AUTO_UPDATE": "true"})
 }
 
@@ -25,6 +25,7 @@ pub struct Herdr {
     pub socket: PathBuf,
     /// How long a started agent has to show up in front of its pane's shell.
     pub launch_wait: Duration,
+    answering: Arc<Mutex<HashSet<String>>>,
 }
 
 /// How a start typed into a pane's shell went.
@@ -62,11 +63,29 @@ pub struct Agent {
     pub space_number: u32,
 }
 
+/// A split tab can follow either pane's title as focus moves. Don't mistake the
+/// other agent's title for a manual rename of this pane.
+fn tab_label(tab: &Value, pane: &Value, agents: &[Value]) -> String {
+    let label = tab["label"].as_str().unwrap_or_default();
+    // The pane's optional name below can replace its terminal title. Don't let
+    // a copy of the launch command on the tab take precedence over that name.
+    if pane["agent"] == "agy" && pane["terminal_title_stripped"] == label && label.starts_with("agy ") {
+        return String::new();
+    }
+    if tab["pane_count"].as_u64().unwrap_or(0) > 1 && agents.iter().any(|other| {
+        other["tab_id"] == pane["tab_id"] && other["pane_id"] != pane["pane_id"]
+            && (other["terminal_title_stripped"] == label || other["name"] == label)
+    }) {
+        return String::new();
+    }
+    label.to_string()
+}
+
 impl Default for Herdr {
     fn default() -> Self {
         let home = std::env::var("HOME").unwrap_or_default();
         let socket = std::env::var("HERDR_SOCKET").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(home).join(".config/herdr/herdr.sock"));
-        Herdr { socket, launch_wait: Duration::from_secs(8) }
+        Herdr { socket, launch_wait: Duration::from_secs(8), answering: Default::default() }
     }
 }
 
@@ -77,6 +96,37 @@ fn timeout(method: &str) -> Duration {
         "agent.start" | "workspace.create" | "tab.create" => Duration::from_secs(60),
         "agent.prompt" => Duration::from_secs(10),
         _ => Duration::from_secs(2),
+    }
+}
+
+pub(crate) const CODEX_REPLY: &str = "<send_user_message_question_reply>";
+
+/// The last › is Codex's composer. Earlier ones can be messages in the chat.
+pub(crate) fn codex_answer_in_input(screen: &str) -> bool {
+    // A long reply wraps. Stop at the gap before the footer, which can quote the
+    // opening message of this thread, including the very same tag.
+    let mut input = String::new();
+    let mut reading = false;
+    for line in screen.lines().map(str::trim) {
+        if line.starts_with('›') {
+            input.clear();
+            reading = true;
+        } else if line.is_empty() {
+            reading = false;
+        }
+        if reading {
+            input.push_str(line);
+        }
+    }
+    input.contains(CODEX_REPLY)
+}
+
+/// Keep another request from pasting into the same pane before Enter, even from a second phone.
+struct Answering<'a>(&'a Herdr, &'a str);
+
+impl Drop for Answering<'_> {
+    fn drop(&mut self) {
+        self.0.answering.lock().unwrap().remove(self.1);
     }
 }
 
@@ -126,7 +176,7 @@ impl Herdr {
                     })
                     .map(|(a, tab, space)| Agent {
                         tab_id: s(a, "tab_id"),
-                        tab_label: s(&tab, "label"),
+                        tab_label: tab_label(&tab, a, list),
                         space_id: s(a, "workspace_id"),
                         space_label: s(&space, "label"),
                         space_number: space.get("number").and_then(Value::as_u64).unwrap_or(0) as u32,
@@ -135,7 +185,11 @@ impl Herdr {
                         agent: s(a, "agent"),
                         status: s(a, "agent_status"),
                         cwd: s(a, "cwd"),
-                        title: s(a, "terminal_title_stripped"),
+                        title: if a["agent"] == "agy" && !s(a, "name").is_empty() {
+                            s(a, "name")
+                        } else {
+                            s(a, "terminal_title_stripped")
+                        },
                         session: a.pointer("/agent_session/value").and_then(Value::as_str).map(String::from),
                         focused: a.get("focused").and_then(Value::as_bool).unwrap_or(false),
                     })
@@ -175,22 +229,38 @@ impl Herdr {
                 Err(e) => return Err(e),
             }
         }
+        self.paste(pane, text, submit.then_some(Duration::from_millis(60))).await
+    }
+
+    async fn paste(&self, pane: &str, text: &str, enter_after: Option<Duration>) -> Result<()> {
         if !text.is_empty() {
             self.call("pane.send_text", json!({"pane_id": pane, "text": text})).await?;
         }
-        if submit {
-            tokio::time::sleep(Duration::from_millis(60)).await;
-            self.call("pane.send_keys", json!({"pane_id": pane, "keys": ["Enter"]})).await?;
+        if let Some(wait) = enter_after {
+            tokio::time::sleep(wait).await;
+            self.key(pane, "Enter").await?;
         }
         Ok(())
     }
 
-    /// Types into the pane and presses Enter, whatever Herdr thinks of the agent: Codex with
-    /// an open question reads as blocked, yet what it waits for is a message.
+    /// Codex with an open question reads as blocked to Herdr, yet it waits for a message.
     pub async fn type_in(&self, pane: &str, text: &str) -> Result<()> {
-        self.call("pane.send_text", json!({"pane_id": pane, "text": text})).await?;
-        tokio::time::sleep(Duration::from_millis(60)).await;
-        self.call("pane.send_keys", json!({"pane_id": pane, "keys": ["Enter"]})).await.map(|_| ())
+        anyhow::ensure!(self.answering.lock().unwrap().insert(pane.to_string()), "An answer is already being sent.");
+        let _answering = Answering(self, pane);
+        // A previous attempt can still be in the box. Neither append to it nor submit
+        // whatever else the user may have typed there.
+        const UNSENT: &str = "Check the unsent answer in Codex.";
+        anyhow::ensure!(!codex_answer_in_input(&self.read(pane, 80, false).await?), UNSENT);
+        // At 60 ms Codex 0.177 can still take Enter as a newline in the paste.
+        self.paste(pane, text, Some(Duration::from_millis(350))).await?;
+        // Let it redraw. Never press Enter a second time on the user's behalf.
+        if text.starts_with(CODEX_REPLY) {
+            tokio::time::sleep(Duration::from_millis(350)).await;
+            if let Ok(screen) = self.read(pane, 80, false).await {
+                anyhow::ensure!(!codex_answer_in_input(&screen), UNSENT);
+            }
+        }
+        Ok(())
     }
 
     /// Ctrl+U `times` over, in one call.
@@ -225,18 +295,25 @@ impl Herdr {
         self.call("tab.rename", json!({"tab_id": tab, "label": label})).await.map(|_| ())
     }
 
-    /// The spaces (workspaces) in sidebar order.
+    /// The spaces (workspaces) in sidebar order, each with the folder its agents work in.
     pub async fn spaces(&self) -> Vec<mau_core::proto::Space> {
-        let Ok(v) = self.call("workspace.list", json!({})).await else { return vec![] };
+        let (list, agents) = tokio::join!(self.call("workspace.list", json!({})), self.agents());
+        let Ok(v) = list else { return vec![] };
+        let agents = agents.unwrap_or_default();
         let mut list: Vec<_> = v
             .get("workspaces")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-            .map(|w| mau_core::proto::Space {
-                id: w.get("workspace_id").and_then(Value::as_str).unwrap_or_default().to_string(),
-                name: w.get("label").and_then(Value::as_str).unwrap_or_default().to_string(),
-                number: w.get("number").and_then(Value::as_u64).unwrap_or(0) as u32,
+            .map(|w| {
+                let id = w.get("workspace_id").and_then(Value::as_str).unwrap_or_default().to_string();
+                mau_core::proto::Space {
+                    folder: common_folder(agents.iter().filter(|a| a.space_id == id).map(|a| a.cwd.as_str())),
+                    id,
+                    name: w.get("label").and_then(Value::as_str).unwrap_or_default().to_string(),
+                    number: w.get("number").and_then(Value::as_u64).unwrap_or(0) as u32,
+                    holder: Some(crate::sessions::Backend::Herdr.name().into()),
+                }
             })
             .filter(|s| !s.id.is_empty())
             .collect();
@@ -244,10 +321,11 @@ impl Herdr {
         list
     }
 
-    /// Opens a tab in `space`, or in the space that already works in `cwd` (or a new one),
-    /// starts the agent there and returns its pane id. The tab has no label of its own, so
-    /// Herdr names it after the agent's title, like a tab opened by hand.
-    pub async fn new_session(&self, agent: &str, cwd: &str, name: &str, args: Vec<String>, space: Option<String>) -> Result<String> {
+    /// Opens a tab in `space`, or in the space that already works in `cwd` (or a new one,
+    /// called `space_name`, else after its folder), starts the agent there and returns its
+    /// pane id. The tab has no label of its own, so Herdr names it after the agent's title,
+    /// like a tab opened by hand.
+    pub async fn new_session(&self, agent: &str, cwd: &str, name: &str, args: Vec<String>, space: Option<String>, space_name: Option<String>) -> Result<String> {
         let workspace = match space {
             // The phone asked for a space of its own.
             Some(s) if s == NEW_SPACE => None,
@@ -260,7 +338,8 @@ impl Herdr {
                 v.pointer("/tab/tab_id").and_then(Value::as_str).map(String::from)
             }
             None => {
-                let label = std::path::Path::new(cwd).file_name().and_then(|s| s.to_str()).unwrap_or("mau");
+                let named = space_name.as_deref().map(str::trim).filter(|n| !n.is_empty());
+                let label = named.or_else(|| std::path::Path::new(cwd).file_name().and_then(|s| s.to_str())).unwrap_or("mau");
                 let v = self.call("workspace.create", json!({"cwd": cwd, "label": label, "env": shell_env()})).await?;
                 v.pointer("/workspace/active_tab_id").and_then(Value::as_str).map(String::from)
             }
@@ -295,7 +374,7 @@ impl Herdr {
             Launch::Eaten { said, shell } => (said, shell),
         };
         let typed = match command_line(&shell, agent, args) {
-            Some(line) => self.type_in(pane_id, &line).await.is_ok(),
+            Some(line) => self.paste(pane_id, &line, Some(Duration::from_millis(60))).await.is_ok(),
             None => false,
         };
         if typed {
@@ -358,6 +437,19 @@ impl Herdr {
     }
 }
 
+/// The folder most of a space's agents work in; the first of them when it is a tie.
+fn common_folder<'a>(folders: impl Iterator<Item = &'a str>) -> Option<String> {
+    let mut seen: Vec<(&str, usize)> = vec![];
+    for f in folders.filter(|f| !f.is_empty()) {
+        match seen.iter_mut().find(|(known, _)| *known == f) {
+            Some((_, n)) => *n += 1,
+            None => seen.push((f, 1)),
+        }
+    }
+    // `max_by_key` keeps the last of equals: the first wins when looked at from the end.
+    seen.into_iter().rev().max_by_key(|(_, n)| *n).map(|(f, _)| f.to_string())
+}
+
 /// A shell's word that it ran the agent's name without its first letters: "zsh: command not
 /// found: odex", "bash: laude: command not found", "fish: Unknown command: odex".
 fn eaten_line(line: &str, agent: &str) -> bool {
@@ -384,7 +476,6 @@ fn command_line(shell: &str, agent: &str, args: &[String]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Arc, Mutex};
     use tokio::net::UnixListener;
 
     /// How the fake pane's shell takes what is typed into it.
@@ -392,6 +483,10 @@ mod tests {
     enum Shell {
         /// It runs the agent.
         Runs,
+        /// A form answer already sits in the Codex composer.
+        Unsent,
+        /// Codex took Enter as a newline.
+        Newline,
         /// A question as it starts takes the first letter of the first command; then it runs.
         EatsFirst,
         /// It never runs the agent ("odex", then its own error).
@@ -449,7 +544,7 @@ mod tests {
                         calls.iter().filter(|(m, _)| m == "agent.start" || m == "pane.send_text").count()
                     };
                     let running = match shell {
-                        Shell::Runs => typed >= 1,
+                        Shell::Runs | Shell::Unsent | Shell::Newline => typed >= 1,
                         Shell::EatsFirst => typed >= 2,
                         Shell::Never | Shell::Old | Shell::Busy => false,
                     };
@@ -459,6 +554,11 @@ mod tests {
                         _ => 0,
                     };
                     let screen: String = (0..eaten).map(|_| "% odex -- hi\nzsh: command not found: odex\n").collect::<String>() + "% \n";
+                    let screen = if matches!(shell, Shell::Unsent) || (matches!(shell, Shell::Newline) && typed > 0) {
+                        "› <send_user_message_question_reply>[]</send_user_message_question_reply>"
+                    } else {
+                        &screen
+                    };
                     let reply = match method.as_str() {
                         "agent.list" => json!({"result": {"agents": [{"pane_id": "w1:p1", "workspace_id": "w1", "cwd": "/x"}]}}),
                         "tab.list" | "workspace.list" => json!({"result": {}}),
@@ -481,17 +581,70 @@ mod tests {
                 });
             }
         });
-        Fake { herdr: Herdr { socket: socket.clone(), launch_wait: Duration::from_millis(600) }, calls, socket }
+        Fake { herdr: Herdr { socket: socket.clone(), launch_wait: Duration::from_millis(600), answering: Default::default() }, calls, socket }
     }
 
     fn hi() -> Vec<String> {
         vec!["--".into(), "hi".into()]
     }
 
+    #[test]
+    fn split_tabs_keep_each_agents_title() {
+        let agents = [
+            json!({"tab_id":"t1","pane_id":"p1","terminal_title_stripped":"Checkout"}),
+            json!({"tab_id":"t1","pane_id":"p2","agent":"agy","name":"research","terminal_title_stripped":"agy --add-dir /app"}),
+            json!({"tab_id":"t2","pane_id":"p3","terminal_title_stripped":"Team"}),
+        ];
+        let label = |title: &str, pane: usize| tab_label(&json!({"label":title,"pane_count":2}), &agents[pane], &agents);
+        assert_eq!(label("agy --add-dir /app", 1), "");
+        assert_eq!(label("Checkout", 1), "");
+        assert_eq!(label("research", 0), "");
+        assert_eq!(label("Team", 1), "Team");
+        assert_eq!(label("Team", 0), "Team");
+    }
+
+    #[test]
+    fn only_a_reply_still_in_the_composer_blocks_another() {
+        let reply = "› <send_user_message_question_reply>[{}]</send_user_message_question_reply>";
+        assert!(codex_answer_in_input(&format!("{reply}\n  More text\n  ? for shortcuts")));
+        assert!(codex_answer_in_input("› Draft <send_user_message_\n  question_reply>[]"));
+        assert!(!codex_answer_in_input(&format!("{reply}\n• Working\n› Ask Codex to do anything")));
+        assert!(!codex_answer_in_input(&format!("› Ask Codex to do anything\n\n  model · {CODEX_REPLY}…")));
+    }
+
+    #[tokio::test]
+    async fn codex_gets_one_enter_after_the_paste() {
+        let reply = "<send_user_message_question_reply>[]</send_user_message_question_reply>";
+        for shell in [Shell::Runs, Shell::Newline] {
+            let f = fake(shell);
+            let result = f.herdr.type_in("w1:p1", reply).await;
+            assert_eq!(result.is_ok(), matches!(shell, Shell::Runs));
+            assert_eq!(f.params("pane.send_text"), [json!({"pane_id": "w1:p1", "text": reply})]);
+            assert_eq!(f.params("pane.send_keys"), [json!({"pane_id": "w1:p1", "keys": ["Enter"]})]);
+        }
+    }
+
+    #[tokio::test]
+    async fn simultaneous_answers_cannot_share_a_paste() {
+        let f = fake(Shell::Runs);
+        let other = f.herdr.clone();
+        let (one, two) = tokio::join!(f.herdr.type_in("w1:p1", "Tea"), other.type_in("w1:p1", "Coffee"));
+        assert_ne!(one.is_ok(), two.is_ok());
+        assert_eq!((f.count("pane.send_text"), f.count("pane.send_keys")), (1, 1));
+        assert!(f.herdr.answering.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_unsent_reply_is_left_for_the_user() {
+        let f = fake(Shell::Unsent);
+        assert!(f.herdr.type_in("w1:p1", "Coffee").await.is_err());
+        assert_eq!((f.count("pane.send_text"), f.count("pane.send_keys")), (0, 0));
+    }
+
     #[tokio::test]
     async fn an_agent_whose_first_letter_the_shell_ate_is_typed_again() {
         let f = fake(Shell::EatsFirst);
-        assert_eq!(f.herdr.new_session("codex", "/y", "y-1", hi(), None).await.unwrap(), "w2:p1");
+        assert_eq!(f.herdr.new_session("codex", "/y", "y-1", hi(), None, None).await.unwrap(), "w2:p1");
         assert_eq!(f.count("agent.start"), 1);
         assert_eq!(f.params("pane.send_text"), [json!({"pane_id": "w2:p1", "text": "codex '--' 'hi'"})]);
         // The agent's shell asks nothing as it starts (see `shell_env`).
@@ -502,15 +655,31 @@ mod tests {
     async fn an_agent_that_starts_is_left_alone() {
         // In the space that already works in the folder: a tab there.
         let f = fake(Shell::Runs);
-        assert_eq!(f.herdr.new_session("codex", "/x", "x-1", hi(), None).await.unwrap(), "w1:p2");
+        assert_eq!(f.herdr.new_session("codex", "/x", "x-1", hi(), None, None).await.unwrap(), "w1:p2");
         assert_eq!(f.params("tab.create")[0]["env"]["DISABLE_AUTO_UPDATE"], "true");
         assert_eq!((f.count("agent.start"), f.count("pane.send_text"), f.count("pane.close")), (1, 0, 0));
     }
 
     #[tokio::test]
+    async fn a_new_space_takes_its_name_or_its_folders() {
+        for (name, label) in [(Some(" returns "), "returns"), (Some("  "), "y"), (None, "y")] {
+            let f = fake(Shell::Runs);
+            f.herdr.new_session("codex", "/x/y", "y-1", hi(), Some(NEW_SPACE.into()), name.map(String::from)).await.unwrap();
+            assert_eq!(f.params("workspace.create")[0]["label"], label);
+        }
+    }
+
+    #[test]
+    fn a_space_works_where_most_of_its_agents_do() {
+        assert_eq!(common_folder(["/a", "/b", "/b", ""].into_iter()).as_deref(), Some("/b"));
+        assert_eq!(common_folder(["/a", "/b"].into_iter()).as_deref(), Some("/a"));
+        assert_eq!(common_folder([""].into_iter()), None);
+    }
+
+    #[tokio::test]
     async fn an_agent_that_never_runs_is_an_error_and_its_pane_goes() {
         let f = fake(Shell::Never);
-        let e = f.herdr.new_session("codex", "/y", "y-1", hi(), None).await.unwrap_err();
+        let e = f.herdr.new_session("codex", "/y", "y-1", hi(), None, None).await.unwrap_err();
         assert_eq!(e.to_string(), "codex did not start: zsh: command not found: odex");
         assert_eq!((f.count("pane.send_text"), f.count("pane.close")), (1, 1));
     }
@@ -519,7 +688,7 @@ mod tests {
     async fn when_herdr_cannot_say_nothing_is_typed_again() {
         for shell in [Shell::Old, Shell::Busy] {
             let f = fake(shell);
-            assert_eq!(f.herdr.new_session("codex", "/y", "y-1", hi(), None).await.unwrap(), "w2:p1");
+            assert_eq!(f.herdr.new_session("codex", "/y", "y-1", hi(), None, None).await.unwrap(), "w2:p1");
             assert_eq!((f.count("agent.start"), f.count("pane.send_text")), (1, 0));
         }
     }

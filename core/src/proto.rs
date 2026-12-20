@@ -138,6 +138,10 @@ pub struct ChatItem {
     /// `detail` or the tool output was cut short; `Request::Item` has the rest.
     #[serde(default)]
     pub clipped: bool,
+    /// Who sent the message when it came from another terminal (`<hc from="t77">…</hc>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[uniffi(default = None)]
+    pub from: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, uniffi::Record)]
@@ -193,6 +197,28 @@ pub struct Space {
     pub name: String,
     /// Its place in Herdr's sidebar (1 = top).
     pub number: u32,
+    /// The holder it is in (`SessionInfo::backend`: "herdr", "herdr-gui"); None from hosts
+    /// before it, whose spaces are all Herdr TUI's.
+    #[serde(default)]
+    pub holder: Option<String>,
+    /// The folder its sessions work in (most of them, in Herdr TUI); None when it has none,
+    /// and from hosts before it.
+    #[serde(default)]
+    pub folder: Option<String>,
+}
+
+/// Where New Session can open an agent on the computer now.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, uniffi::Record)]
+pub struct Places {
+    pub spaces: Vec<Space>,
+    /// The holders it can start in now, in the list's order ("herdr", "herdr-gui", "tmux"; the
+    /// Codex app is an agent of `Capabilities`); None from hosts before it, which pick one
+    /// themselves.
+    pub starts: Option<Vec<String>>,
+    /// The holders a new space can be made in now (`NewSession::space` "new"): Herdr TUI
+    /// running, Herdr GUI with its window open; None from hosts before it, where only Herdr
+    /// TUI makes one.
+    pub makes: Option<Vec<String>>,
 }
 
 /// One folder on the Mac and the folders in it, for picking where a session runs.
@@ -371,6 +397,10 @@ pub struct BgTask {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, uniffi::Record)]
 pub struct QuestionForm {
     pub questions: Vec<FormQuestion>,
+    /// Identifies a particular pending request, even if the agent asks the same thing twice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[uniffi(default = None)]
+    pub request_id: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, uniffi::Record)]
@@ -471,11 +501,18 @@ pub enum Request {
         /// `AgentModel::id` to start with; None = the agent's own default.
         #[serde(default)]
         model: Option<String>,
+        /// The holder to open it in (`Places::starts`); None = the host picks, as before.
+        #[serde(default)]
+        holder: Option<String>,
+        /// The name of the space made for it (`space` "new"); None = called after its folder.
+        #[serde(default)]
+        space_name: Option<String>,
     },
     /// Conversations on the Mac that no pane runs: `Reply::Recent`.
     Recent,
     Folders,
-    /// Herdr's spaces in sidebar order: `Reply::Spaces` (empty without Herdr).
+    /// Herdr's spaces in sidebar order, and the holders a session can start in:
+    /// `Reply::Spaces` (no spaces without Herdr).
     Spaces,
     /// The models each agent can start with: `Reply::AgentModels`. Kept for older apps:
     /// `Capabilities` has them too.
@@ -501,7 +538,12 @@ pub enum Request {
     /// `question` (an answer from a notification may arrive late).
     Answer { id: String, key: String, question: Option<String> },
     /// Fills in the agent's question form, one answer per question, and submits it.
-    AnswerForm { id: String, answers: Vec<FormAnswer> },
+    AnswerForm {
+        id: String,
+        answers: Vec<FormAnswer>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
+    },
     /// A Live Activity token: `start` = the app's push-to-start token, otherwise the update
     /// token of the activity that is running.
     RegisterLive {
@@ -576,7 +618,15 @@ pub enum Reply {
     Output { text: String },
     Completions { items: Vec<Completion> },
     Recent { list: Vec<PastSession> },
-    Spaces { list: Vec<Space> },
+    Spaces {
+        list: Vec<Space>,
+        /// `Places::starts`; hosts before it leave it out.
+        #[serde(default)]
+        starts: Option<Vec<String>>,
+        /// `Places::makes`; hosts before it leave it out.
+        #[serde(default)]
+        makes: Option<Vec<String>>,
+    },
     AgentModels { list: Vec<AgentModel> },
     Capabilities { capabilities: Capabilities },
     Dir { dir: Dir },
@@ -721,6 +771,39 @@ mod tests {
     }
 
     #[test]
+    fn old_forms_have_no_request_id() {
+        let old = r#"{"AnswerForm":{"id":"a","answers":[]}}"#;
+        let req: Request = serde_json::from_str(old).unwrap();
+        assert!(matches!(req, Request::AnswerForm { request_id: None, .. }));
+        assert_eq!(serde_json::to_string(&req).unwrap(), old);
+        let form: QuestionForm = serde_json::from_str(r#"{"questions":[]}"#).unwrap();
+        assert_eq!(form.request_id, None);
+        let tagged = QuestionForm { request_id: Some("two".into()), ..form };
+        assert_eq!(serde_json::from_value::<QuestionForm>(serde_json::to_value(&tagged).unwrap()).unwrap(), tagged);
+    }
+
+    #[test]
+    fn places_are_optional_both_ways() {
+        // A host from before: spaces without a holder, no starts; the app lets it pick.
+        let old = r#"{"Spaces":{"list":[{"id":"w1","name":"mau","number":1}]}}"#;
+        let Reply::Spaces { list, starts, makes } = serde_json::from_str(old).unwrap() else { panic!() };
+        assert_eq!((list[0].holder.as_deref(), list[0].folder.as_deref(), starts, makes), (None, None, None, None));
+        // An older app reads a newer host's reply and sends what a newer host reads.
+        let new = Reply::Spaces { list: vec![Space { id: "s".into(), name: "mau".into(), number: 2, holder: Some("herdr-gui".into()), folder: Some("/a".into()) }], starts: Some(vec!["herdr-gui".into()]), makes: Some(vec![]) };
+        let mut v = serde_json::to_value(&new).unwrap();
+        assert_eq!(serde_json::from_value::<Reply>(v.clone()).unwrap(), new);
+        for field in ["holder", "folder"] {
+            v["Spaces"]["list"][0].as_object_mut().unwrap().remove(field);
+        }
+        for field in ["starts", "makes"] {
+            v["Spaces"].as_object_mut().unwrap().remove(field);
+        }
+        assert!(serde_json::from_value::<Reply>(v).is_ok());
+        let req: Request = serde_json::from_str(r#"{"NewSession":{"agent":"claude","cwd":"/a","prompt":null}}"#).unwrap();
+        assert!(matches!(req, Request::NewSession { holder: None, space_name: None, .. }));
+    }
+
+    #[test]
     fn capabilities_read_with_fields_left_out() {
         // A later host may add fields; one that leaves some out still reads.
         let c: Capabilities = serde_json::from_str(r#"{"agents":[{"id":"x","name":"agent.x","later":1}],"more":true}"#).unwrap();
@@ -729,5 +812,20 @@ mod tests {
         let json = capabilities_to_json(c.clone());
         assert_eq!(capabilities_from_json(json), Some(c));
         assert_eq!(capabilities_from_json("not json".into()), None);
+    }
+
+    #[test]
+    fn chat_item_from_is_optional_both_ways() {
+        let old = r#"{"idx":0,"role":"User","text":"hi","detail":null,"at_ms":1}"#;
+        let item: ChatItem = serde_json::from_str(old).unwrap();
+        assert_eq!(item.from, None);
+        assert!(!serde_json::to_string(&item).unwrap().contains("from"));
+        let peer = ChatItem { from: Some("t77".into()), ..item };
+        let json = serde_json::to_string(&peer).unwrap();
+        let back: ChatItem = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.from.as_deref(), Some("t77"));
+        let mut v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        v.as_object_mut().unwrap().insert("unknown_later".into(), 1.into());
+        assert!(serde_json::from_value::<ChatItem>(v).is_ok());
     }
 }

@@ -135,6 +135,7 @@ async fn e2e_tmux_fake_agent() {
     unsafe {
         std::env::set_var("MAU_AGENT_COMMAND", fake_agent());
         std::env::set_var("MAU_CLAUDE_PROJECTS", dir.join("projects"));
+        std::env::set_var("MAU_AGY_HOME", dir.join("agy"));
         std::env::set_var("MAU_CLAUDE_AGENTS_DIR", dir.join("agents"));
         std::env::set_var("FAKE_WRITE_DELAY", "0.3");
         std::env::set_var("MAU_CLAUDE_STATUS", dir.join("status"));
@@ -152,7 +153,7 @@ async fn e2e_tmux_fake_agent() {
     let secret = iroh::SecretKey::from_bytes(&bytes);
     let config = dir.join("config");
     let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(config.clone()).secret().unwrap(), None);
-    let router = crate::start(secret, crate::BindIp::Any, Backends { tmux: tmux.clone(), herdr: None, codex_app: None }, config.clone()).await.unwrap();
+    let router = crate::start(secret, crate::BindIp::Any, Backends { tmux: tmux.clone(), herdr: None, herdr_gui: None, codex_app: None }, config.clone()).await.unwrap();
 
     let app = Arc::new(App::default());
     let mau = Mau::new(ticket.clone(), None, None, None, vec![], app.clone()).unwrap();
@@ -284,13 +285,13 @@ async fn e2e_tmux_fake_agent() {
     assert!(mau.answer(id.clone(), "1".into(), None).await.is_err(), "one key cannot answer a form");
     use mau_core::proto::FormAnswer;
     let answers = vec![FormAnswer { picks: vec![], text: Some("Teal, please".into()) }, FormAnswer { picks: vec![1, 3], text: None }];
-    mau.answer_form(id.clone(), answers).await.unwrap();
+    mau.answer_form(id.clone(), answers, None).await.unwrap();
     until("form answered", 10, || view.has(Role::Assistant, "FORM: Color=Teal, please; Sizes=S, L")).await;
     until("form gone", 5, || view.form.lock().unwrap().is_none() && view.status() == Some(Status::Idle)).await;
     mau.send(id.clone(), "form".into(), true, now_ms()).await.unwrap();
     until("form again", 10, || view.form.lock().unwrap().is_some()).await;
     let answers = vec![FormAnswer { picks: vec![2], text: None }, FormAnswer { picks: vec![2], text: None }];
-    mau.answer_form(id.clone(), answers).await.unwrap();
+    mau.answer_form(id.clone(), answers, None).await.unwrap();
     until("picked", 10, || view.has(Role::Assistant, "FORM: Color=Blue; Sizes=M")).await;
 
     // Your own name for the session.
@@ -394,7 +395,7 @@ async fn e2e_tmux_fake_agent() {
     // Past conversations: the fake's own transcript is not "past" while its pane runs.
     let past = mau.recent().await.unwrap();
     assert!(past.iter().all(|p| !id.is_empty() && p.title != "hello"), "an open session is listed as past");
-    let new_id = mau.new_session("claude".into(), dir.to_str().unwrap().into(), None, None, None, None).await.unwrap();
+    let new_id = mau.new_session("claude".into(), dir.to_str().unwrap().into(), None, None, None, None, None, None).await.unwrap();
     assert!(new_id.starts_with("tmux:%"), "{new_id}");
     on_screen("new session ready", 20, &tmux, &new_id, "FAKE READY").await;
     mau.close(new_id.clone()).await.unwrap();
@@ -429,7 +430,7 @@ async fn live_watch() {
     let dir = std::env::temp_dir().join("mau-live");
     std::fs::create_dir_all(&dir).unwrap();
     let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(dir.clone()).secret().unwrap(), None);
-    let backends = Backends { tmux: Tmux::default(), herdr: Some(crate::herdr::Herdr::default()), codex_app: None };
+    let backends = Backends { tmux: Tmux::default(), herdr: Some(crate::herdr::Herdr::default()), herdr_gui: None, codex_app: None };
     let router = crate::start(secret, crate::BindIp::Any, backends, dir.clone()).await.unwrap();
     let app = Arc::new(App::default());
     let mau = Mau::new(ticket.clone(), None, None, None, vec![], app.clone()).unwrap();
@@ -461,12 +462,12 @@ async fn live_stop_then_send() {
     std::fs::create_dir_all(&dir).unwrap();
     let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(dir.clone()).secret().unwrap(), None);
     let herdr = crate::herdr::Herdr::default();
-    let backends = Backends { tmux: Tmux::default(), herdr: Some(herdr.clone()), codex_app: None };
+    let backends = Backends { tmux: Tmux::default(), herdr: Some(herdr.clone()), herdr_gui: None, codex_app: None };
     let router = crate::start(secret, crate::BindIp::Any, backends, dir.clone()).await.unwrap();
     let app = Arc::new(App::default());
     let mau = Mau::new(ticket.clone(), None, None, None, vec![], app.clone()).unwrap();
     until("online", 30, || *app.online.lock().unwrap()).await;
-    let id = mau.new_session(agent.clone(), cwd, None, None, None, None).await.unwrap();
+    let id = mau.new_session(agent.clone(), cwd, None, None, None, None, None, None).await.unwrap();
     let pane = id.trim_start_matches("herdr:").to_string();
     let view = Arc::new(View::default());
     let _w = mau.watch(id.clone(), 0, None, view.clone());
@@ -499,6 +500,110 @@ async fn live_stop_then_send() {
     r.unwrap();
 }
 
+/// A session in Herdr's desktop app, as the phone uses one: started in the app's space, listed
+/// under its own holder, a message and its reply, words typed without Enter, then closed (its
+/// terminal gone from the core). With `MAU_LIVE_NEW_SPACE=<name>` it starts in a space of its
+/// own, made by the app's window under that name (the window must be open), and the space goes
+/// with it. Needs the app's core running:
+/// `MAU_LIVE_CWD=~/mau-sandbox/run1 cargo test -p mau-host live_herdr_gui -- --ignored --nocapture`
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn live_herdr_gui() {
+    let agent = std::env::var("MAU_LIVE_AGENT").unwrap_or_else(|_| "claude".into());
+    let cwd = std::env::var("MAU_LIVE_CWD").expect("MAU_LIVE_CWD");
+    let mut bytes = [0u8; 32];
+    crate::getrandom(&mut bytes).unwrap();
+    let secret = iroh::SecretKey::from_bytes(&bytes);
+    let dir = std::env::temp_dir().join("mau-live");
+    std::fs::create_dir_all(&dir).unwrap();
+    let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(dir.clone()).secret().unwrap(), None);
+    let core = crate::herdr_core::HerdrCore::default();
+    assert!(core.running().await, "herdr-core is not running");
+    let backends = Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None, herdr_gui: Some(core.clone()), codex_app: None };
+    let router = crate::start(secret, crate::BindIp::Any, backends, dir.clone()).await.unwrap();
+    let app = Arc::new(App::default());
+    let mau = Mau::new(ticket.clone(), None, None, None, vec![], app.clone()).unwrap();
+    until("online", 30, || *app.online.lock().unwrap()).await;
+    // New Session's places: the app's spaces under their holder, which it can start in.
+    let places = mau.places().await.unwrap();
+    assert!(places.starts.as_ref().is_some_and(|s| s.iter().any(|h| h == "herdr-gui")), "{places:?}");
+    assert!(!places.spaces.is_empty() && places.spaces.iter().all(|s| s.holder.as_deref() == Some("herdr-gui")), "{places:?}");
+    let new_space = std::env::var("MAU_LIVE_NEW_SPACE").ok();
+    let made = |name: &str| {
+        let core = core.clone();
+        let name = name.to_string();
+        async move { core.layout().await.spaces.into_iter().find(|s| s.name == name).map(|s| s.id) }
+    };
+    if let Some(name) = &new_space {
+        assert!(places.makes.as_ref().is_some_and(|m| m.iter().any(|h| h == "herdr-gui")), "{places:?}");
+        assert!(made(name).await.is_none(), "a space called {name} is there already");
+    }
+    let id = mau
+        .new_session(agent.clone(), cwd.clone(), None, None, new_space.as_ref().map(|_| "new".into()), None, Some("herdr-gui".into()), new_space.clone())
+        .await
+        .unwrap();
+    assert!(id.starts_with("herdr-gui:t"), "{id}");
+    let space = match &new_space {
+        Some(name) => made(name).await,
+        None => None,
+    };
+    let address = id.trim_start_matches("herdr-gui:").to_string();
+    let view = Arc::new(View::default());
+    let _w = mau.watch(id.clone(), 0, None, view.clone());
+    let next = "Reply with the single word OK";
+    let run = async {
+        reached("listed under Herdr GUI", 20, || app.sessions.lock().unwrap().iter().any(|s| s.id == id && s.backend == "herdr-gui" && s.holder_group.is_some())).await?;
+        if let Some(name) = &new_space {
+            let space = space.clone().ok_or_else(|| format!("no space called {name}"))?;
+            let listed = app.sessions.lock().unwrap().iter().find(|s| s.id == id).and_then(|s| s.space.clone());
+            if listed.as_deref() != Some(space.as_str()) {
+                return Err(format!("the session is in {listed:?}, not in the new space {space}"));
+            }
+            let folder = mau.places().await.map_err(|e| e.to_string())?.spaces.into_iter().find(|s| s.id == space).and_then(|s| s.folder);
+            if folder.as_deref() != Some(cwd.as_str()) {
+                return Err(format!("the new space works in {folder:?}"));
+            }
+        }
+        reached("idle", 30, || view.status() == Some(Status::Idle)).await?;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        mau.send(id.clone(), next.into(), true, now_ms()).await.map_err(|e| e.to_string())?;
+        reached("the message in the chat", 30, || view.has(Role::User, next)).await?;
+        reached("the reply", 60, || view.has(Role::Assistant, "OK")).await?;
+        reached("idle again", 30, || view.status() == Some(Status::Idle)).await?;
+        // Typed and left in the box: capitals and Cyrillic too.
+        mau.send(id.clone(), "Draft Черновик".into(), false, now_ms()).await.map_err(|e| e.to_string())?;
+        let started = Instant::now();
+        let mut screen = String::new();
+        while !screen.contains("Draft Черновик") {
+            if started.elapsed() > Duration::from_secs(5) {
+                return Err(format!("the draft is not in the box:\n{screen}"));
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            screen = core.read(&address, 0).await.map_err(|e| e.to_string())?;
+        }
+        eprintln!("  ok after {:.1}s: the draft in the box", started.elapsed().as_secs_f64());
+        mau.key(id.clone(), "Escape".into()).await.map_err(|e| e.to_string())?;
+        Ok(())
+    };
+    let r = run.await;
+    mau.close(id.clone()).await.unwrap();
+    let gone = core.call("terminal.get", serde_json::json!({"terminal": address})).await.is_err();
+    // The space made for it goes with its only terminal; one left over is closed here.
+    let mut left = false;
+    if let Some(space) = &space {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        left = core.layout().await.spaces.iter().any(|s| s.id == *space);
+        if left {
+            let _ = core.window(serde_json::json!({"do": "space.close", "args": {"id": space, "confirmed": true}})).await;
+        }
+    }
+    mau.stop();
+    router.shutdown().await.unwrap();
+    r.unwrap();
+    assert!(gone, "its terminal is still in the core");
+    assert!(!left, "the space made for it stayed after its terminal closed");
+}
+
 /// `until` that says it timed out instead of panicking.
 async fn reached(what: &str, secs: u64, mut f: impl FnMut() -> bool) -> Result<(), String> {
     let started = Instant::now();
@@ -526,13 +631,13 @@ async fn live_new_session() {
     let dir = std::env::temp_dir().join("mau-live");
     std::fs::create_dir_all(&dir).unwrap();
     let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(dir.clone()).secret().unwrap(), None);
-    let backends = Backends { tmux: Tmux::default(), herdr: Some(crate::herdr::Herdr::default()), codex_app: None };
+    let backends = Backends { tmux: Tmux::default(), herdr: Some(crate::herdr::Herdr::default()), herdr_gui: None, codex_app: None };
     let router = crate::start(secret, crate::BindIp::Any, backends, dir.clone()).await.unwrap();
     let app = Arc::new(App::default());
     let mau = Mau::new(ticket.clone(), None, None, None, vec![], app.clone()).unwrap();
     until("online", 30, || *app.online.lock().unwrap()).await;
     let started = Instant::now();
-    let r = mau.new_session(agent, cwd, prompt, None, None, None).await;
+    let r = mau.new_session(agent, cwd, prompt, None, None, None, None, None).await;
     eprintln!("new_session in {:.1}s: {r:?}", started.elapsed().as_secs_f64());
     let id = r.unwrap();
     let view = Arc::new(View::default());
@@ -659,7 +764,7 @@ async fn model_over_link() {
     let dir = std::env::temp_dir().join(format!("mau-model-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(dir.clone()).secret().unwrap(), None);
-    let router = crate::start(secret, crate::BindIp::Any, Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None, codex_app: None }, dir.clone()).await.unwrap();
+    let router = crate::start(secret, crate::BindIp::Any, Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None, herdr_gui: None, codex_app: None }, dir.clone()).await.unwrap();
     let app = Arc::new(App::default());
     let mau = Mau::new(ticket.clone(), None, None, None, vec![], app.clone()).unwrap();
     until("online", 30, || *app.online.lock().unwrap()).await;
@@ -742,7 +847,7 @@ async fn a_phone_moves_the_host_to_another_relay() {
     let secret = iroh::SecretKey::from_bytes(&bytes);
     crate::relay::save(&dir, Some(&a.relay())).unwrap();
     let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(dir.clone()).secret().unwrap(), Some(&a.relay()));
-    let host = crate::start(secret, crate::BindIp::Any, Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None, codex_app: None }, dir.clone()).await.unwrap();
+    let host = crate::start(secret, crate::BindIp::Any, Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None, herdr_gui: None, codex_app: None }, dir.clone()).await.unwrap();
 
     // The first phone knows only relay A; the second has B in its list too.
     let app = Arc::new(App::default());
@@ -796,7 +901,7 @@ async fn the_host_falls_back_to_our_second_relay_and_returns() {
     let timing = crate::relay::Timing { down_for: Duration::from_secs(2), check_back: Duration::from_secs(2), back_after: 1 };
     let ours = crate::relay::Ours::fixed(vec![a.relay(), b.relay()], timing);
     let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(dir.clone()).secret().unwrap(), Some(&a.relay()));
-    let backends = Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None, codex_app: None };
+    let backends = Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None, herdr_gui: None, codex_app: None };
     let host = crate::start_on(secret.clone(), crate::BindIp::Any, backends, dir.clone(), ours).await.unwrap();
 
     let app = Arc::new(App::default());
@@ -847,7 +952,7 @@ async fn the_host_goes_down_our_list_and_back() {
     let timing = crate::relay::Timing { down_for: Duration::from_secs(2), check_back: Duration::from_secs(2), back_after: 1 };
     let ours = crate::relay::Ours::fixed(vec![a.relay(), b.relay(), c.relay()], timing);
     let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(dir.clone()).secret().unwrap(), Some(&a.relay()));
-    let backends = Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None, codex_app: None };
+    let backends = Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None, herdr_gui: None, codex_app: None };
     let host = crate::start_on(secret.clone(), crate::BindIp::Any, backends, dir.clone(), ours.clone()).await.unwrap();
     let on = |url: String| move |host: &crate::Host| host_relay(host).is_some_and(|u| u == url);
 
@@ -913,7 +1018,7 @@ async fn the_host_rebinds_on_another_network() {
     let timing = crate::relay::Timing { down_for: Duration::from_secs(2), check_back: Duration::from_secs(2), back_after: 1 };
     let ours = crate::relay::Ours::fixed(vec![a.relay(), b.relay()], timing);
     let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(dir.clone()).secret().unwrap(), Some(&a.relay()));
-    let backends = Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None, codex_app: None };
+    let backends = Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None, herdr_gui: None, codex_app: None };
     let address = Arc::new(Mutex::new(Some(std::net::Ipv4Addr::LOCALHOST)));
     let bind = crate::BindIp::Lookup({
         let address = address.clone();
@@ -972,7 +1077,7 @@ async fn live_our_second_relay() {
     // A host that listens on the second as if the first were out of reach.
     let ours = crate::relay::Ours::fixed(vec![second.clone()], Default::default());
     let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(dir.clone()).secret().unwrap(), None);
-    let backends = Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None, codex_app: None };
+    let backends = Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None, herdr_gui: None, codex_app: None };
     let host = crate::start_on(secret, crate::BindIp::Any, backends, dir.clone(), ours).await.unwrap();
     let started = Instant::now();
     let app = Arc::new(App::default());
@@ -1029,7 +1134,7 @@ async fn transcribe_over_link() {
     let secret = iroh::SecretKey::from_bytes(&bytes);
     crate::relay::save(&dir, Some(&relay.relay())).unwrap();
     let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(dir.clone()).secret().unwrap(), Some(&relay.relay()));
-    let host = crate::start(secret, crate::BindIp::Any, Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None, codex_app: None }, dir.clone()).await.unwrap();
+    let host = crate::start(secret, crate::BindIp::Any, Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None, herdr_gui: None, codex_app: None }, dir.clone()).await.unwrap();
     let app = Arc::new(App::default());
     let mau = Arc::new(Mau::new(ticket, None, None, None, vec![], app.clone()).unwrap());
     until("online", 30, || *app.online.lock().unwrap()).await;

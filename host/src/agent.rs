@@ -21,6 +21,8 @@ pub enum FormInput {
     /// Oh My Pi: one question, a list with the cursor on its first option and
     /// "Other (type your own)" last.
     Cursor,
+    /// Antigravity shows each page on screen and submits on the last Enter.
+    Agy,
 }
 
 /// Where an agent's "/" commands come from besides its built-in ones.
@@ -37,6 +39,7 @@ impl Kind {
             Kind::Claude => FormInput::Keys,
             Kind::Codex => FormInput::Message,
             Kind::Omp => FormInput::Cursor,
+            Kind::Agy => FormInput::Agy,
         }
     }
 
@@ -55,7 +58,7 @@ impl Kind {
         match self {
             Kind::Claude => Some("❯"),
             Kind::Omp => Some("╰─"),
-            Kind::Codex => None,
+            Kind::Codex | Kind::Agy => None,
         }
     }
 
@@ -67,11 +70,12 @@ impl Kind {
 
     /// The arguments that pick a past conversation up. The id comes from the phone and goes
     /// on the agent's command line: only one of the agent's own shape gets there (Claude's
-    /// session ids and Codex's thread ids are both UUIDs), so it can never be an option.
+    /// session ids, Codex thread ids and Antigravity conversation ids are UUIDs).
     pub fn resume_args(self, id: &str) -> anyhow::Result<Vec<String>> {
         let word = match self {
             Kind::Claude => "--resume",
             Kind::Codex => "resume",
+            Kind::Agy => "--conversation",
             Kind::Omp => return Ok(vec![]),
         };
         anyhow::ensure!(is_uuid(id), "not a session id: {id}");
@@ -84,6 +88,7 @@ impl Kind {
             Kind::Claude => CLAUDE,
             Kind::Codex => CODEX,
             Kind::Omp => OMP,
+            Kind::Agy => AGY,
         }
     }
 
@@ -95,6 +100,7 @@ impl Kind {
                 skills: vec![project.join(".claude/skills"), home.join(".claude/skills")],
             },
             Kind::Codex => CommandSources { markdown: vec![(home.join(".codex/prompts"), "prompts:")], skills: vec![] },
+            Kind::Agy => CommandSources { markdown: vec![], skills: vec![] },
             Kind::Omp => CommandSources { markdown: vec![], skills: vec![project.join(".omp/skills"), home.join(".omp/agent/skills")] },
         }
     }
@@ -139,6 +145,14 @@ impl Kind {
                 compact: Some("/compact".into()),
                 ..base
             },
+            // Antigravity lists each effort as a separate model selector.
+            Kind::Agy => AgentSpec {
+                switch_model: Some("/model {}".into()),
+                idle_only: true,
+                efforts: vec![],
+                compact: Some("/compact".into()),
+                ..base
+            },
             // Oh My Pi's `/model` always opens its menu; `/switch` takes a model by name.
             Kind::Omp => AgentSpec { switch_model: Some("/switch {}".into()), idle_only: true, effort_command: Some("/effort {}".into()), ..base },
         }
@@ -177,6 +191,14 @@ const CODEX: &[(&str, &str)] = &[
     ("mention", "Mention a file"),
 ];
 
+const AGY: &[(&str, &str)] = &[
+    ("compact", "Compact the conversation"),
+    ("model", "Switch the model"),
+    ("clear", "Start a new conversation"),
+    ("effort", "Set the reasoning effort"),
+    ("btw", "Ask a side question"),
+];
+
 const OMP: &[(&str, &str)] = &[
     ("compact", "Compact the session context"),
     ("clear", "Clear the context, keeping the session"),
@@ -213,7 +235,7 @@ pub fn clear_input_keys(lines: &[String], marker: &str) -> usize {
 const CLEAR_MAX: usize = 81;
 
 /// "8-4-4-4-12" hex digits: a UUID as Claude and Codex write them.
-fn is_uuid(s: &str) -> bool {
+pub(crate) fn is_uuid(s: &str) -> bool {
     s.len() == 36 && s.char_indices().all(|(i, c)| if [8, 13, 18, 23].contains(&i) { c == '-' } else { c.is_ascii_hexdigit() })
 }
 
@@ -226,6 +248,7 @@ mod tests {
         let id = "01a0344d-670c-7730-8f13-ca558a6aefd9";
         assert_eq!(Kind::Claude.resume_args(id).unwrap(), ["--resume", id]);
         assert_eq!(Kind::Codex.resume_args(id).unwrap(), ["resume", id]);
+        assert_eq!(Kind::Agy.resume_args(id).unwrap(), ["--conversation", id]);
         for bad in ["--dangerously-skip-permissions", "-c", "01a0344d-670c-7730-8f13-ca558a6aefd", "a;b", "", "01a0344d_670c-7730-8f13-ca558a6aefd9"] {
             assert!(Kind::Claude.resume_args(bad).is_err(), "{bad}");
             assert!(Kind::Codex.resume_args(bad).is_err(), "{bad}");

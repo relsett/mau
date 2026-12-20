@@ -126,12 +126,30 @@ final class MauUITests: XCTestCase {
         XCTAssertTrue(app.buttons["choice-1"].waitForNonExistence(timeout: 10), "choices still shown")
     }
 
+    func test4a_antigravityFromHost() {
+        let plus = app.buttons["new-session"]
+        XCTAssertTrue(plus.waitForExistence(timeout: long))
+        plus.tap()
+        let agent = app.buttons["agent-agy"]
+        XCTAssertTrue(agent.waitForExistence(timeout: long))
+        XCTAssertEqual(agent.label, "Antigravity")
+        agent.tap()
+        XCTAssertTrue(agent.isSelected)
+        XCTAssertTrue(app.buttons["start"].exists)
+        app.buttons["agent-claude"].tap()
+        app.buttons["Cancel"].firstMatch.tap()
+    }
+
     func test4_newSessionListsFolders() {
         let plus = app.buttons["new-session"]
         XCTAssertTrue(plus.waitForExistence(timeout: long))
         plus.tap()
-        XCTAssertTrue(element("folder-row").waitForExistence(timeout: long), "no folders")
+        let folder = element("folder")
+        XCTAssertTrue(folder.waitForExistence(timeout: long), "no folder")
         XCTAssertTrue(app.buttons["start"].exists)
+        folder.tap()
+        XCTAssertTrue(element("folder-row").waitForExistence(timeout: long), "no folders")
+        app.navigationBars.buttons.firstMatch.tap()
         app.buttons["Cancel"].firstMatch.tap()
     }
 
@@ -140,6 +158,9 @@ final class MauUITests: XCTestCase {
         let plus = app.buttons["new-session"]
         XCTAssertTrue(plus.waitForExistence(timeout: long))
         plus.tap()
+        let folder = element("folder")
+        XCTAssertTrue(folder.waitForExistence(timeout: long), "no folder")
+        folder.tap()
         let other = element("other-folder")
         XCTAssertTrue(other.waitForExistence(timeout: long), "no Other row")
         other.tap()
@@ -149,9 +170,13 @@ final class MauUITests: XCTestCase {
         row.tap()
         XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: long), "did not go into \(name)")
         app.buttons["choose-folder"].tap()
+        XCTAssertTrue(app.buttons["start"].waitForExistence(timeout: 5), "Choose did not come back to the new session")
+        XCTAssertTrue("\(folder.label) \(folder.value as? String ?? "")".contains(name), "\(name) is not the folder: \(folder.label)")
+        folder.tap()
         let picked = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'folder-row' AND label BEGINSWITH %@", name)).firstMatch
         XCTAssertTrue(picked.waitForExistence(timeout: 5), "\(name) is not among the folders")
         XCTAssertTrue(picked.isSelected, "\(name) is not chosen")
+        app.navigationBars.buttons.firstMatch.tap()
         app.buttons["Cancel"].firstMatch.tap()
     }
 
@@ -289,9 +314,7 @@ final class MauUITests: XCTestCase {
         // A new session, closed again.
         let before = Set(app.descendants(matching: .any).matching(identifier: "session-row").allElementsBoundByIndex.compactMap { $0.value as? String })
         app.buttons["new-session"].tap()
-        let folder = element("folder-row")
-        XCTAssertTrue(folder.waitForExistence(timeout: long))
-        folder.tap()
+        XCTAssertTrue(element("folder").waitForExistence(timeout: long))
         app.buttons["start"].tap()
         XCTAssertTrue(composer.waitForExistence(timeout: long), "new session did not open")
         app.navigationBars.buttons.element(boundBy: 0).tap()
@@ -716,19 +739,18 @@ final class MauUITests: XCTestCase {
         XCTAssertTrue(last.waitForExistence(timeout: 3), "the burst did not finish coming in")
     }
 
-    /// A session started from the phone shows its first message and the reply right away,
-    /// without leaving and coming back.
+    /// A session started from the phone opens at once, and its first message, typed there
+    /// like any other, shows with its reply without leaving and coming back.
     func test26_newSessionShowsFirstMessage() {
         let plus = app.buttons["new-session"]
         XCTAssertTrue(plus.waitForExistence(timeout: long))
         plus.tap()
-        XCTAssertTrue(element("folder-row").waitForExistence(timeout: long), "no folders")
+        XCTAssertTrue(element("folder").waitForExistence(timeout: long), "no folder")
+        XCTAssertFalse(element("prompt").exists, "New Session still asks for the first message")
         let tag = "first-" + String(UUID().uuidString.prefix(6)).lowercased()
-        let prompt = element("prompt")
-        prompt.tap()
-        prompt.typeText(tag)
         app.buttons["start"].tap()
-        // Your first message is there at once, before the agent has written anything.
+        XCTAssertTrue(composer.waitForExistence(timeout: long), "the new session did not open")
+        send(tag)
         XCTAssertTrue(text(containing: tag).waitForExistence(timeout: 3), "the first message is not shown at once")
         if !text(containing: "ECHO: \(tag)").waitForExistence(timeout: long) {
             let shot = XCTAttachment(screenshot: app.screenshot())
@@ -893,10 +915,9 @@ final class MauUITests: XCTestCase {
         back()
         mark("new-session")
         app.buttons["new-session"].tap()
-        XCTAssertTrue(element("folder-row").waitForExistence(timeout: long))
-        let prompt = element("prompt")
-        prompt.tap(); prompt.typeText("first in a new session")
+        XCTAssertTrue(element("folder").waitForExistence(timeout: long))
         mark("start"); app.buttons["start"].tap(); sleep(6)
+        mark("first"); self.send("first in a new session"); sleep(6)
         mark("second"); self.send("second in a new session"); sleep(6)
         mark("third"); self.send("third in a new session"); sleep(6)
         back()
@@ -909,6 +930,9 @@ final class MauUITests: XCTestCase {
         let new = element("new-session")
         XCTAssertTrue(new.waitForExistence(timeout: long))
         new.tap()
+        let folder = element("folder")
+        XCTAssertTrue(folder.waitForExistence(timeout: 15), "no folder")
+        folder.tap()
         let other = element("other-folder")
         XCTAssertTrue(other.waitForExistence(timeout: 15), "no Other…")
         other.tap()
@@ -924,10 +948,8 @@ final class MauUITests: XCTestCase {
         XCTAssertTrue(choose.waitForExistence(timeout: 10))
         sleep(2)
         choose.tap()
-        let picked = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "identifier == 'folder-row' AND label CONTAINS %@", name)).firstMatch
-        XCTAssertTrue(picked.waitForExistence(timeout: 5), "Choose did not come back with \(name)")
-        XCTAssertTrue(element("start").exists, "not back on the new session")
+        XCTAssertTrue(element("start").waitForExistence(timeout: 5), "not back on the new session")
+        XCTAssertTrue("\(folder.label) \(folder.value as? String ?? "")".contains(name), "Choose did not come back with \(name): \(folder.label)")
         app.buttons["Cancel"].firstMatch.tap()
     }
 
@@ -981,12 +1003,11 @@ final class MauUITests: XCTestCase {
         // A second session (B), started here: the card that was not there before.
         let before = Set(rows.allElementsBoundByIndex.compactMap { $0.value as? String })
         app.buttons["new-session"].tap()
-        XCTAssertTrue(element("folder-row").waitForExistence(timeout: long), "no folders")
+        XCTAssertTrue(element("folder").waitForExistence(timeout: long), "no folder")
         let tag = token("second")
-        let prompt = element("prompt")
-        prompt.tap()
-        prompt.typeText(tag)
         app.buttons["start"].tap()
+        XCTAssertTrue(composer.waitForExistence(timeout: long), "B did not open")
+        send(tag)
         XCTAssertTrue(text(containing: "ECHO: \(tag)").waitForExistence(timeout: long), "B did not answer")
         app.navigationBars.buttons.element(boundBy: 0).tap()
         var bID = ""
@@ -1095,9 +1116,13 @@ final class MauUITests: XCTestCase {
         let option = app.buttons[name].firstMatch
         XCTAssertTrue(option.waitForExistence(timeout: 5), "\(name) is not among the computers")
         option.tap()
+        let folders = app.descendants(matching: .any).matching(identifier: "folder").firstMatch
+        XCTAssertTrue(folders.waitForExistence(timeout: long), "no Folder row")
+        folders.tap()
         let serverFolder = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier == 'folder-row' AND label CONTAINS 'server-project'")).firstMatch
         XCTAssertTrue(serverFolder.waitForExistence(timeout: long), "the second computer's folders are not offered")
+        app.navigationBars.buttons.firstMatch.tap()
         app.buttons["Cancel"].firstMatch.tap()
         // Settings → Hosts lists it.
         element("menu").tap()

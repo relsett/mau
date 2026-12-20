@@ -1,7 +1,7 @@
 //! mau-host — the Mac side. `install` also links it as `mau`, the name people type.
 //!
 //!   mau-host             serve the phone (and show the pairing QR in a terminal)
-//!   mau claude|codex …    start the agent in tmux (or right here inside tmux/Herdr)
+//!   mau claude|codex|agy …    start the agent in tmux (or right here inside tmux/Herdr)
 //!   mau pair              print the pairing QR and code (good for one phone)
 //!   mau phones            list the paired phones
 //!   mau forget ID         forget a phone (ID: the start of its id, or "all")
@@ -12,12 +12,14 @@
 
 mod agent;
 mod agent_models;
+mod agy;
 mod capabilities;
 mod codex_app;
 mod codex_daemon;
 mod complete;
 mod files;
 mod herdr;
+mod herdr_core;
 mod hooks;
 mod launch;
 mod license;
@@ -54,13 +56,13 @@ async fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let typed = std::env::args().next().is_some_and(|a| a.rsplit('/').next() == Some("mau"));
     // Our relays as last fetched (`serve` keeps them fresh): what is ours, before anything asks.
-    if !matches!(args.first().map(String::as_str), Some("hook" | "claude" | "codex")) {
+    if !matches!(args.first().map(String::as_str), Some("hook" | "claude" | "codex" | "agy")) {
         mau_core::relays::load_cache(&paths::config_dir());
     }
     match args.as_slice() {
         [] if typed => anyhow::bail!(USAGE),
         [] => serve().await,
-        [agent, rest @ ..] if agent == "claude" || agent == "codex" => launch::run(agent, rest),
+        [agent, rest @ ..] if matches!(agent.as_str(), "claude" | "codex" | "agy") => launch::run(agent, rest),
         [cmd] if cmd == "pair" => pair(),
         [cmd] if cmd == "phones" => phones(),
         [cmd, id] if cmd == "forget" => forget(id),
@@ -85,7 +87,7 @@ async fn main() -> Result<()> {
     }
 }
 
-const USAGE: &str = "usage: mau [claude|codex …] | pair | phones | forget ID|all | relay [set URL [--token [-]] | reset] | license | install | uninstall";
+const USAGE: &str = "usage: mau [claude|codex|agy …] | pair | phones | forget ID|all | relay [set URL [--token [-]] | reset] | license | install | uninstall";
 const RELAY_USAGE: &str = "usage: mau relay [set URL [--token [-]] | reset]
   --token alone asks for the token (or reads it from stdin: `… --token - < file`), as does
   MAU_RELAY_TOKEN_INPUT in the environment; `--token T` works too, but shows T to `ps`.";
@@ -849,7 +851,8 @@ async fn serve() -> Result<()> {
     if !files::full_disk_access() {
         eprintln!("no Full Disk Access: files in Documents, Desktop and Downloads won't open on the phone ({FULL_DISK_ACCESS}, add {})", files::exe());
     }
-    // MAU_TMUX_SOCKET / MAU_NO_HERDR: a host that sees only a private tmux server (tests).
+    // MAU_TMUX_SOCKET / MAU_NO_HERDR: a host that sees only a private tmux server (tests);
+    // MAU_NO_HERDR leaves out Herdr TUI and Herdr GUI, MAU_NO_HERDR_GUI only the app.
     let mut backends = local_backends();
     backends.codex_app = match codex_app::CodexApp::start() {
         Ok(app) => app,
@@ -892,6 +895,7 @@ fn local_backends() -> sessions::Backends {
     sessions::Backends {
         tmux: tmux::Tmux { socket: std::env::var("MAU_TMUX_SOCKET").ok() },
         herdr: std::env::var("MAU_NO_HERDR").is_err().then(herdr::Herdr::default),
+        herdr_gui: (std::env::var("MAU_NO_HERDR").is_err() && std::env::var("MAU_NO_HERDR_GUI").is_err()).then(herdr_core::HerdrCore::default),
         codex_app: None,
     }
 }
@@ -922,7 +926,7 @@ async fn list() -> Result<()> {
             ago(i.seen_ms),
             // The end of the name: Codex's rollouts all begin alike, then come the time and the thread.
             s.transcript.as_ref().map_or("-".into(), |(p, _)| {
-                let stem: Vec<char> = p.file_stem().unwrap_or_default().to_string_lossy().chars().collect();
+                let stem: Vec<char> = sessions::transcript_stem(p).chars().collect();
                 stem[stem.len().saturating_sub(12)..].iter().collect::<String>()
             }),
             i.title,

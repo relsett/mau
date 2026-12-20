@@ -11,9 +11,10 @@ import com.relsett.mau.core.Mau
 import com.relsett.mau.core.Dir
 import com.relsett.mau.core.MauException
 import com.relsett.mau.core.PastSession
+import com.relsett.mau.core.QuestionForm
 import com.relsett.mau.core.Relay
 import com.relsett.mau.core.SessionInfo
-import com.relsett.mau.core.Space
+import com.relsett.mau.core.Places
 import com.relsett.mau.core.Standing
 import com.relsett.mau.core.Status
 import com.relsett.mau.core.debugLog
@@ -112,6 +113,7 @@ class AppModel(
         list.extraStorages = { _extras.value.mapNotNull { it.storage } }
         connection.onState = { state ->
             admission(state)
+            pairOutcome(state)
             confirmed(null, state)
             capabilitiesOnline(null, state)
         }
@@ -132,6 +134,7 @@ class AppModel(
 
     fun startDemo() {
         if (_demo.value != null) return
+        Telemetry.shared.paused = true
         // The demo from the pairing screen remembers New Session's choices as the app does.
         val m = demoModel(ru = ru, prefs = prefs)
         m.leaveDemo = { endDemo() }
@@ -142,6 +145,7 @@ class AppModel(
         _demo.value?.close()
         _demo.value = null
         Catalog.shared.demo = null
+        Telemetry.shared.paused = false
     }
 
     /** The demo's texts in Russian when the app runs in Russian. */
@@ -154,10 +158,12 @@ class AppModel(
      * only once it has let this phone in (see `admission`): until then the old ticket and the old
      * computer's data stay, and a refusal goes back to them.
      */
-    fun pair(text: String) {
+    fun pair(text: String, via: Telemetry.PairVia = Telemetry.PairVia.PASTE) {
+        Telemetry.shared.track(Telemetry.Event.PairStarted(via))
         val code = Tickets.parse(text)
         val mac = code?.let { Tickets.host(it.ticket) }
         if (code == null || mac == null) {
+            Telemetry.shared.track(Telemetry.Event.PairFailed(Telemetry.PairFailure.INVALID_CODE))
             pairingError.value = PairingError.NotACode
             return
         }
@@ -166,7 +172,7 @@ class AppModel(
         // from "Add computer" (added as another, it would be listed twice and share its data).
         val isPrimary = mac == list.storage?.mac || mac == connection.ticket.value?.let(Tickets::host)
         if ((addingHost.value && !isPrimary) || _extras.value.any { it.host == mac }) {
-            addHost(ticket, code.name, fromAdd = addingHost.value)
+            addHost(ticket, code.name, fromAdd = addingHost.value, since = System.currentTimeMillis())
             return
         }
         addingHost.value = false
@@ -174,7 +180,11 @@ class AppModel(
         val current = list.storage
         if (current?.mac == mac && switching == null) {
             // The same computer with a new code: its sessions and data are still right.
-            if (!connection.connect(ticket)) return
+            if (!connection.connect(ticket)) {
+                Telemetry.shared.track(Telemetry.Event.PairFailed(Telemetry.PairFailure.INVALID_CODE))
+                return
+            }
+            pairingSince = System.currentTimeMillis()
             repairing.value = false
             keep(ticket)
             return
@@ -202,10 +212,11 @@ class AppModel(
             if (switching != null) {
                 // The identity of the computer switched to until now went: back to the old one.
                 if (current != null && current.mac != back.storage?.mac) letGo(current)
-                rollBack(timeout = false)
+                rollBack(timeout = false, reason = Telemetry.PairFailure.INVALID_CODE)
                 pairingError.value = PairingError.NotACode
                 return
             }
+            Telemetry.shared.track(Telemetry.Event.PairFailed(Telemetry.PairFailure.INVALID_CODE))
             connection.dropNextIdentity()
             list.use(current)
             primaryList = null
@@ -215,6 +226,7 @@ class AppModel(
         // A third code while switching: the computer switched to until now is given up.
         if (switching != null && current != null && current.mac != back.storage?.mac && current.mac != mac) letGo(current)
         switching = if (handOver) back.copy(link = old) else back
+        pairingSince = System.currentTimeMillis()
         repairing.value = false
         switchTimeout?.cancel()
         switchTimeout = scope.launch {
@@ -231,6 +243,25 @@ class AppModel(
 
     private var switching: Switch? = null
     private var switchTimeout: Job? = null
+    /** When the code being paired with was taken: the computer's answer says how pairing went. */
+    private var pairingSince: Long? = null
+
+    private fun pairOutcome(state: ConnState) {
+        val since = pairingSince ?: return
+        if (switching != null) return
+        when (state) {
+            is ConnState.Online -> {
+                pairingSince = null
+                val seconds = (System.currentTimeMillis() - since) / 1000.0
+                Telemetry.shared.track(Telemetry.Event.PairSucceeded(Telemetry.PairTime.of(seconds)))
+            }
+            is ConnState.Unpaired -> {
+                pairingSince = null
+                Telemetry.shared.track(Telemetry.Event.PairFailed(Telemetry.PairFailure.REJECTED))
+            }
+            else -> {}
+        }
+    }
 
     /** The new computer's answer: in (the old computer's data goes, the ticket is kept) or not (back). */
     private fun admission(state: ConnState) {
@@ -256,10 +287,12 @@ class AppModel(
         }
     }
 
-    private fun rollBack(timeout: Boolean) {
+    private fun rollBack(timeout: Boolean, reason: Telemetry.PairFailure = if (timeout) Telemetry.PairFailure.TIMEOUT else Telemetry.PairFailure.REJECTED) {
         val back = switching ?: return
         switchTimeout?.cancel()
         switching = null
+        pairingSince = null
+        Telemetry.shared.track(Telemetry.Event.PairFailed(reason))
         val refused = list.storage
         list.use(back.storage)
         primaryList = null
@@ -322,7 +355,7 @@ class AppModel(
 
     /** The computer scanned last, waiting for it to let the phone in (new: dropped if it does not). */
     /** `fromAdd`: scanned on "Add computer" (not the pairing screen, by a code of one already added). */
-    private data class Pending(val host: String, val new: Boolean, val fromAdd: Boolean)
+    private data class Pending(val host: String, val new: Boolean, val fromAdd: Boolean, val since: Long)
     private var pending: Pending? = null
     private var pendingTimeout: Job? = null
 
@@ -343,6 +376,9 @@ class AppModel(
         val h = _extras.value.firstOrNull { it.host == host }
         _connectingHost.value = null
         if (error != null) {
+            Telemetry.shared.track(
+                Telemetry.Event.PairFailed(if (error == PairingError.NoAnswer) Telemetry.PairFailure.TIMEOUT else Telemetry.PairFailure.REJECTED),
+            )
             if (p.new && h != null) {
                 drop(h)
                 h.forget()
@@ -350,6 +386,8 @@ class AppModel(
             pairingError.value = error
             if (p.fromAdd) addingHost.value = true
         } else {
+            val seconds = (System.currentTimeMillis() - p.since) / 1000.0
+            Telemetry.shared.track(Telemetry.Event.PairSucceeded(Telemetry.PairTime.of(seconds)))
             pairingError.value = null
             // The pairing screen of "Add computer" says so until it closes.
             if (p.fromAdd) connectedHost.value = h?.name?.value
@@ -367,27 +405,27 @@ class AppModel(
     }
 
     /** Adds the computer whose code `ticket` is, besides the primary. One already added pairs again instead. */
-    private fun addHost(ticket: String, name: String?, fromAdd: Boolean) {
+    private fun addHost(ticket: String, name: String?, fromAdd: Boolean, since: Long) {
         val host = Tickets.host(ticket) ?: return
         pairingError.value = null
         _extras.value.firstOrNull { it.host == host }?.let { h ->
             name?.let(h::rename)
-            waitFor(host, h.name.value, new = false, fromAdd)
+            waitFor(host, h.name.value, new = false, fromAdd, since)
             h.connect(ticket)
             saveHosts()
             return
         }
         val h = newExtra(ticket, name ?: platform?.extraName ?: "")
-        waitFor(host, h.name.value, new = true, fromAdd)
+        waitFor(host, h.name.value, new = true, fromAdd, since)
         attach(h)
         saveHosts()
     }
 
     /** The pairing screen stays up, saying it is connecting, until the computer answers. */
-    private fun waitFor(host: String, name: String, new: Boolean, fromAdd: Boolean) {
+    private fun waitFor(host: String, name: String, new: Boolean, fromAdd: Boolean, since: Long) {
         // Another code scanned meanwhile: the one before is given up (it never answered).
         pending?.let { if (it.host != host) giveUp(it) }
-        pending = Pending(host, new, fromAdd)
+        pending = Pending(host, new, fromAdd, since)
         _connectingHost.value = name
         if (fromAdd) addingHost.value = true
         pendingTimeout?.cancel()
@@ -434,6 +472,7 @@ class AppModel(
      * to forget this phone first, so it pushes nothing the phone could no longer open.
      */
     fun forgetHost(h: ExtraHost) {
+        Telemetry.shared.track(Telemetry.Event.MacForgotten)
         val link = h.connection.detach()
         releaseKey(h.connection.storedKey(), h.ticket)
         drop(h)
@@ -472,6 +511,8 @@ class AppModel(
      * let the phone back in.
      */
     fun forget() {
+        Telemetry.shared.track(Telemetry.Event.MacForgotten)
+        pairingSince = null
         switchTimeout?.cancel()
         val back = switching
         if (back != null && back.storage?.mac != list.storage?.mac) back.storage?.let(::letGo)
@@ -509,7 +550,10 @@ class AppModel(
     suspend fun rename(id: String, title: String) = backend.rename(id, title)
 
     /** Closes a session on its computer. Throws what went wrong. */
-    suspend fun close(id: String) = backend.close(id)
+    suspend fun close(id: String) {
+        backend.close(id)
+        Telemetry.shared.track(Telemetry.Event.SessionClosed)
+    }
 
     /** Its computer has not answered for a while: what shows of it may be old. */
     fun lost(id: String): Boolean = link(id).lost.value
@@ -681,7 +725,8 @@ class AppModel(
         false
     }
     /** Herdr's spaces, for opening a new session in one; empty without Herdr. */
-    suspend fun spaces(): List<Space> = orNone { offMain { backend.spaces() } }
+    /** Herdr's spaces and the holders a new session can start in; none of either when the computer does not answer. */
+    suspend fun places(): Places = try { offMain { backend.places() } } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { Places(emptyList(), null, null) }
     /** The folders in `path` on the computer ("" = home). */
     suspend fun dir(path: String): Dir = offMain { backend.dir(path) }
     /** Conversations that can be picked up again. */
@@ -689,11 +734,20 @@ class AppModel(
 
     /**
      * Starts an agent; returns its session's id. `space`: the Herdr space to open it in (null:
-     * where `cwd` already runs). `host`: the computer (null: the primary). It shows in the list
-     * at once, until the computer lists it.
+     * where `cwd` already runs). `holder`: where (`Places.starts`; null: the computer picks).
+     * `spaceName`: the name of the space made for it, when `space` is "new".
+     * `host`: the computer (null: the primary). It shows in the list at once, until the computer
+     * lists it.
      */
-    suspend fun newSession(agent: String, cwd: String, prompt: String?, resume: String? = null, space: String? = null, model: String? = null, host: String? = null): String {
-        val id = offMain { backend.newSession(agent, cwd, prompt, resume, space, model, host) }
+    suspend fun newSession(agent: String, cwd: String, prompt: String?, resume: String? = null, space: String? = null, model: String? = null, holder: String? = null, spaceName: String? = null, host: String? = null): String {
+        val id = offMain { backend.newSession(agent, cwd, prompt, resume, space, model, holder, spaceName, host) }
+        Telemetry.shared.track(
+            Telemetry.Event.SessionCreated(
+                agent = Telemetry.Agent.of(agent),
+                resumed = resume != null,
+                withPrompt = !prompt.isNullOrEmpty(),
+            ),
+        )
         // A new session: what is kept under its id belongs to an earlier one (Herdr gives pane ids out again).
         val store = store(id)
         store.startedAnew()
@@ -764,6 +818,8 @@ class AppModel(
 
     /** The sessions watched now. */
     private var watched = emptySet<String>()
+    /** Where the next session opened came from (`openFromNotification`); the list, unless said. */
+    private var openingFrom: Telemetry.OpenSource? = null
     /** Back from the background, the link not yet checked: the sessions watched then, per computer (null: the primary). */
     private val awake = HashMap<String?, Set<String>>()
 
@@ -795,7 +851,18 @@ class AppModel(
                 if (id !in watched) s.releaseEarlier()
             }
         }
-        for (id in now - watched) startWatch(store(id))
+        for (id in now - watched) {
+            if ('#' !in id) {
+                Telemetry.shared.track(
+                    Telemetry.Event.SessionOpened(
+                        from = openingFrom ?: Telemetry.OpenSource.LIST,
+                        status = Telemetry.SessionState.of(info(id)?.let { list.steadyStatus(it) }),
+                    ),
+                )
+            }
+            startWatch(store(id))
+        }
+        openingFrom = null
         watched = now
         list.stores.evict(keeping = now)
     }
@@ -880,7 +947,14 @@ class AppModel(
      * outbox and delivers it. A command the agent asked you to run, a setting's slash command and
      * what you type all go this way: nothing is lost.
      */
-    fun send(text: String, s: SessionStore, images: List<String> = emptyList()): Deferred<Delivery>? {
+    fun send(text: String, s: SessionStore, images: List<String> = emptyList(), input: Telemetry.Input = Telemetry.Input.TYPED): Deferred<Delivery>? {
+        Telemetry.shared.track(
+            Telemetry.Event.MessageSent(
+                input = input,
+                images = Telemetry.Count.of(images.size),
+                agent = Telemetry.Agent.of(info(s.id)?.agent ?: ""),
+            ),
+        )
         val o = Outgoing.new(text, images.ifEmpty { null }, s.instance)
         s.updateOutbox(s.outbox + o)
         return deliver(o.id, s)
@@ -898,12 +972,13 @@ class AppModel(
             return
         }
         s.draft = ""
-        send(text.trimEnd('\n'), s)
+        send(text.trimEnd('\n'), s, input = Telemetry.Input.VOICE)
     }
 
     /** Sends a failed message again, as of now. */
     fun retry(id: java.util.UUID, s: SessionStore): Deferred<Delivery>? {
         if (!s.retrying(id)) return null
+        Telemetry.shared.track(Telemetry.Event.MessageRetried)
         return deliver(id, s)
     }
 
@@ -936,6 +1011,7 @@ class AppModel(
                 Delivery.Delivered
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
+                Telemetry.shared.track(Telemetry.Event.MessageFailed(Telemetry.Reason.of(e)))
                 val why = describe(e)
                 list.stores.current(s).failed(id, why)
                 Delivery.Failed(why)
@@ -956,6 +1032,7 @@ class AppModel(
      * computer checks it still asks). Throws when that did not reach the computer.
      */
     suspend fun answer(key: String, question: String?, s: SessionStore) {
+        Telemetry.shared.track(Telemetry.Event.QuestionAnswered(Telemetry.AnswerKind.CHOICE))
         s.pendingChoice = key
         try {
             // As an answer, not a key: the computer walks the cursor to an option of a list
@@ -967,15 +1044,10 @@ class AppModel(
         }
     }
 
-    /** Fills in the agent's question form on the computer. Throws what went wrong, for the form to say. */
-    suspend fun answerForm(answers: List<com.relsett.mau.core.FormAnswer>, s: SessionStore) {
-        s.formSending = true
-        try {
-            offMain { backend.answerForm(answers, s.id) }
-        } catch (e: Exception) {
-            s.formSending = false
-            throw e
-        }
+    /** False when the computer took the answers but the question stayed open. */
+    suspend fun answerForm(form: QuestionForm, answers: List<com.relsett.mau.core.FormAnswer>, s: SessionStore): Boolean {
+        Telemetry.shared.track(Telemetry.Event.QuestionAnswered(Telemetry.AnswerKind.FORM))
+        return s.submitForm(form) { offMain { backend.answerForm(answers, form.requestId, s.id) } }
     }
 
     /** Claude takes your queued messages now instead of when its turn ends: what it runs moves to the background. */
@@ -998,6 +1070,7 @@ class AppModel(
 
     /** Interrupts the agent's turn (Escape in its terminal). */
     fun stop(s: SessionStore) {
+        Telemetry.shared.track(Telemetry.Event.AgentStopped)
         s.stopping = true
         scope.launch {
             runCatching {
@@ -1010,7 +1083,10 @@ class AppModel(
     }
 
     /** Switches Claude's permission mode. Throws what went wrong, for the settings to say. */
-    suspend fun setMode(mode: String, s: SessionStore) = offMain { backend.setMode(mode, s.id) }
+    suspend fun setMode(mode: String, s: SessionStore) {
+        Telemetry.shared.track(Telemetry.Event.ModeChanged(Telemetry.Mode.of(mode)))
+        offMain { backend.setMode(mode, s.id) }
+    }
 
     /** The end of a background task's output on the computer. */
     suspend fun taskOutput(path: String): String = offMain { backend.taskOutput(path) }
@@ -1119,9 +1195,17 @@ class AppModel(
     }
 
     /** A notification was tapped: its session opens over the list. `host`: the computer whose key opened it. */
-    fun openFromNotification(host: String, session: String) {
+    fun openFromNotification(host: String, session: String, checkQuestion: Boolean = false) {
         val id = notificationTarget(host, session) ?: return
-        if (onTop != id) toOpenAlone.value = id
+        if (checkQuestion) {
+            val s = store(id)
+            s.checkQuestion = true
+            if (id in watched) startWatch(s)
+        }
+        if (onTop != id) {
+            openingFrom = Telemetry.OpenSource.NOTIFICATION
+            toOpenAlone.value = id
+        }
     }
 
     /** The id here of session `session` of computer `host` (16 hex); null for a computer no longer paired. */
@@ -1130,7 +1214,24 @@ class AppModel(
 
     // App life
 
+    private var didAppear = false
+
+    /** The app came on screen for the first time since it was launched. */
+    fun appeared(engine: VoiceEngine) {
+        if (didAppear) return
+        didAppear = true
+        Telemetry.shared.track(
+            Telemetry.Event.AppStarted(
+                paired = connection.ticket.value != null || _extras.value.isNotEmpty(),
+                engine = engine,
+                notifications = notificationsAllowed(),
+            ),
+        )
+        Telemetry.shared.trackActiveDay()
+    }
+
     fun wake() {
+        Telemetry.shared.trackActiveDay()
         if (hostsUnread) loadHosts()
         // The Keystore may have failed at launch.
         relays.ready()
@@ -1145,6 +1246,7 @@ class AppModel(
         list.stores.saveAll()
         connection.didEnterBackground()
         _extras.value.forEach { it.connection.didEnterBackground() }
+        Telemetry.shared.flushInBackground()
     }
 
     /** The network changed: every link looks for its computer again at once. */
@@ -1200,6 +1302,9 @@ class AppModel(
             setDebugLogging(kept.verboseLog)
             // A test's launch (in the owner's app, on the owner's phone) remembers nothing of its own.
             val prefs = if (launch.isTest) Prefs(null) else kept
+            // MAU_TRACE=1 alone still runs telemetry against the user's real preferences (respecting opt-out).
+            val telemetryPrefs = if (launch.copy(trace = false) != Launch()) Prefs(null) else kept
+            Telemetry.shared.start(telemetryPrefs, launch)
             // A test's launch keeps no computer's capabilities of its own either.
             Catalog.shared = Catalog(if (launch.isTest) null else Catalog.Prefs(context.getSharedPreferences("mau", Context.MODE_PRIVATE)))
             Trace.start(context, launch.trace)
@@ -1227,7 +1332,8 @@ class AppModel(
             // Tests pair with hosts of their own under an identity of their own: on the owner's
             // phone they run in the owner's app, and forgetting a test host must leave the
             // identity the owner's computer knows.
-            val relays = RelayList(platform.secrets)
+            // A test's launch keeps its relays in memory so it cannot alter the owner's list.
+            val relays = RelayList(if (launch.testMode) null else platform.secrets)
             // A test's launch gets no pushes: they are the owner's app's.
             val pushKeys = if (Push.configured && !launch.isTest) PushKeys(platform.secrets) else null
             val connection = Connection(platform.secrets, scope, if (launch.testMode) "phone-key.test" else "phone-key", LinkSetup(relays, pushKeys))

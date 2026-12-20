@@ -79,6 +79,9 @@ final class SessionStore {
     var form: QuestionForm?
     /// The form's answers are on their way.
     var formSending = false
+    /// A tap on an agy alert. Wait for the watch, never reconstruct a form from a push.
+    var checkQuestion = false
+    var questionClosed = false
     /// Stop was tapped; cleared when the agent stops working.
     var stopping = false
     var gone = false
@@ -189,6 +192,10 @@ final class SessionStore {
                 chatChanged = true
             case .state(let s, let c, let a, let q, let f):
                 if s != .working { stopping = false }
+                if checkQuestion || s == .blocked {
+                    questionClosed = checkQuestion && (s == .idle || s == .working)
+                    checkQuestion = false
+                }
                 if f != form { formSending = false }
                 form = f
                 status = s
@@ -200,6 +207,13 @@ final class SessionStore {
                 meta = m
             case .gone:
                 gone = true
+                checkQuestion = false
+                questionClosed = false
+                formSending = false
+                pendingChoice = nil
+                choices = []
+                question = nil
+                form = nil
             }
         }
         if chatChanged {
@@ -223,7 +237,7 @@ final class SessionStore {
         // must not save it once per message.
         if outbox.contains(where: { $0.deliveredAt != nil }) {
             var box = outbox
-            for item in new where item.role == .user {
+            for item in new where item.role == .user && item.from == nil {
                 let said = Self.normalized(item.text)
                 // Also one already said not to be in the chat: its copy came late after all.
                 if let i = box.firstIndex(where: { o in
@@ -306,7 +320,7 @@ final class SessionStore {
         let said = Self.normalized(outbox[i].text)
         // Only a copy written after it was sent counts (the same "ok" may be in the history).
         let since = Self.since(outbox[i])
-        let match = items.suffix(30).last { $0.role == .user && $0.atMs >= since && Self.same(said, Self.normalized($0.text)) }
+        let match = items.suffix(30).last { $0.role == .user && $0.from == nil && $0.atMs >= since && Self.same(said, Self.normalized($0.text)) }
         if let match, let images = outbox[i].images, !images.isEmpty {
             attachments[match.idx] = images
             chatDirty = true

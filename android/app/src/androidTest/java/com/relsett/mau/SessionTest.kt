@@ -56,6 +56,15 @@ class SessionTest {
         }
     }
 
+    /** MauDemoTests.testPeerMessageShowsSenderBadge: a peer message shows its sender badge, not raw <hc> XML. */
+    @Test fun peerMessageShowsSenderBadge() {
+        open("demo:1", "MAU_DEMO_PEER" to "1").use {
+            compose.waitFor("peer-message", "DONE [03-dynamic-packages]")
+            compose.waitFor("peer-from", "t77")
+            compose.onAllNodes(hasText("<hc", substring = true), useUnmergedTree = true).assertCountEquals(0)
+        }
+    }
+
     /** MauDemoTests.testRunCommandAndCopy: ▶ sends the command once; again only when asked. Messages copy. */
     @Test fun runCommandAndCopy() {
         open("demo:3").use {
