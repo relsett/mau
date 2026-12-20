@@ -17,6 +17,8 @@ import com.relsett.mau.core.ToolState
 import com.relsett.mau.core.WatcherInterface
 import com.relsett.mau.core.decodeChat
 import com.relsett.mau.core.encodeChat
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Calendar
 
 /**
@@ -57,14 +59,16 @@ class SessionStore(val id: String, val storage: MacStorage?) {
     var choices by mutableStateOf<List<Choice>>(emptyList())
     /** What the agent is doing right now ("Billowing… 7m 26s"), while it works. */
     var activity by mutableStateOf<String?>(null)
-    /** The agent's question while it waits for an answer. */
+    /** A notification tap waits for the current watch, even if the chat was already open. */
+    var checkQuestion by mutableStateOf(false)
+    var questionClosed by mutableStateOf(false)
     var question by mutableStateOf<String?>(null)
     /** Model, context, limits and the agent's plan. */
     var meta by mutableStateOf<Meta?>(null)
     /** The agent's question form while it waits for answers. */
     var form by mutableStateOf<QuestionForm?>(null)
-    /** The form's answers are on their way. */
-    var formSending by mutableStateOf(false)
+    private var pendingForm by mutableStateOf<CompletableDeferred<Unit>?>(null)
+    val formSending: Boolean get() = pendingForm != null
     /** Stop was tapped; cleared when the agent stops working. */
     var stopping by mutableStateOf(false)
     var gone by mutableStateOf(false)
@@ -165,6 +169,20 @@ class SessionStore(val id: String, val storage: MacStorage?) {
     /** The index a new item would get (the demo makes its own). */
     val nextIndex: ULong get() = items.lastOrNull()?.let { it.idx + 1u } ?: 0u
 
+    /** The computer can acknowledge keystrokes while the agent still shows the question.
+     * Wait for a different form or none, even if that news arrives before the acknowledgement. */
+    suspend fun submitForm(expected: QuestionForm, waitMs: Long = 10_000, send: suspend () -> Unit): Boolean {
+        if (form != expected || formSending) return true
+        val changed = CompletableDeferred<Unit>()
+        pendingForm = changed
+        try {
+            send()
+            return withTimeoutOrNull(waitMs) { changed.await() } != null
+        } finally {
+            if (pendingForm === changed) pendingForm = null
+        }
+    }
+
     fun apply(events: List<SessionEvent>) {
         if (events.isNotEmpty() && !fresh) fresh = true
         var chatChanged = false
@@ -180,7 +198,14 @@ class SessionStore(val id: String, val storage: MacStorage?) {
                 }
                 is SessionEvent.State -> {
                     if (event.status != Status.WORKING) stopping = false
-                    if (event.form != form) formSending = false
+                    if (checkQuestion || event.status == Status.BLOCKED) {
+                        questionClosed = checkQuestion && (event.status == Status.IDLE || event.status == Status.WORKING)
+                        checkQuestion = false
+                    }
+                    if (event.form != form) {
+                        pendingForm?.complete(Unit)
+                        pendingForm = null
+                    }
                     form = event.form
                     status = event.status
                     choices = event.choices
@@ -189,7 +214,17 @@ class SessionStore(val id: String, val storage: MacStorage?) {
                     pendingChoice = null
                 }
                 is SessionEvent.Meta -> meta = event.meta
-                SessionEvent.Gone -> gone = true
+                SessionEvent.Gone -> {
+                    gone = true
+                    checkQuestion = false
+                    questionClosed = false
+                    pendingForm?.cancel()
+                    pendingForm = null
+                    pendingChoice = null
+                    choices = emptyList()
+                    question = null
+                    form = null
+                }
             }
         }
         if (chatChanged) {
@@ -211,7 +246,7 @@ class SessionStore(val id: String, val storage: MacStorage?) {
         if (outbox.any { it.deliveredAt != null }) {
             var box = outbox.toMutableList()
             for (item in new) {
-                if (item.role != Role.USER) continue
+                if (item.role != Role.USER || item.from != null) continue
                 val said = normalized(item.text)
                 // Also one already said not to be in the chat: its copy came late after all.
                 val i = box.indexOfFirst { o -> o.deliveredAt != null && item.atMs >= since(o) && same(normalized(o.text), said) }
@@ -294,7 +329,7 @@ class SessionStore(val id: String, val storage: MacStorage?) {
         val o = outbox[i]
         val said = normalized(o.text)
         // Only a copy written after it was sent counts (the same "ok" may be in the history).
-        val match = list.takeLast(30).lastOrNull { it.role == Role.USER && it.atMs >= since(o) && same(said, normalized(it.text)) }
+        val match = list.takeLast(30).lastOrNull { it.role == Role.USER && it.from == null && it.atMs >= since(o) && same(said, normalized(it.text)) }
         if (match != null) {
             o.images?.takeIf { it.isNotEmpty() }?.let {
                 attachments = attachments + (match.idx to it)

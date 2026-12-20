@@ -4,8 +4,10 @@ import android.icu.text.DateFormat
 import android.icu.text.MeasureFormat
 import android.icu.util.Measure
 import android.icu.util.MeasureUnit
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.spring
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import kotlinx.coroutines.Job
@@ -43,8 +45,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -86,6 +86,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -103,8 +104,12 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -121,6 +126,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.relsett.mau.AppModel
 import com.relsett.mau.Connection
@@ -144,14 +151,14 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * The sessions (ios/App/SessionsView.swift): Recent, what ran lately, the latest first; or a
+ * The sessions (ios/App/SessionsView.swift): Recent, what ran lately by status; or a
  * holder's tab (`Holders`: Herdr, Codex, tmux), what needs you on top and the rest in the
  * holder's own groups. Above them a search, the computers when there are several, and the
  * accounts' limits once one runs low. A tap opens a session (`onOpen`); a long press renames or
  * closes it. `prefs`: the tab, folds and computer kept, and the holders Settings hides.
  *
- * `onNewSession(host, folder, space)`: Start agent, + and "New session here" (all null: the
- * computer picked above the list, any folder).
+ * `onNewSession(host, folder, space, holder)`: Start agent, + and "New session here" (all null:
+ * the computer picked above the list, any folder; the holder of the tab or the group).
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -160,7 +167,7 @@ fun SessionsScreen(
     prefs: ListPrefs,
     openSettings: () -> Unit,
     onOpen: (String) -> Unit = {},
-    onNewSession: (host: String?, folder: String?, space: String?) -> Unit = { _, _, _ -> },
+    onNewSession: (host: String?, folder: String?, space: String?, holder: String?) -> Unit = { _, _, _, _ -> },
 ) {
     val sessions by model.sessions.collectAsState()
     val loaded by model.list.loaded.collectAsState()
@@ -176,8 +183,6 @@ fun SessionsScreen(
     var renaming by remember { mutableStateOf<Pair<String, String>?>(null) }
     var closing by remember { mutableStateOf<SessionInfo?>(null) }
     var failure by remember { mutableStateOf<Pair<Int, Throwable>?>(null) }
-    /** Groups showing all their sessions, not only the latest few; "older" opens Inactive. */
-    var unfolded by remember { mutableStateOf(emptySet<String>()) }
 
     // Each computer: does it answer now, and has it been away a while (its sessions as they were).
     val primaryLink = links(model.connection)
@@ -198,10 +203,12 @@ fun SessionsScreen(
         extras.any { it.host == prefs.host } -> prefs.host
         else -> ""
     }
+    val chosenExtra = extras.firstOrNull { it.host == chosen }
+    val chosenExtraName = chosenExtra?.name?.collectAsState()?.value
     val chosenName = when (chosen) {
         "" -> null
         "mac" -> primaryName
-        else -> extras.firstOrNull { it.host == chosen }?.name?.value
+        else -> chosenExtraName
     }
     val chosenHost = if (chosen == "" || chosen == "mac") null else chosen
     fun onChosen(s: SessionInfo) = when (chosen) {
@@ -231,8 +238,9 @@ fun SessionsScreen(
 
     // The card swiped open to its actions: one at a time, put back as the list scrolls.
     var swiped by remember { mutableStateOf<String?>(null) }
-    val rows: LazyListScope.(List<SessionInfo>, (SessionInfo) -> String?) -> Unit = { list, place ->
-        items(list, key = { it.id }) { s ->
+    fun LazyListScope.rows(list: List<SessionInfo>, section: String, place: (SessionInfo) -> String?) {
+        // If a session starts working and moves to the top, stay in the workspace.
+        items(list, key = { "$section/${it.id}/${it.instance}" }) { s ->
             val link = linkOf(s.id)
             SessionCard(
                 s, place(s), unread = isUnread(s), status = status(s), stale = link.lost, live = link.answers,
@@ -246,7 +254,8 @@ fun SessionsScreen(
         }
     }
 
-    val listState = rememberLazyListState()
+    val listState = if (query.isEmpty() && sessions.isNotEmpty()) prefs.position(chosen, current)
+        else key(chosen, current) { rememberLazyListState() }
     // While you scroll the list, nothing in it moves: the news waits for you to stop.
     LaunchedEffect(listState) {
         snapshotFlow { listState.isScrollInProgress }.collect {
@@ -254,22 +263,22 @@ fun SessionsScreen(
             if (it) swiped = null
         }
     }
-    DisposableEffect(Unit) { onDispose { model.list.freeze(false) } }
+    DisposableEffect(listState) { onDispose { model.list.freeze(false) } }
 
-    Box(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize().statusBarsPadding()) {
         LazyColumn(
             Modifier.fillMaxSize().testTag("sessions"),
             state = listState,
             contentPadding = PaddingValues(bottom = 16.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()),
         ) {
             item(key = "top") {
-                Column(Modifier.statusBarsPadding().padding(horizontal = 8.dp)) {
+                Column(Modifier.padding(horizontal = 8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton(openSettings, Modifier.testTag("menu")) {
                             Icon(Icons.Filled.Settings, stringResource(R.string.settings), tint = p.accent)
                         }
                         Spacer(Modifier.weight(1f))
-                        IconButton({ onNewSession(chosenHost, null, null) }, Modifier.testTag("new-session")) {
+                        IconButton({ onNewSession(chosenHost, null, null, current.takeIf { it != ListPrefs.RECENT }) }, Modifier.testTag("new-session")) {
                             Icon(Icons.Filled.Add, stringResource(R.string.list_new_session), tint = p.accent)
                         }
                     }
@@ -289,7 +298,7 @@ fun SessionsScreen(
             when {
                 sessions.isEmpty() && loaded -> item(key = "empty") {
                     // Only when the computer is there to start it.
-                    EmptyState(start = if (!unpaired && primaryLink.online) ({ onNewSession(chosenHost, null, null) }) else null)
+                    EmptyState(start = if (!unpaired && primaryLink.online) ({ onNewSession(chosenHost, null, null, null) }) else null)
                 }
                 // Turned away, the computer sends no list: the card above says what to do.
                 sessions.isEmpty() && unpaired -> {}
@@ -298,12 +307,14 @@ fun SessionsScreen(
                 }
                 else -> {
                     item(key = "search") { SearchField(query) { query = it } }
-                    item(key = "tabs") { TabSwitch(holders, current, prefs::choose) }
-                    if (extras.isNotEmpty()) item(key = "hosts") {
-                        HostRow(chosen, prefs::pick) { chip ->
-                            chip(stringResource(R.string.list_all_computers), "", null)
-                            if (ticket != null) chip(primaryName, "mac", primaryLink.answers)
-                            for (h in extras) chip(h.name.collectAsState().value, h.host, extraLinks[h.host]?.answers ?: false)
+                    stickyHeader(key = "tabs") {
+                        Column(Modifier.fillMaxWidth().background(p.page)) {
+                            TabSwitch(holders, current, prefs::choose)
+                            if (extras.isNotEmpty()) HostRow(chosen, prefs::pick) { chip ->
+                                chip(stringResource(R.string.list_all_computers), "", null)
+                                if (ticket != null) chip(primaryName, "mac", primaryLink.answers)
+                                for (h in extras) chip(h.name.collectAsState().value, h.host, extraLinks[h.host]?.answers ?: false)
+                            }
                         }
                     }
                     // The limits are the primary's: not over another computer's sessions alone.
@@ -315,52 +326,46 @@ fun SessionsScreen(
                         item(key = "no-results") { Quiet(stringResource(R.string.list_no_results, query), "no-results") }
                     }
                     val place: (SessionInfo) -> String? = { it.group.ifEmpty { Format.folder(it.cwd) } }
-                    if (current == ListPrefs.RECENT) {
-                        // Every space's sessions from the last day in one list. A search looks everywhere.
-                        val recent = SessionList.recentOrder(
-                            if (query.isEmpty()) shown.filter { SessionList.isRecent(it, status(it), now) } else shown, status,
-                        )
-                        if (recent.isEmpty() && shown.isNotEmpty()) {
+                    val recent = current == ListPrefs.RECENT
+                    val searching = query.isNotEmpty()
+                    val sections = SessionList.sections(shown, searching, status, isUnread, now, recent)
+                    val top = listOf(
+                        R.string.list_waiting_for_you to sections.waiting,
+                        R.string.list_new_replies to sections.unread,
+                        R.string.list_working to sections.working,
+                        R.string.list_others to sections.others,
+                    )
+                    for ((title, list) in top) {
+                        if (list.isEmpty()) continue
+                        item(key = "top:$title") { SectionTitle(stringResource(title), Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 4.dp)) }
+                        rows(list, "top:$title", place)
+                    }
+                    if (recent) {
+                        if (shown.isNotEmpty() && top.all { it.second.isEmpty() }) {
                             item(key = "nothing-recent") { Quiet(stringResource(R.string.list_nothing_recent), "nothing-recent") }
                         }
-                        rows(recent, place)
                     } else {
-                        val searching = query.isNotEmpty()
-                        val sections = SessionList.sections(shown, searching, status, isUnread, now)
-                        // What needs you and what is running, from all its groups, above them.
-                        for ((title, list) in listOf(
-                            R.string.list_waiting_for_you to sections.waiting,
-                            R.string.list_new_replies to sections.unread,
-                            R.string.list_working to sections.working,
-                        )) {
-                            if (list.isEmpty()) continue
-                            item(key = "top:$title") { SectionTitle(stringResource(title), Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 4.dp)) }
-                            rows(list, place)
-                        }
                         for (g in sections.groups) {
                             val isFolded = g.key in prefs.folded && !searching
-                            val all = searching || g.key in unfolded
+                            val all = searching || g.key in prefs.expanded
                             val visible = if (all) g.sessions else g.sessions.take(LATEST)
                             item(key = "group:" + g.key) {
                                 FoldHeader(
                                     g.name, g.sessions.size, isFolded, enabled = !searching, tag = "project",
-                                    toggle = {
-                                        prefs.fold(g.key, !isFolded)
-                                        if (!isFolded) unfolded = unfolded - g.key
-                                    },
+                                    toggle = { prefs.fold(g.key, !isFolded) },
                                     here = {
                                         val first = g.sessions.firstOrNull()
-                                        onNewSession(first?.let { HostID.host(it.id) }, first?.cwd, g.space)
+                                        onNewSession(first?.let { HostID.host(it.id) }, first?.cwd, g.space, first?.backend)
                                     },
                                     modifier = Modifier.animateItem(),
                                 )
                             }
                             if (isFolded) continue
                             // A space can hold several folders: the card names its own.
-                            rows(visible) { s -> Format.folder(s.cwd).takeIf { !g.byFolder && !it.equals(g.name, ignoreCase = true) } }
+                            rows(visible, g.key) { s -> Format.folder(s.cwd).takeIf { !g.byFolder && !it.equals(g.name, ignoreCase = true) } }
                             if (visible.size < g.sessions.size) item(key = "more:" + g.key) {
                                 TextButton(
-                                    { unfolded = unfolded + g.key },
+                                    { prefs.expand(g.key, true) },
                                     Modifier.padding(horizontal = 12.dp).heightIn(min = 44.dp).testTag("more-sessions"),
                                 ) {
                                     val more = g.sessions.size - visible.size
@@ -370,21 +375,19 @@ fun SessionsScreen(
                         }
                         // Sessions nobody touched for days, folded until asked for.
                         if (sections.inactive.isNotEmpty()) {
-                            val openOld = OLDER in unfolded
+                            val openOld = "$current/$OLDER" in prefs.expanded
                             item(key = "older") {
                                 FoldHeader(
                                     stringResource(R.string.list_inactive), sections.inactive.size, folded = !openOld, tag = "older",
-                                    toggle = { unfolded = if (openOld) unfolded - OLDER else unfolded + OLDER },
+                                    toggle = { prefs.expand("$current/$OLDER", !openOld) },
                                 )
                             }
-                            if (openOld) rows(sections.inactive, place)
+                            if (openOld) rows(sections.inactive, OLDER, place)
                         }
                     }
                 }
             }
         }
-        // The list scrolls under the status bar, not through its words.
-        Box(Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars).background(p.page.copy(alpha = 0.94f)))
     }
     if (confirmForget) {
         AlertDialog(
@@ -512,32 +515,130 @@ private fun SearchField(query: String, change: (String) -> Unit) {
 }
 
 /**
+ * Tab widths in one row: equal when every tab fits in an equal slot, stretched to fill
+ * `available` when their natural widths fit, or natural widths for horizontal scrolling.
+ */
+internal fun tabWidths(natural: List<Int>, available: Int, spacing: Int): List<Int> {
+    if (natural.isEmpty()) return emptyList()
+    val gaps = spacing * (natural.size - 1)
+    val total = natural.sum() + gaps
+    if (available <= total) return natural
+    val equal = (available - gaps) / natural.size
+    if (natural.max() <= equal) {
+        // Spread any remainder pixels so the tabs fill `available` without a gap.
+        val rem = (available - gaps) - equal * natural.size
+        return List(natural.size) { i -> equal + if (i < rem) 1 else 0 }
+    }
+    val extra = (available - total) / natural.size
+    val rem = (available - total) - extra * natural.size
+    return natural.mapIndexed { i, w -> w + extra + if (i < rem) 1 else 0 }
+}
+
+/**
  * Recent, then a tab for each holder: big and easy to hit, the highlight sliding from one to the
- * other. A holder's name is its product's own, not translated.
+ * other, scrolling sideways once the labels would crowd each other. A holder's name is its
+ * product's own, not translated.
  */
 @Composable
 private fun TabSwitch(holders: List<String>, current: String, choose: (String) -> Unit) {
     val p = LocalPalette.current
+    val density = LocalDensity.current
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val tabs = listOf(ListPrefs.RECENT to stringResource(R.string.list_recent)) + holders.map { it to Holders.name(it) }
-    BoxWithConstraints(
-        Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth()
-            .background(p.sunken, CircleShape).padding(2.dp).testTag("sessions-tab"),
-    ) {
-        val width = maxWidth / tabs.size
-        val x by animateDpAsState(width * tabs.indexOfFirst { it.first == current }.coerceAtLeast(0), label = "tab")
-        Box(Modifier.offset(x = x).width(width).height(44.dp).shadow(2.dp, CircleShape).background(p.surface, CircleShape))
-        Row {
-            for ((t, words) in tabs) {
-                val on = current == t
-                Box(
-                    Modifier.weight(1f).height(44.dp).clip(CircleShape)
-                        .selectable(selected = on, role = Role.Tab) { choose(t) }.testTag("tab-$t"),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        words, Modifier.padding(horizontal = 4.dp), fontWeight = FontWeight.SemiBold,
-                        color = if (on) p.text else p.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
+    val selected = tabs.indexOfFirst { it.first == current }.coerceAtLeast(0)
+    val scroll = rememberScrollState()
+    val slots = remember { mutableStateMapOf<String, Pair<Int, Int>>() }
+    val pillX = remember { Animatable(0f) }
+    val pillW = remember { Animatable(0f) }
+    var placed by remember { mutableStateOf(false) }
+    var lastTab by remember { mutableStateOf(current) }
+
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val marginPx = with(density) { 16.dp.roundToPx() }
+        val trackPadPx = with(density) { 2.dp.roundToPx() }
+        val spacingPx = with(density) { 4.dp.roundToPx() }
+        val minTabPx = with(density) { 44.dp.roundToPx() }
+        val availablePx = (constraints.maxWidth - marginPx * 2 - trackPadPx * 2).coerceAtLeast(0)
+
+        val currentSlot = slots[current]
+        LaunchedEffect(current, currentSlot, availablePx, scroll.maxValue) {
+            val (x, w) = currentSlot ?: return@LaunchedEffect
+            val scrollTo = (x + w / 2 - availablePx / 2).coerceIn(0, scroll.maxValue)
+            if (!placed) {
+                pillX.snapTo(x.toFloat())
+                pillW.snapTo(w.toFloat())
+                placed = true
+                lastTab = current
+                scroll.scrollTo(scrollTo)
+            } else if (lastTab != current) {
+                lastTab = current
+                val spec = spring<Float>(stiffness = Spring.StiffnessMediumLow)
+                launch { pillX.animateTo(x.toFloat(), spec) }
+                launch { pillW.animateTo(w.toFloat(), spec) }
+                // Own child job so a user drag interrupting scroll does not cancel the pill animation.
+                launch { scroll.animateScrollTo(scrollTo) }
+            } else {
+                pillX.snapTo(x.toFloat())
+                pillW.snapTo(w.toFloat())
+                launch { scroll.scrollTo(scrollTo) }
+            }
+        }
+
+        Box(Modifier.fillMaxWidth().horizontalScroll(scroll).padding(horizontal = 16.dp, vertical = 4.dp)) {
+            Box(Modifier.background(p.sunken, CircleShape).padding(2.dp).testTag("sessions-tab")) {
+                Layout(
+                    content = {
+                        Box(Modifier.shadow(2.dp, CircleShape).background(p.surface, CircleShape))
+                        for ((t, words) in tabs) {
+                            val on = current == t
+                            Box(
+                                Modifier.heightIn(min = 44.dp).clip(CircleShape)
+                                    .onPlaced { coords ->
+                                        val parentW = coords.parentLayoutCoordinates?.size?.width ?: 0
+                                        val physX = coords.positionInParent().x.roundToInt()
+                                        val w = coords.size.width
+                                        // Logical start offset so RTL placeRelative and horizontalScroll both agree.
+                                        val logicalX = if (rtl) (parentW - physX - w).coerceAtLeast(0) else physX
+                                        val pos = logicalX to w
+                                        if (slots[t] != pos) slots[t] = pos
+                                    }
+                                    .selectable(selected = on, role = Role.Tab) { choose(t) }.testTag("tab-$t"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    words, Modifier.padding(horizontal = 14.dp), fontWeight = FontWeight.SemiBold,
+                                    color = if (on) p.text else p.secondary, maxLines = 1, softWrap = false,
+                                )
+                            }
+                        }
+                    },
+                ) { measurables, _ ->
+                    val pillMeasurable = measurables[0]
+                    val tabMeasurables = measurables.subList(1, measurables.size)
+                    val natural = tabMeasurables.map { it.maxIntrinsicWidth(Constraints.Infinity).coerceAtLeast(minTabPx) }
+                    val widths = tabWidths(natural, availablePx, spacingPx)
+                    val height = tabMeasurables.maxOfOrNull { it.minIntrinsicHeight(Constraints.Infinity) }
+                        ?.coerceAtLeast(minTabPx) ?: minTabPx
+                    val tabPlaceables = tabMeasurables.mapIndexed { i, m ->
+                        m.measure(Constraints.fixed(widths[i], height))
+                    }
+                    val xs = IntArray(widths.size)
+                    var cursor = 0
+                    for (i in widths.indices) {
+                        xs[i] = cursor
+                        cursor += widths[i] + if (i < widths.lastIndex) spacingPx else 0
+                    }
+                    val selW = (if (placed) pillW.value.roundToInt() else widths.getOrElse(selected) { 0 })
+                        .coerceIn(0, cursor)
+                    val selX = (if (placed) pillX.value.roundToInt() else xs.getOrElse(selected) { 0 })
+                        .coerceIn(0, (cursor - selW).coerceAtLeast(0))
+                    val pillPlaceable = pillMeasurable.measure(Constraints.fixed(selW, height))
+                    layout(cursor, height) {
+                        pillPlaceable.placeRelative(selX, 0)
+                        for (i in tabPlaceables.indices) {
+                            tabPlaceables[i].placeRelative(xs[i], 0)
+                        }
+                    }
                 }
             }
         }

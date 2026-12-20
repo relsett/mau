@@ -1,4 +1,4 @@
-//! The list of agent sessions across tmux and Herdr, refreshed every second, with statuses
+//! The list of agent sessions across tmux, Herdr TUI and Herdr's desktop app, refreshed every second, with statuses
 //! and transcript paths. Status changes feed push notifications.
 
 use std::{
@@ -18,6 +18,7 @@ use tokio::{process::Command, sync::watch};
 
 use crate::{
     herdr::Herdr,
+    herdr_core::HerdrCore,
     screen,
     tmux::Tmux,
     transcript::{self, Kind, Transcripts},
@@ -26,13 +27,16 @@ use crate::{
 /// Scans (about a second each) that a Herdr not answering keeps its sessions listed.
 const HERDR_GRACE_SCANS: u32 = 10;
 
-pub const KNOWN_AGENTS: &[&str] = &["claude", "codex", "codex-app", "opencode", "gemini", "omp", "pi", "amp", "cursor-agent", "aider", "goose", "droid"];
+pub const KNOWN_AGENTS: &[&str] = &["claude", "codex", "codex-app", "opencode", "gemini", "agy", "omp", "pi", "amp", "cursor-agent", "aider", "goose", "droid"];
 
 /// Where a session's pane lives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Backend {
     Tmux,
+    /// Herdr TUI.
     Herdr,
+    /// Herdr's desktop app (its terminals run in herdr-core).
+    HerdrGui,
     CodexApp,
 }
 
@@ -42,6 +46,7 @@ impl Backend {
         match self {
             Backend::Tmux => "tmux",
             Backend::Herdr => "herdr",
+            Backend::HerdrGui => "herdr-gui",
             Backend::CodexApp => "codex-app",
         }
     }
@@ -60,7 +65,7 @@ pub struct Session {
     pub question: Option<String>,
     /// The choices while blocked, for pushes.
     pub choices: Vec<mau_core::proto::Choice>,
-    /// A server-driven form; terminal sessions read theirs from the transcript instead.
+    /// Server-driven form or a pending agy request confirmed on its screen.
     pub form: Option<mau_core::proto::QuestionForm>,
     /// A server-driven activity line; terminal sessions read theirs from the screen.
     pub activity: Option<String>,
@@ -68,12 +73,18 @@ pub struct Session {
     pub in_front: bool,
     /// Since when the backend has said "working" (0: it does not).
     pub working_since: i64,
+    /// Its status is read off the screen (tmux, or a Herdr GUI program that reports none), so
+    /// the agent's hooks have the last word on it.
+    pub reads_screen: bool,
+    /// The process the pane runs, where the backend says it and `instance` does not (Herdr GUI).
+    pub root_pid: Option<u32>,
 }
 
 #[derive(Clone)]
 pub struct Backends {
     pub tmux: Tmux,
     pub herdr: Option<Herdr>,
+    pub herdr_gui: Option<HerdrCore>,
     pub(crate) codex_app: Option<Arc<crate::codex_app::CodexApp>>,
 }
 
@@ -81,6 +92,10 @@ pub struct Backends {
 impl Backends {
     fn herdr(&self) -> Result<&Herdr> {
         self.herdr.as_ref().ok_or_else(|| anyhow!("no herdr"))
+    }
+
+    fn herdr_gui(&self) -> Result<&HerdrCore> {
+        self.herdr_gui.as_ref().ok_or_else(|| anyhow!("no herdr-core"))
     }
 
     fn codex_app(&self) -> Result<&Arc<crate::codex_app::CodexApp>> {
@@ -93,6 +108,7 @@ impl Backends {
     pub async fn screen(&self, s: &Session, lines: u32) -> Result<String> {
         match s.backend {
             Backend::Herdr => self.herdr()?.read(&s.pane, lines, false).await,
+            Backend::HerdrGui => self.herdr_gui()?.read(&s.pane, lines).await,
             Backend::Tmux => self.tmux.capture(&s.pane, lines).await,
             Backend::CodexApp => Ok(String::new()),
         }
@@ -102,6 +118,7 @@ impl Backends {
     pub async fn send_text(&self, s: &Session, text: &str, submit: bool) -> Result<()> {
         match s.backend {
             Backend::Herdr => self.herdr()?.send_text(&s.pane, text, submit).await,
+            Backend::HerdrGui => self.herdr_gui()?.send_text(&s.pane, text, submit).await,
             Backend::Tmux => self.tmux.send_text(&s.pane, text, submit).await,
             Backend::CodexApp => self.codex_app()?.send(&s.pane, text).await,
         }
@@ -111,6 +128,7 @@ impl Backends {
     pub async fn type_in(&self, s: &Session, text: &str) -> Result<()> {
         match s.backend {
             Backend::Herdr => self.herdr()?.type_in(&s.pane, text).await,
+            Backend::HerdrGui => self.herdr_gui()?.type_in(&s.pane, text).await,
             Backend::Tmux => self.tmux.send_text(&s.pane, text, true).await,
             Backend::CodexApp => self.codex_app()?.send(&s.pane, text).await,
         }
@@ -120,6 +138,7 @@ impl Backends {
     pub async fn kill_rows(&self, s: &Session, times: usize) -> Result<()> {
         match s.backend {
             Backend::Herdr => self.herdr()?.kill_rows(&s.pane, times).await,
+            Backend::HerdrGui => self.herdr_gui()?.kill_rows(&s.pane, times).await,
             Backend::Tmux => self.tmux.kill_rows(&s.pane, times).await,
             Backend::CodexApp => Ok(()),
         }
@@ -128,6 +147,7 @@ impl Backends {
     pub async fn key(&self, s: &Session, key: &str) -> Result<()> {
         match s.backend {
             Backend::Herdr => self.herdr()?.key(&s.pane, key).await,
+            Backend::HerdrGui => self.herdr_gui()?.key(&s.pane, key).await,
             Backend::Tmux => self.tmux.key(&s.pane, key).await,
             Backend::CodexApp if key == "Escape" => self.codex_app()?.stop(&s.pane).await,
             Backend::CodexApp => anyhow::bail!("This key is not available in Codex app"),
@@ -137,6 +157,7 @@ impl Backends {
     pub async fn close(&self, s: &Session) -> Result<()> {
         match s.backend {
             Backend::Herdr => self.herdr()?.close(&s.pane).await,
+            Backend::HerdrGui => self.herdr_gui()?.close(&s.pane).await,
             Backend::Tmux => self.tmux.close(&s.pane).await,
             Backend::CodexApp => self.codex_app()?.archive(&s.pane).await,
         }
@@ -155,6 +176,8 @@ pub struct Registry {
     pub scanned: watch::Sender<bool>,
     /// Scans in a row that Herdr did not answer.
     herdr_misses: AtomicU32,
+    /// The same for herdr-core.
+    herdr_gui_misses: AtomicU32,
     /// Herdr tabs a name failed to move to: not tried again every second.
     rename_failed: std::sync::Mutex<HashSet<String>>,
 }
@@ -172,10 +195,22 @@ fn save_names(names: &HashMap<String, String>) {
     }
 }
 
+/// Antigravity names every transcript alike. Keep chats and names apart by the conversation
+/// folder, leaving the other agents' existing keys alone.
+pub fn transcript_stem(path: &Path) -> String {
+    if path.ends_with(AGY_LOG)
+        && let Some(id) = path.ancestors().nth(3).and_then(Path::file_name).and_then(|s| s.to_str())
+        && crate::agent::is_uuid(id)
+    {
+        return format!("agy-{id}");
+    }
+    path.file_stem().unwrap_or_default().to_string_lossy().into_owned()
+}
+
 /// A name sticks to the conversation (its transcript) when there is one: pane ids get reused.
 fn name_key(s: &Session) -> String {
     match &s.transcript {
-        Some((p, _)) => p.file_stem().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default(),
+        Some((p, _)) => transcript_stem(p),
         None => s.info.id.clone(),
     }
 }
@@ -190,6 +225,7 @@ impl Registry {
             names: std::sync::Mutex::new(names),
             scanned: watch::channel(false).0,
             herdr_misses: AtomicU32::new(0),
+            herdr_gui_misses: AtomicU32::new(0),
             rename_failed: Default::default(),
         })
     }
@@ -258,7 +294,8 @@ impl Registry {
             let old = self.list.borrow().clone();
             for s in &new {
                 if let Some(prev) = old.iter().find(|o| o.info.id == s.info.id)
-                    && prev.info.status != s.info.status
+                    && (prev.info.status != s.info.status || (s.info.agent == "agy" && s.info.status == Status::Blocked
+                        && s.form.is_some() && prev.form != s.form))
                 {
                     on_change(s, prev.info.status);
                 }
@@ -282,7 +319,10 @@ impl Registry {
         let mut found: Vec<(Session, bool)> = Vec::new();
         let pids = self.scan_tmux(panes, &procs, active, ids, &mut found).await;
         if let Some(herdr) = &self.backends.herdr {
-            self.scan_herdr(herdr, active, ids, &mut found).await;
+            self.scan_herdr(herdr, &procs, active, ids, &mut found).await;
+        }
+        if let Some(core) = &self.backends.herdr_gui {
+            self.scan_herdr_gui(core, &procs, active, ids, &mut found).await;
         }
         if crate::codex_daemon::running() {
             self.link_daemon_threads(&mut found, &procs, ids).await;
@@ -314,6 +354,7 @@ impl Registry {
             let shell = match (&s.backend, &self.backends.herdr) {
                 (Backend::Tmux, _) => s.info.instance.as_deref().and_then(|p| p.parse().ok()),
                 (Backend::Herdr, Some(herdr)) => ids.herdr_shell(herdr, &s.pane).await,
+                (Backend::HerdrGui, _) => s.root_pid,
                 _ => None,
             };
             let Some((_, pid)) = shell.and_then(|shell| agent_in(procs, shell)) else {
@@ -382,8 +423,8 @@ impl Registry {
             let Some((agent, pid)) = agent_in(procs, pane.pid) else { continue };
             pids.push(pid);
             let screen_text = self.backends.tmux.screen(&pane.id).await.unwrap_or_default();
-            let reading = screen::read(&screen::parse(&screen_text), &pane.title);
-            let transcript = ids.transcript_for_pid(&agent, pid, &pane.cwd, procs).await;
+            let reading = screen::read_agent(&screen::parse(&screen_text), &pane.title, &agent);
+            let transcript = ids.transcript_for_pid(&agent, pid, &pane.cwd, &pane.title, procs).await;
             let in_front = pane.visible && active;
             let session = Session {
                 info: SessionInfo {
@@ -418,6 +459,8 @@ impl Registry {
                 activity: None,
                 in_front,
                 working_since: 0,
+                reads_screen: true,
+                root_pid: None,
             };
             found.push((session, in_front));
         }
@@ -425,7 +468,7 @@ impl Registry {
     }
 
     /// The agents Herdr runs, with the state it tells.
-    async fn scan_herdr(&self, herdr: &Herdr, active: bool, ids: &mut IdCache, found: &mut Vec<(Session, bool)>) {
+    async fn scan_herdr(&self, herdr: &Herdr, procs: &[Proc], active: bool, ids: &mut IdCache, found: &mut Vec<(Session, bool)>) {
         let prev = self.list.borrow().clone();
         let agents = match herdr.agents().await {
             Ok(agents) => {
@@ -445,7 +488,34 @@ impl Registry {
             }
         };
         for a in agents {
-            found.push(herdr_session(herdr, a, &prev, active, ids).await);
+            found.push(herdr_session(herdr, a, procs, &prev, active, ids).await);
+        }
+    }
+
+    /// The agents in the terminals Herdr's desktop app shows, with the state they report.
+    async fn scan_herdr_gui(&self, core: &HerdrCore, procs: &[Proc], active: bool, ids: &mut IdCache, found: &mut Vec<(Session, bool)>) {
+        let prev = self.list.borrow().clone();
+        let (terminals, layout, focused) = tokio::join!(core.terminals(), core.layout(), core.focused());
+        let terminals = match terminals {
+            Ok(list) => {
+                self.herdr_gui_misses.store(0, Ordering::Relaxed);
+                list
+            }
+            Err(e) => {
+                // Not running at all: nothing to keep. Slow to answer: as for Herdr TUI.
+                if prev.iter().any(|s| s.backend == Backend::HerdrGui) && self.herdr_gui_misses.fetch_add(1, Ordering::Relaxed) < HERDR_GRACE_SCANS {
+                    found.extend(prev.iter().filter(|s| s.backend == Backend::HerdrGui).map(|s| (s.clone(), s.in_front)));
+                }
+                if std::env::var_os("MAU_DEBUG").is_some() {
+                    eprintln!("scan: herdr-core: {e:#}");
+                }
+                return;
+            }
+        };
+        for t in terminals {
+            let Some((agent, pid)) = agent_in(procs, t.pid) else { continue };
+            let in_front = active && focused.as_deref() == Some(t.address.as_str());
+            found.push(herdr_gui_session(core, t, agent, pid, &layout, in_front, procs, &prev, ids).await);
         }
     }
 
@@ -481,8 +551,8 @@ impl Registry {
                 s.info.status = Status::Idle;
             }
             s.info.has_chat = s.transcript.is_some();
-            // In tmux, the agent's own hooks say what it does (Herdr reads them itself).
-            if s.backend == Backend::Tmux
+            // Read off the screen, the agent's own hooks say what it does (Herdr reads them itself).
+            if s.reads_screen
                 && let Some((path, kind)) = &s.transcript
                 && let Some(id) = hook_session(path, *kind)
                 && let Some(hook) = crate::hooks::read(&id)
@@ -496,8 +566,10 @@ impl Registry {
                     s.choices.clear();
                 }
             }
-            // Herdr reads Claude's state itself, but calls its compacting while it waits working.
-            if s.backend == Backend::Herdr
+            // Herdr reads Claude's state itself (Claude reports it to Herdr GUI), but calls its
+            // compacting while it waits working.
+            if matches!(s.backend, Backend::Herdr | Backend::HerdrGui)
+                && !s.reads_screen
                 && s.info.status == Status::Working
                 && let Some((path, Kind::Claude)) = &s.transcript
                 && let Some(id) = hook_session(path, Kind::Claude)
@@ -511,14 +583,30 @@ impl Registry {
             } else {
                 seen
             };
-            if s.backend != Backend::CodexApp
+            if s.info.agent == "agy" {
+                // Both the terminal and the transcript must agree. Old, interrupted
+                // transcripts can end on an unresolved call indefinitely.
+                s.form = None;
+                if let Some(form) = ask {
+                    let text = self.backends.screen(s, 80).await.unwrap_or_default();
+                    let lines = screen::parse(&text);
+                    if crate::agy::ready(&lines, &form) || crate::agy::answering(&s.info.id) {
+                        s.info.status = Status::Blocked;
+                        s.question = form.questions.first().map(|q| q.question.clone());
+                        s.choices.clear();
+                        s.form = Some(form);
+                    } else if crate::agy::asking(&lines) {
+                        s.info.status = Status::Blocked;
+                    }
+                }
+            } else if s.backend != Backend::CodexApp
                 && let Some(q) = ask.and_then(|f| f.questions.into_iter().next())
             {
                 s.info.status = Status::Blocked;
                 s.question = Some(q.question);
             }
             s.info.activity_ms = s.info.activity_ms.max(modified);
-            if s.backend == Backend::Herdr && s.info.status == Status::Working {
+            if matches!(s.backend, Backend::Herdr | Backend::HerdrGui) && s.info.status == Status::Working {
                 // In 15 s steps: a working agent would otherwise change the list every
                 // second, and the phone redraws everything that shows it.
                 s.info.activity_ms = s.info.activity_ms.max(now_ms() / 15_000 * 15_000);
@@ -542,14 +630,23 @@ fn codex_app_session(thread: crate::codex_app::CodexThread) -> Session {
         activity: thread.activity,
         in_front: false,
         working_since: thread.working_since,
+        reads_screen: false,
+        root_pid: None,
     }
 }
 
 /// One agent Herdr runs, as a session, and whether you look at it. `prev`: the last scan's.
-async fn herdr_session(herdr: &Herdr, a: crate::herdr::Agent, prev: &[Session], active: bool, ids: &mut IdCache) -> (Session, bool) {
+async fn herdr_session(herdr: &Herdr, a: crate::herdr::Agent, procs: &[Proc], prev: &[Session], active: bool, ids: &mut IdCache) -> (Session, bool) {
     let id = format!("herdr:{}", a.pane_id);
     let transcript = match (Kind::of(&a.agent), &a.session) {
         (Some(Kind::Claude), Some(s)) => ids.claude_file(s, &a.cwd).await.map(|p| (p, Kind::Claude)),
+        (Some(Kind::Agy), Some(s)) => agy_log(&agy_home(), s).map(|p| (p, Kind::Agy)),
+        // Without a session id (e.g. Claude started without hooks), look at the process
+        // as in tmux. A different agent running in the same pane is not this one.
+        (Some(Kind::Claude | Kind::Agy), None) => match ids.herdr_shell(herdr, &a.pane_id).await.and_then(|shell| agent_in(procs, shell)) {
+            Some((agent, pid)) if agent == a.agent => ids.transcript_for_pid(&agent, pid, &a.cwd, &a.title, procs).await,
+            _ => None,
+        },
         (Some(Kind::Codex), Some(t)) => ids.codex_file(t).await.map(|p| (p, Kind::Codex)),
         // Herdr names the session file of panes it started, even before omp writes it.
         (Some(Kind::Omp), Some(s)) if s.ends_with(".jsonl") => Some(PathBuf::from(s)).filter(|p| p.exists()).map(|p| (p, Kind::Omp)),
@@ -567,14 +664,18 @@ async fn herdr_session(herdr: &Herdr, a: crate::herdr::Agent, prev: &[Session], 
     };
     let mut question = None;
     let mut choices = vec![];
-    // Herdr knows the state; the question text we read ourselves, only when needed.
-    if status == Status::Blocked {
+    // Antigravity may ask to trust the folder before its first message.
+    if status == Status::Blocked || (a.agent == "agy" && transcript.is_none()) {
         let text = herdr.read(&a.pane_id, 40, false).await.unwrap_or_default();
-        let r = screen::read(&screen::parse(&text), "");
-        question = r.question;
-        choices = r.choices.clone();
-        if r.choices.is_empty() && r.status == Status::Working {
+        let r = screen::read_agent(&screen::parse(&text), "", &a.agent);
+        if r.status == Status::Blocked {
+            status = Status::Blocked;
+        } else if r.choices.is_empty() && r.status == Status::Working {
             status = Status::Working;
+        }
+        if status == Status::Blocked {
+            question = r.question;
+            choices = r.choices;
         }
     }
     let before = prev.iter().find(|s| s.info.id == id);
@@ -615,6 +716,91 @@ async fn herdr_session(herdr: &Herdr, a: crate::herdr::Agent, prev: &[Session], 
         activity: None,
         in_front,
         working_since,
+        reads_screen: false,
+        root_pid: None,
+    };
+    (session, looking)
+}
+
+/// One agent in a terminal of Herdr's desktop app, as a session, and whether you have looked at
+/// its last turn. `pid`: the agent's process; `in_front`: the window shows it and you use the
+/// Mac; `prev`: the last scan's sessions.
+#[allow(clippy::too_many_arguments)]
+async fn herdr_gui_session(core: &HerdrCore, t: crate::herdr_core::Terminal, agent: String, pid: u32, layout: &crate::herdr_core::Layout, in_front: bool, procs: &[Proc], prev: &[Session], ids: &mut IdCache) -> (Session, bool) {
+    let id = format!("{}:{}", Backend::HerdrGui.name(), t.address);
+    let transcript = ids.transcript_for_pid(&agent, pid, &t.cwd, &t.title, procs).await;
+    // The program's own word for what it does ("done" until you look at a finished turn, as in
+    // Herdr TUI); one that says nothing is read off the screen, as in tmux.
+    let reported = t.state.as_deref().map(|state| match state {
+        "working" => Status::Working,
+        "blocked" => Status::Blocked,
+        "idle" | "done" | "error" => Status::Idle,
+        _ => Status::Unknown,
+    });
+    // The core keeps "done" while the window shows the terminal: the window says what it shows.
+    let looking = t.state.as_deref() == Some("idle") || in_front;
+    let reads_screen = reported.is_none();
+    let (mut status, mut question, mut choices) = (reported.unwrap_or(Status::Unknown), None, vec![]);
+    if reads_screen || status == Status::Blocked || (agent == "agy" && transcript.is_none()) {
+        let text = core.read(&t.address, if reads_screen { 0 } else { 40 }).await.unwrap_or_default();
+        let r = screen::read_agent(&screen::parse(&text), &t.title, &agent);
+        question = r.question;
+        choices = r.choices.clone();
+        if reads_screen || r.status == Status::Blocked {
+            status = r.status;
+        } else if r.choices.is_empty() && r.status == Status::Working {
+            status = Status::Working;
+        }
+    }
+    if status != Status::Blocked {
+        choices.clear();
+    }
+    let before = prev.iter().find(|s| s.info.id == id);
+    let working_since = match before {
+        _ if status != Status::Working => 0,
+        Some(s) if s.working_since > 0 => s.working_since,
+        _ => now_ms(),
+    };
+    let space = layout.space(&t.space);
+    // The tab's name when you gave it one in the app, else the agent's title.
+    let title = layout
+        .tab_name(&t.space, &t.tab)
+        .map(String::from)
+        .or_else(|| clean_title(&t.title))
+        .unwrap_or_else(|| folder(&t.cwd));
+    let session = Session {
+        info: SessionInfo {
+            id,
+            backend: Backend::HerdrGui.name().into(),
+            agent,
+            title,
+            group: space.map(|(s, _)| s.name.clone()).unwrap_or_else(|| folder(&t.cwd)),
+            cwd: t.cwd,
+            status,
+            activity_ms: before.map_or(0, |s| s.info.activity_ms),
+            has_chat: false,
+            last_message_ms: 0,
+            last_reply_ms: 0,
+            seen_ms: 0,
+            space: Some(t.space.clone()),
+            space_order: space.map_or(0, |(_, n)| n),
+            // The core gives an address out again only after it restarts: its start time tells
+            // the terminals apart.
+            instance: Some(t.created_ms.to_string()),
+            holder_group: space.map(|(s, _)| s.name.clone()),
+        },
+        backend: Backend::HerdrGui,
+        pane: t.address,
+        tab: String::new(),
+        transcript,
+        question,
+        choices,
+        form: None,
+        activity: None,
+        in_front,
+        working_since,
+        reads_screen,
+        root_pid: Some(t.pid),
     };
     (session, looking)
 }
@@ -632,12 +818,14 @@ fn herdr_instance(before: Option<&Session>, transcript: &Option<(PathBuf, Kind)>
 
 /// A Herdr session's name: the tab's label when you gave it one, else the agent's title.
 fn herdr_title(tab_label: &str, title: &str, cwd: &str) -> String {
-    if !herdr_default_label(tab_label) && clean_title(tab_label) != clean_title(title) {
-        // You renamed the tab in Herdr: that is its name here too.
-        clean_title(tab_label).unwrap_or_else(|| tab_label.to_string())
-    } else {
-        clean_title(title).unwrap_or_else(|| folder(cwd))
+    // Herdr can shorten a launch command to its flags and apply that label to
+    // every pane of a split tab, including a different agent with its own title.
+    let mut words = tab_label.split_whitespace();
+    let flags = matches!(words.next(), Some("add-dir" | "--add-dir")) && words.all(|w| w == "--add-dir");
+    if !herdr_default_label(tab_label) && !flags && clean_title(tab_label) != clean_title(title) {
+        return clean_title(tab_label).unwrap_or_else(|| tab_label.to_string());
     }
+    clean_title(title).unwrap_or_else(|| folder(cwd))
 }
 
 /// A label Herdr gave the tab itself, not a name you gave it. Herdr 0.9 labels a new tab with
@@ -660,7 +848,7 @@ fn hook_session(path: &std::path::Path, kind: Kind) -> Option<String> {
     match kind {
         Kind::Claude => Some(stem.to_string()),
         Kind::Codex => stem.get(stem.len().checked_sub(36)?..).map(str::to_string),
-        Kind::Omp => None,
+        Kind::Omp | Kind::Agy => None,
     }
 }
 
@@ -712,7 +900,7 @@ fn is_command(t: &str) -> bool {
     let t = t.trim();
     let first = t.split_whitespace().next().unwrap_or("");
     let program = first.rsplit('/').next().unwrap_or(first);
-    ["claude", "codex", "omp"].contains(&program) && t.len() > program.len()
+    ["claude", "codex", "omp", "agy"].contains(&program) && t.len() > program.len()
         || t.starts_with("--")
         || t.starts_with("model ") && t.contains(" -- ")
         || t.contains("--model ")
@@ -783,6 +971,21 @@ pub fn agent_name(args: &str) -> Option<String> {
     // Headless helpers are not interactive sessions: a subcommand right after the program, or
     // the stream-json output flag. Only options count, up to "--" (a prompt follows it).
     let own: Vec<&str> = words[at.min(words.len())..].iter().copied().take_while(|w| *w != "--").collect();
+    if name == "agy" {
+        // agy models, acp, conversations etc. are separate programs, not a TUI. ps flattens
+        // the interactive prompt into words too, so stop looking for options at that flag.
+        if own.first().is_some_and(|s| !s.starts_with('-')) {
+            return None;
+        }
+        for word in &own {
+            match word.split('=').next()? {
+                "-i" | "--prompt-interactive" => break,
+                "-p" | "--print" | "--prompt" | "--output-format" | "-h" | "--help" | "--version" => return None,
+                _ => {}
+            }
+        }
+        return Some(name);
+    }
     let subcommand = own.first().is_some_and(|w| matches!(*w, "mcp" | "app-server"));
     let stream = own.windows(2).any(|w| w == ["--output-format", "stream-json"]) || own.contains(&"--output-format=stream-json");
     if subcommand || stream {
@@ -861,13 +1064,19 @@ impl IdCache {
         *e
     }
 
-    async fn transcript_for_pid(&mut self, agent: &str, pid: u32, cwd: &str, procs: &[Proc]) -> Option<(PathBuf, Kind)> {
+    async fn transcript_for_pid(&mut self, agent: &str, pid: u32, cwd: &str, title: &str, procs: &[Proc]) -> Option<(PathBuf, Kind)> {
         match Kind::of(agent)? {
             Kind::Claude => {
                 let quick = std::env::var_os("MAU_CLAUDE_AGENTS_DIR").is_some();
-                if !self.claude_by_pid.contains_key(&pid) && (quick || self.claude_checked.is_none_or(|t| t.elapsed() > Duration::from_secs(5))) {
+                let older = |secs| self.claude_checked.is_none_or(|t| t.elapsed() > Duration::from_secs(secs));
+                // A new Claude is looked for every 5 s; a known one's session again every 10 s
+                // (`/clear` and `/resume` change it in the same process).
+                if (!self.claude_by_pid.contains_key(&pid) && (quick || older(5))) || older(10) {
                     self.claude_checked = Some(Instant::now());
-                    self.claude_by_pid = claude_agents().await;
+                    // A failed look keeps what the last one said.
+                    if let Some(agents) = claude_agents().await {
+                        self.claude_by_pid = agents;
+                    }
                 }
                 let session = self.claude_by_pid.get(&pid)?.clone();
                 self.claude_file(&session, cwd).await.map(|p| (p, Kind::Claude))
@@ -876,7 +1085,21 @@ impl IdCache {
                 let thread = self.codex_thread(pid, procs).await?;
                 self.codex_file(&thread).await.map(|p| (p, Kind::Codex))
             }
-            Kind::Omp => self.omp_file(&format!("pid:{pid}"), cwd, "").await.map(|p| (p, Kind::Omp)),
+            Kind::Agy => {
+                // A new conversation can replace the old one in the same process. As with
+                // omp, check again soon, but avoid running lsof every second for every pane.
+                let key = format!("agy:{pid}");
+                if let Some((p, at)) = self.files.get(&key)
+                    && at.elapsed() < Duration::from_secs(2)
+                {
+                    return p.clone().map(|p| (p, Kind::Agy));
+                }
+                let home = agy_home();
+                let file = agy_of_open_files(&home, &open_files(pid).await).and_then(|id| agy_log(&home, id));
+                self.files.insert(key, (file.clone(), Instant::now()));
+                file.map(|p| (p, Kind::Agy))
+            }
+            Kind::Omp => self.omp_file(&format!("pid:{pid}"), cwd, title).await.map(|p| (p, Kind::Omp)),
         }
     }
 
@@ -995,24 +1218,27 @@ async fn find_off_runtime(find: impl FnOnce() -> Option<PathBuf> + Send + 'stati
     tokio::task::spawn_blocking(find).await.ok().flatten()
 }
 
-async fn claude_agents() -> HashMap<u32, String> {
+/// Claude Code's sessions by pid; `None` when `claude agents` failed or took over 3 s.
+async fn claude_agents() -> Option<HashMap<u32, String>> {
     // Tests: stand-in agents register here instead of in Claude Code's own list.
     if let Ok(dir) = std::env::var("MAU_CLAUDE_AGENTS_DIR") {
-        return std::fs::read_dir(dir)
+        return Some(std::fs::read_dir(dir)
             .into_iter()
             .flatten()
             .flatten()
             .filter_map(|e| serde_json::from_slice::<Value>(&std::fs::read(e.path()).ok()?).ok())
             .filter_map(|a| Some((a.get("pid")?.as_u64()? as u32, a.get("sessionId")?.as_str()?.to_string())))
-            .collect();
+            .collect());
     }
-    let Ok(out) = Command::new("claude").args(["agents", "--json"]).output().await else { return HashMap::new() };
-    let v: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
-    v.as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|a| Some((a.get("pid")?.as_u64()? as u32, a.get("sessionId")?.as_str()?.to_string())))
-        .collect()
+    let run = Command::new("claude").args(["agents", "--json"]).kill_on_drop(true).output();
+    let out = tokio::time::timeout(Duration::from_secs(3), run).await.ok()?.ok().filter(|o| o.status.success())?;
+    let v: Value = serde_json::from_slice(&out.stdout).ok()?;
+    Some(
+        v.as_array()?
+            .iter()
+            .filter_map(|a| Some((a.get("pid")?.as_u64()? as u32, a.get("sessionId")?.as_str()?.to_string())))
+            .collect(),
+    )
 }
 
 /// The thread a Codex TUI works on: the oldest rollout file its processes hold open
@@ -1074,6 +1300,35 @@ async fn open_files(pid: u32) -> Vec<String> {
         }
     }
     files
+}
+
+const AGY_LOG: &str = ".system_generated/logs/transcript_full.jsonl";
+
+pub fn agy_home() -> PathBuf {
+    std::env::var_os("MAU_AGY_HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".gemini/antigravity-cli"))
+}
+
+pub(crate) fn agy_log(home: &Path, id: &str) -> Option<PathBuf> {
+    if !crate::agent::is_uuid(id) {
+        return None;
+    }
+    let file = home.join("brain").join(id).join(AGY_LOG);
+    file.is_file().then_some(file)
+}
+
+/// Antigravity holds its own conversation's presence lock. It can open other conversations'
+/// files too. If the lock is ambiguous, never guess from the folder or the newest transcript.
+fn agy_of_open_files<'a>(home: &Path, open: &'a [String]) -> Option<&'a str> {
+    let dir = home.join("presence");
+    let mut ids = open.iter().filter_map(|file| {
+        let path = Path::new(file);
+        if path.parent()? != dir {
+            return None;
+        }
+        path.file_name()?.to_str()?.strip_suffix(".lock").filter(|id| crate::agent::is_uuid(id))
+    });
+    let id = ids.next()?;
+    ids.all(|other| other == id).then_some(id)
 }
 
 /// The Codex thread among a process's open files: its oldest rollout's id.
@@ -1167,6 +1422,53 @@ mod tests {
     }
 
     #[test]
+    fn agy_follows_only_its_own_presence_lock() {
+        let home = Path::new("/test/.gemini/antigravity-cli");
+        let a = "00000000-0000-4000-8000-000000000001";
+        let b = "00000000-0000-4000-8000-000000000002";
+        let mut files = vec![
+            format!("{}/brain/{b}/{AGY_LOG}", home.display()),
+            format!("/elsewhere/presence/{b}.lock"),
+            format!("{}/presence/invalid.lock", home.display()),
+        ];
+        assert_eq!(agy_of_open_files(home, &files), None);
+        files.push(format!("{}/presence/{a}.lock", home.display()));
+        assert_eq!(agy_of_open_files(home, &files), Some(a));
+        files.push(format!("{}/presence/{b}.lock", home.display()));
+        assert_eq!(agy_of_open_files(home, &files), None, "two different locks");
+    }
+
+    #[test]
+    fn agy_chats_with_the_same_file_name_stay_apart() {
+        let dir = std::env::temp_dir().join(format!("mau-agy-{}-{}", std::process::id(), now_ms()));
+        std::fs::create_dir(&dir).unwrap();
+        for n in 1..=2 {
+            let id = format!("00000000-0000-4000-8000-00000000000{n}");
+            let path = dir.join("brain").join(&id).join(".system_generated/logs/transcript_full.jsonl");
+            assert!(agy_log(&dir, &id).is_none());
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "").unwrap();
+            assert_eq!(agy_log(&dir, &id).as_ref(), Some(&path));
+            assert_eq!(agy_log(&dir, &format!("../brain/{id}")), None);
+            assert_eq!(transcript_stem(&path), format!("agy-{id}"));
+            assert_eq!(hook_session(&path, Kind::Agy), None);
+        }
+        assert_eq!(transcript_stem(Path::new("/tmp/rollout-xyz.jsonl")), "rollout-xyz");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn only_interactive_agy_is_a_session() {
+        for cmd in ["/home/me/.local/bin/agy", "agy -c", "agy --model g -i explain -p", "agy --prompt-interactive=explain --output-format stream-json"] {
+            assert_eq!(agent_name(cmd).as_deref(), Some("agy"), "{cmd}");
+        }
+        for cmd in ["agy models", "agy acp", "agy conversations list", "agy --help", "agy --version", "agy --model g -p hi", "agy --print=hi", "agy --prompt hi"] {
+            assert_eq!(agent_name(cmd), None, "{cmd}");
+        }
+        assert_eq!(clean_title("agy --prompt-interactive=hi"), None);
+    }
+
+    #[test]
     fn agent_names() {
         assert_eq!(agent_name("claude --resume x").as_deref(), Some("claude"));
         assert_eq!(agent_name("/Users/a/.local/share/claude/versions/2.1.318 --foo").as_deref(), Some("claude"));
@@ -1227,6 +1529,8 @@ mod tests {
             activity: None,
             in_front: false,
             working_since: 0,
+            reads_screen: false,
+            root_pid: None,
         };
         // New terminal, same conversation: the same session.
         assert_eq!(herdr_instance(Some(&before), &chat, "term_b").as_deref(), Some("term_a"));
@@ -1255,6 +1559,10 @@ mod tests {
         assert_eq!(herdr_title("", "Fix the login bug", "/src/app"), "Fix the login bug");
         // Herdr's label following the title is not a rename either.
         assert_eq!(herdr_title("✳ Fix the login bug", "✳ Fix the login bug", "/src/app"), "Fix the login bug");
+        // A sibling agy pane launched with two extra folders.
+        assert_eq!(herdr_title("add-dir --add-dir", "✳ Checkout", "/src/app"), "Checkout");
+        assert_eq!(herdr_title("add-dir --add-dir", "agy --add-dir /src/lib --add-dir /src/api", "/src/app"), "app");
+        assert_eq!(herdr_title("add-dir support", "✳ Checkout", "/src/app"), "add-dir support");
         // A name you gave the tab wins over the agent's title.
         assert_eq!(herdr_title("КС: рейс", "✳ Fix the login bug", "/src/app"), "КС: рейс");
         assert_eq!(herdr_title("1: build", "Fix the login bug", "/src/app"), "1: build");
@@ -1277,5 +1585,84 @@ mod tests {
         assert_eq!(clean_title("π > ⏲️ SLEEP: Run sleep 40 in shell").as_deref(), Some("Run sleep 40 in shell"));
         assert_eq!(clean_title("π > Fix the bug").as_deref(), Some("Fix the bug"));
         assert_eq!(clean_title("TODO: ship it").as_deref(), Some("TODO: ship it"), "only omp's own tag goes");
+    }
+
+    /// With no session id from Herdr, use the pane's processes.
+    #[tokio::test]
+    async fn herdr_agents_without_a_session_id_are_found_by_process() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let socket = std::env::temp_dir().join(format!("mau-herdr-safe-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&socket);
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let (r, mut w) = stream.into_split();
+                let mut line = String::new();
+                BufReader::new(r).read_line(&mut line).await.unwrap();
+                let req: Value = serde_json::from_str(&line).unwrap();
+                let reply = match req["method"].as_str() {
+                    Some("pane.process_info") => serde_json::json!({"result": {"process_info": {"shell_pid": 10}}}),
+                    Some("pane.read") => serde_json::json!({"result": {"read": {"text":
+                        "Accessing workspace:\n\n/opt/project\n\nDo you trust the contents of this project?\n\nAntigravity CLI requires permission to read, edit, and execute files here.\n\n> Yes, I trust this folder\n  No, exit\n\n  ↑/↓ Navigate · enter Confirm\n         Gemini 4 Neon · high"
+                    }}}),
+                    _ => serde_json::json!({"error": {"code": "unexpected", "message": "?"}}),
+                };
+                w.write_all(format!("{reply}\n").as_bytes()).await.unwrap();
+            }
+        });
+        let mut herdr = Herdr::default();
+        herdr.socket = socket.clone();
+        let agent = |session: Option<&str>| crate::herdr::Agent {
+            pane_id: "w1:p1".into(),
+            terminal: "t1".into(),
+            agent: "claude".into(),
+            status: "idle".into(),
+            cwd: "/x".into(),
+            title: "Review".into(),
+            session: session.map(String::from),
+            focused: false,
+            tab_id: "w1:t1".into(),
+            tab_label: String::new(),
+            space_id: "w1".into(),
+            space_label: String::new(),
+            space_number: 1,
+        };
+        let procs = [
+            Proc { pid: 10, ppid: 1, args: "-zsh".into() },
+            Proc { pid: 11, ppid: 10, args: "claude --name Review --safe-mode".into() },
+        ];
+        let file = PathBuf::from("/h/.claude/projects/-x/5e55a0e0-0000-4000-8000-000000000001.jsonl");
+        let mut ids = IdCache::default();
+        ids.claude_by_pid.insert(11, "5e55a0e0-0000-4000-8000-000000000001".into());
+        ids.claude_checked = Some(Instant::now());
+        ids.files.insert("c:5e55a0e0-0000-4000-8000-000000000001".into(), (Some(file.clone()), Instant::now()));
+
+        let (s, _) = herdr_session(&herdr, agent(None), &procs, &[], false, &mut ids).await;
+        assert_eq!(s.transcript, Some((file, Kind::Claude)));
+        // A shell with no Claude under it has no transcript; nor one whose nearest agent is
+        // another (Claude run by Oh My Pi): that one's file would be read as Claude's.
+        let (s, _) = herdr_session(&herdr, agent(None), &procs[..1], &[], false, &mut ids).await;
+        assert_eq!(s.transcript, None);
+        let under_omp = [
+            Proc { pid: 10, ppid: 1, args: "-zsh".into() },
+            Proc { pid: 12, ppid: 10, args: "omp".into() },
+            Proc { pid: 11, ppid: 12, args: "claude --safe-mode".into() },
+        ];
+        let (s, _) = herdr_session(&herdr, agent(None), &under_omp, &[], false, &mut ids).await;
+        assert_eq!(s.transcript, None);
+        // Before agy's first conversation, Herdr may still call a trust prompt idle.
+        let mut agy = agent(None);
+        agy.agent = "agy".into();
+        let procs = [Proc { pid: 13, ppid: 10, args: "agy".into() }];
+        ids.files.insert("agy:13".into(), (None, Instant::now()));
+        let (s, _) = herdr_session(&herdr, agy.clone(), &procs, &[], false, &mut ids).await;
+        assert_eq!(s.info.status, Status::Blocked);
+        assert_eq!(s.choices.len(), 2);
+        let file = PathBuf::from("/test/brain/00000000-0000-4000-8000-000000000001").join(AGY_LOG);
+        ids.files.insert("agy:13".into(), (Some(file.clone()), Instant::now()));
+        let (s, _) = herdr_session(&herdr, agy, &procs, &[], false, &mut ids).await;
+        assert_eq!(s.transcript, Some((file, Kind::Agy)));
+        assert_eq!(s.info.status, Status::Idle);
+        let _ = std::fs::remove_file(&socket);
     }
 }

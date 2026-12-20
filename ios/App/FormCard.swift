@@ -6,12 +6,14 @@ struct FormCard: View {
     @Environment(AppModel.self) private var model
     let store: SessionStore
     let form: QuestionForm
+    var cap: CGFloat = 380
 
     @State private var page = 0
     @State private var picks: [[UInt32]] = []
     @State private var texts: [String] = []
     /// The answers did not reach the Mac: why, above the button that sends them again.
     @State private var failed: String?
+    @State private var contentHeight: CGFloat = 0
     @FocusState private var typing: Bool
 
     private var count: Int { form.questions.count }
@@ -38,26 +40,14 @@ struct FormCard: View {
                     .accessibilityHidden(true)
                 }
             }
-            Text(verbatim: q.question)
-                .font(.callout.weight(.semibold))
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("form-question")
-            VStack(spacing: 6) {
-                ForEach(Array(q.options.enumerated()), id: \.offset) { i, o in
-                    option(q, index: UInt32(i + 1), o)
-                }
-                if !q.multi {
-                    TextField("Your answer", text: textBinding, axis: .vertical)
-                        .lineLimit(1...3)
-                        .focused($typing)
-                        .submitLabel(.next)
-                        .onSubmit(next)
-                        .font(.callout)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .frame(minHeight: 44)
-                        .background(Palette.quiet, in: RoundedRectangle(cornerRadius: Radius.inner, style: .continuous))
-                        .accessibilityIdentifier("form-text")
+            // Wrap in ScrollView only when content overflows cap (same iOS 26.6 tap/sizing rule as QuestionCard).
+            Group {
+                if contentHeight > cap {
+                    ScrollView { questionBody(q) }
+                        .scrollBounceBehavior(.basedOnSize)
+                        .frame(height: cap)
+                } else {
+                    questionBody(q)
                 }
             }
             if let failed {
@@ -72,6 +62,7 @@ struct FormCard: View {
                     Button { withAnimation(.snappy) { page -= 1 } } label: {
                         Image(systemName: "chevron.left").font(.body.weight(.semibold)).frame(width: 44, height: 44)
                     }
+                    .disabled(store.formSending)
                     .accessibilityLabel("Back")
                 }
                 Spacer()
@@ -99,6 +90,35 @@ struct FormCard: View {
         .glassCard()
         .onAppear(perform: reset)
         .onChange(of: form) { _, _ in reset() }
+    }
+
+    private func questionBody(_ q: FormQuestion) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(verbatim: q.question)
+                .font(.callout.weight(.semibold))
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("form-question")
+            VStack(spacing: 6) {
+                ForEach(Array(q.options.enumerated()), id: \.offset) { i, o in
+                    option(q, index: UInt32(i + 1), o)
+                }
+                if !q.multi || form.requestId != nil {
+                    TextField("Your answer", text: textBinding, axis: .vertical)
+                        .lineLimit(1...3)
+                        .focused($typing)
+                        .disabled(store.formSending)
+                        .submitLabel(page == count - 1 ? .send : .next)
+                        .onSubmit(next)
+                        .font(.callout)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .frame(minHeight: 44)
+                        .background(Palette.quiet, in: RoundedRectangle(cornerRadius: Radius.inner, style: .continuous))
+                        .accessibilityIdentifier("form-text")
+                }
+            }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
     }
 
     private func option(_ q: FormQuestion, index: UInt32, _ o: FormOption) -> some View {
@@ -162,6 +182,7 @@ struct FormCard: View {
     private func pick(_ q: FormQuestion, _ index: UInt32) {
         guard picks.indices.contains(page) else { return }
         if q.multi {
+            texts[page] = ""
             if let i = picks[page].firstIndex(of: index) { picks[page].remove(at: i) } else { picks[page].append(index) }
         } else {
             picks[page] = [index]
@@ -172,7 +193,7 @@ struct FormCard: View {
     }
 
     private func next() {
-        guard answered(page) else { return }
+        guard !store.formSending, answered(page) else { return }
         typing = false
         if page < count - 1 {
             withAnimation(.snappy) { page += 1 }
@@ -189,7 +210,7 @@ struct FormCard: View {
         failed = nil
         Haptic.tap(.medium)
         Task {
-            do { try await model.answerForm(answers, in: store) } catch { failed = error.userMessage }
+            do { try await model.answerForm(answers, for: form, in: store) } catch { if store.form == form { failed = error.userMessage } }
         }
     }
 

@@ -20,6 +20,8 @@ import androidx.compose.ui.test.junit4.ComposeTestRule
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.assertIsFocused
@@ -70,6 +72,16 @@ class SessionsListTest {
         compose.onNode(hasTestTag("sessions")).performScrollToNode(m)
     }
 
+    @Test fun recentSections() {
+        Ui.launch("MAU_DEMO" to "1").use {
+            compose.waitFor("session-row")
+            for (title in listOf("Waiting for you", "New replies", "Working", "Others")) {
+                scrollTo(hasText(title))
+            }
+            scrollTo(row("Relay reconnect backoff"))
+        }
+    }
+
     /**
      * Recent first, on the left, the one the app opens with; Herdr's tab groups, and none for a
      * holder with no sessions; the choice is kept.
@@ -110,7 +122,8 @@ class SessionsListTest {
             val herdr = compose.tag("tab-herdr").fetchSemanticsNode().boundsInRoot
             val tmux = compose.tag("tab-tmux").fetchSemanticsNode().boundsInRoot
             assertTrue("Herdr's tab is not before tmux's", herdr.left < tmux.left)
-            compose.waitFor("session-row", "Nightly backup script")
+            scrollTo(row("Nightly backup script"))
+            compose.tag("sessions").performScrollToIndex(0)
             compose.waitFor("session-row", "Fix flaky login test on CI")
             compose.tag("tab-tmux").performClick()
             compose.waitFor("project", "ops")
@@ -143,6 +156,27 @@ class SessionsListTest {
             compose.tag("holder-herdr").assertIsEnabled()
             compose.tag("back").performClick()
             compose.waitFor("tab-tmux")
+        }
+    }
+
+    /** Five tabs (Recent and four holders) keep full labels and scroll sideways instead of crowding. */
+    @Test fun manyHolderTabsScrollWithoutCrowding() {
+        Ui.launch("MAU_DEMO" to "1", "MAU_DEMO_HOLDERS" to "1").use {
+            val ids = listOf("tab-recent", "tab-herdr", "tab-herdr-gui", "tab-codex-app", "tab-tmux")
+            for (id in ids) compose.waitFor(id)
+            val spans = ids.map {
+                val n = compose.tag(it).fetchSemanticsNode()
+                n.positionInRoot.x to (n.positionInRoot.x + n.size.width)
+            }
+            for (i in 0 until spans.lastIndex) {
+                assertTrue("${ids[i]} overlaps ${ids[i + 1]}", spans[i].second <= spans[i + 1].first)
+            }
+            compose.tag("tab-tmux").performScrollTo().performClick()
+            compose.tag("tab-tmux").assertIsSelected()
+            compose.waitFor("session-row", "Disk usage report")
+            compose.tag("tab-recent").performScrollTo().performClick()
+            compose.tag("tab-recent").assertIsSelected()
+            compose.waitFor("session-row", "Fix flaky login test on CI")
         }
     }
 
@@ -204,6 +238,32 @@ class SessionsListTest {
         }
     }
 
+    @Test fun keepsPlaceInLongWorkspace() {
+        val flags = arrayOf("MAU_DEMO" to "1", "MAU_DEMO_MANY" to "1")
+        Ui.launch(*flags).use {
+            compose.waitFor("tab-herdr")
+            compose.tag("tab-herdr").performClick()
+            scrollTo(hasTestTag("more-sessions"))
+            compose.tag("more-sessions").performClick()
+            val deep = row("Notes #20")
+            scrollTo(deep)
+            fun location() = compose.onNode(deep, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.top
+            val top = location()
+            compose.onNode(deep, useUnmergedTree = true).performClick()
+            compose.waitFor("session")
+            // A row above us disappears while we are away.
+            Ui.model(*flags) { it.list.remove("demo:many1") }
+            compose.tag("back").performClick()
+            compose.waitFor("session-row", "Notes #20")
+            assertEquals(top, location(), 2f)
+            compose.tag("tab-recent").performClick()
+            compose.waitFor("session-row", "Fix flaky login test on CI")
+            compose.tag("tab-herdr").performClick()
+            compose.waitFor("session-row", "Notes #20")
+            assertEquals(top, location(), 2f)
+        }
+    }
+
     /** test10_unreadMark: a reply you have not read is marked until the session is opened. */
     @Test fun unreadMark() {
         Ui.launch("MAU_DEMO" to "1").use {
@@ -215,7 +275,9 @@ class SessionsListTest {
             compose.waitFor("session")
             compose.waitForText("Speed up search on the docs site")
             compose.tag("back").performClick()
-            compose.waitFor("session-row", "Speed up search on the docs site")
+            compose.waitFor("session-row")
+            compose.onAllNodes(hasText("New replies")).assertCountEquals(0)
+            scrollTo(pi)
             compose.onAllNodes(hasTestTag("unread"), useUnmergedTree = true).assertCountEquals(0)
         }
     }
@@ -232,7 +294,8 @@ class SessionsListTest {
     @Test fun renameAndClose() {
         Ui.launch("MAU_DEMO" to "1").use {
             val relay = row("Relay reconnect backoff")
-            compose.waitFor("session-row", "Relay reconnect backoff")
+            compose.waitFor("session-row")
+            scrollTo(relay)
             compose.onNode(relay, useUnmergedTree = true).performTouchInput { longClick() }
             compose.waitFor("menu-rename")
             compose.tag("menu-rename").performClick()
@@ -266,7 +329,8 @@ class SessionsListTest {
     @Test fun swipeActions() {
         Ui.launch("MAU_DEMO" to "1").use {
             val relay = row("Relay reconnect backoff")
-            compose.waitFor("session-row", "Relay reconnect backoff")
+            compose.waitFor("session-row")
+            scrollTo(relay)
             compose.onNode(relay, useUnmergedTree = true).performTouchInput { swipeLeft() }
             compose.waitFor("swipe-rename")
             compose.tag("swipe-rename").performClick()
@@ -284,6 +348,7 @@ class SessionsListTest {
             compose.gone("swipe-close")
             compose.onAllNodes(hasTestTag("session"), useUnmergedTree = true).assertCountEquals(0)
             // One card open at a time: another swiped puts the first back.
+            scrollTo(row("Release notes"))
             compose.onNode(row("Release notes"), useUnmergedTree = true).performTouchInput { swipeLeft() }
             compose.waitFor("swipe-close")
             compose.onNode(swiped, useUnmergedTree = true).performTouchInput { swipeLeft() }

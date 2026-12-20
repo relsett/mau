@@ -7,17 +7,18 @@ use std::time::{Duration, Instant};
 use mau_core::proto::AgentModel;
 use serde_json::Value;
 
-/// Oh My Pi's catalog takes seconds to list: kept this long.
-const OMP_FRESH: Duration = Duration::from_secs(600);
-/// No catalog (no Oh My Pi here, or it failed): not asked again for this long, so a phone
-/// connecting does not start a login shell each time.
-const OMP_NONE_FRESH: Duration = Duration::from_secs(120);
-static OMP: Mutex<Option<(Instant, Vec<AgentModel>)>> = Mutex::new(None);
-/// A listing of Oh My Pi's catalog is running: one at a time.
-static LISTING: AtomicBool = AtomicBool::new(false);
+/// Keep independent caches: a slow or missing CLI must not discard the other's models.
+struct Catalog {
+    command: &'static str,
+    parse: fn(&str) -> Vec<AgentModel>,
+    kept: Mutex<Option<(Instant, Vec<AgentModel>)>>,
+    listing: AtomicBool,
+}
 
-/// Every agent's models; Oh My Pi's waited for at most `wait` when they are not kept. Codex
-/// Desktop runs the same Codex models under its own agent id.
+static OMP: Catalog = Catalog::new("omp models --json", parse_omp);
+static AGY: Catalog = Catalog::new("agy models", parse_agy);
+
+/// Codex Desktop runs the same Codex models under its own agent id.
 pub async fn list(wait: Duration, with_codex_app: bool) -> Vec<AgentModel> {
     let mut out = claude();
     let codex = codex();
@@ -29,20 +30,16 @@ pub async fn list(wait: Duration, with_codex_app: bool) -> Vec<AgentModel> {
         }));
     }
     out.extend(codex);
-    out.extend(omp(wait).await);
+    let (omp, agy) = tokio::join!(OMP.list(wait), AGY.list(wait));
+    out.extend(omp);
+    out.extend(agy);
     out
 }
 
-/// Starts listing Oh My Pi's catalog unless it is kept, so a phone that has just connected
-/// finds it ready.
+/// Start both listings while the phone connects.
 pub fn warm() {
-    if !fresh() {
-        start_listing();
-    }
-}
-
-fn fresh() -> bool {
-    OMP.lock().unwrap().as_ref().is_some_and(|(at, list)| at.elapsed() < if list.is_empty() { OMP_NONE_FRESH } else { OMP_FRESH })
+    OMP.start();
+    AGY.start();
 }
 
 fn claude() -> Vec<AgentModel> {
@@ -76,41 +73,57 @@ fn parse_codex(text: &str) -> Vec<AgentModel> {
     list.into_iter().map(|(_, m)| m).collect()
 }
 
-/// Oh My Pi's models: the kept ones while fresh, else a new listing waited for at most `wait`
-/// (it goes on in the background and is kept for the next ask); the old ones meanwhile.
-async fn omp(wait: Duration) -> Vec<AgentModel> {
-    let until = Instant::now() + wait;
-    if !fresh() {
-        start_listing();
-        while LISTING.load(Ordering::Acquire) && Instant::now() < until {
+impl Catalog {
+    const fn new(command: &'static str, parse: fn(&str) -> Vec<AgentModel>) -> Self {
+        Self { command, parse, kept: Mutex::new(None), listing: AtomicBool::new(false) }
+    }
+
+    /// The last good listing while a slow refresh finishes.
+    async fn list(&'static self, wait: Duration) -> Vec<AgentModel> {
+        self.start();
+        let until = Instant::now() + wait;
+        while self.listing.load(Ordering::Acquire) && Instant::now() < until {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
+        self.kept.lock().unwrap().as_ref().map(|(_, list)| list.clone()).unwrap_or_default()
     }
-    OMP.lock().unwrap().as_ref().map(|(_, list)| list.clone()).unwrap_or_default()
-}
 
-fn start_listing() {
-    if LISTING.swap(true, Ordering::AcqRel) {
-        return;
-    }
-    tokio::spawn(async {
-        let list = list_omp().await;
-        // An empty listing does not replace a catalog kept before (a slow or failed run).
-        let mut kept = OMP.lock().unwrap();
-        if !list.is_empty() || kept.as_ref().is_none_or(|(_, old)| old.is_empty()) {
-            *kept = Some((Instant::now(), list));
+    fn start(&'static self) {
+        let fresh = self.kept.lock().unwrap().as_ref().is_some_and(|(at, list)| {
+            at.elapsed() < Duration::from_secs(if list.is_empty() { 120 } else { 600 })
+        });
+        if fresh || self.listing.swap(true, Ordering::AcqRel) {
+            return;
         }
-        drop(kept);
-        LISTING.store(false, Ordering::Release);
-    });
+        tokio::spawn(async move {
+            let run = tokio::process::Command::new(crate::launch::login_shell())
+                .args(["-lic", self.command])
+                .stdin(std::process::Stdio::null())
+                .kill_on_drop(true)
+                .output();
+            let list = match tokio::time::timeout(Duration::from_secs(40), run).await {
+                Ok(Ok(out)) if out.status.success() => (self.parse)(&String::from_utf8_lossy(&out.stdout)),
+                _ => vec![],
+            };
+            let mut kept = self.kept.lock().unwrap();
+            if !list.is_empty() || kept.as_ref().is_none_or(|(_, old)| old.is_empty()) {
+                *kept = Some((Instant::now(), list));
+            }
+            self.listing.store(false, Ordering::Release);
+        });
+    }
 }
 
-/// `omp models --json`, chat models only, through a login shell for the user's PATH.
-async fn list_omp() -> Vec<AgentModel> {
-    let shell = crate::launch::login_shell();
-    let run = tokio::process::Command::new(shell).args(["-lic", "omp models --json"]).kill_on_drop(true).output();
-    let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(40), run).await else { return vec![] };
-    parse_omp(&String::from_utf8_lossy(&out.stdout))
+/// `agy models` prints one selector and display name per line, separated by a tab.
+fn parse_agy(text: &str) -> Vec<AgentModel> {
+    text.lines()
+        .filter_map(|line| {
+            let (id, name) = line.split_once('\t')?;
+            let name = name.trim();
+            (plain(id) && !name.is_empty() && !name.contains(char::is_control))
+                .then(|| AgentModel { agent: "agy".into(), id: id.into(), name: name.into() })
+        })
+        .collect()
 }
 
 fn parse_omp(text: &str) -> Vec<AgentModel> {
@@ -129,17 +142,20 @@ fn parse_omp(text: &str) -> Vec<AgentModel> {
         .collect()
 }
 
+fn plain(m: &str) -> bool {
+    !m.is_empty() && !m.starts_with('-') && m.chars().all(|c| c.is_ascii_alphanumeric() || "-._/~:".contains(c))
+}
+
 /// The agent's flags for starting with `model`; none for a name that could be anything else
 /// (an option, say: a name never starts with "-").
 pub fn flags(agent: &str, model: Option<&str>) -> Vec<String> {
-    let plain = |m: &&str| !m.is_empty() && !m.starts_with('-') && m.chars().all(|c| c.is_ascii_alphanumeric() || "-._/~:".contains(c));
-    let Some(m) = model.filter(plain) else {
+    let Some(m) = model.filter(|m| plain(m)) else {
         return vec![];
     };
     match agent {
         "claude" => vec!["--model".into(), m.into()],
         "codex" => vec!["-m".into(), m.into()],
-        "omp" => vec![format!("--model={m}")],
+        "omp" | "agy" => vec![format!("--model={m}")],
         _ => vec![],
     }
 }
@@ -162,6 +178,14 @@ mod tests {
         let list = parse_omp(text);
         assert_eq!(list.len(), 1);
         assert_eq!((list[0].id.as_str(), list[0].name.as_str()), ("openrouter/x/y", "Y"));
+    }
+
+    #[test]
+    fn agy_selectors_are_flag_values() {
+        let list = parse_agy("Loading...\ngemini-high\tGemini (High)\n--bad\tBad\nx\t\n");
+        assert_eq!(list, [AgentModel { agent: "agy".into(), id: "gemini-high".into(), name: "Gemini (High)".into() }]);
+        assert_eq!(flags("agy", Some(&list[0].id)), ["--model=gemini-high"]);
+        assert!(flags("agy", Some("--bad")).is_empty());
     }
 
     #[test]

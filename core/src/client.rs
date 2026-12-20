@@ -21,7 +21,7 @@ use tokio::sync::{Notify, watch};
 
 use crate::{
     MauError, RELAY_CHECK, Result, applog, bind, default_relay, is_default_relay, our_relays, parse_ticket, relay_address,
-    proto::{self, AgentModel, AgentUsage, Capabilities, ChatItem, Choice, Completion, Dir, Event, FormAnswer, Meta, ModelInfo, PastSession, QuestionForm, Relay, RemoteFile, Reply, Request, SessionInfo, Space, Status, ToolState, Heard},
+    proto::{self, AgentModel, AgentUsage, Capabilities, ChatItem, Choice, Completion, Dir, Event, FormAnswer, Meta, ModelInfo, PastSession, QuestionForm, Relay, Places, RemoteFile, Reply, Request, SessionInfo, Status, ToolState, Heard},
     spawn_direct_path_keeper,
 };
 
@@ -29,12 +29,15 @@ static RT: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
     tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("tokio runtime")
 });
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-const PING_EVERY: Duration = Duration::from_secs(15);
+/// Per-attempt connect timeout: a working connect over the relay finishes in <2 s.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+/// How long an RPC waits for a live connection (spans a reconnect across relays).
+const LIVE_WAIT: Duration = Duration::from_secs(15);
+const PING_EVERY: Duration = Duration::from_secs(8);
 /// A path that doesn't answer for this long is dead (Wi-Fi gone, app was suspended).
-const PING_TIMEOUT: Duration = Duration::from_secs(8);
+const PING_TIMEOUT: Duration = Duration::from_secs(4);
 /// Back from the background the connection is often dead (iOS suspended us): a check after
-/// `wake` gives up sooner, so a new connection starts in a couple of seconds, not eight.
+/// `wake` gives up sooner, so a new connection starts in a couple of seconds, not four.
 const WAKE_PING_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long a send keeps trying, waiting for a connection included.
 const SEND_GIVE_UP: Duration = Duration::from_secs(180);
@@ -44,17 +47,17 @@ const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Reconnect delays double from the first to the last, with ±25 % jitter; a wake (the app
 /// came to the foreground) or a network change starts over at the first.
 const BACKOFF_FIRST: Duration = Duration::from_millis(300);
-const BACKOFF_LAST: Duration = Duration::from_secs(15);
+const BACKOFF_LAST: Duration = Duration::from_secs(5);
 /// Failed connects in a row before trying the other way of binding (see `run`).
-const TRIES_PER_BIND: u32 = 2;
+const TRIES_PER_BIND: u32 = 1;
 /// Failed connects in a row on one relay before looking for the host on the next (see `run`);
 /// with a VPN up, as many again, so each relay is tried both ways of binding.
-const TRIES_PER_RELAY: u32 = 2;
+const TRIES_PER_RELAY: u32 = 1;
 /// With a VPN up, how long a connection over all interfaces may stay on the relay before we
 /// try the physical interface once for a direct path (see `run`).
 const RELAY_ONLY_SWITCH: Duration = Duration::from_secs(30);
 /// How long that move may take to connect before we go back to the way that worked.
-const MOVE_TIMEOUT: Duration = Duration::from_secs(8);
+const MOVE_TIMEOUT: Duration = Duration::from_secs(6);
 pub use crate::proto::MAX_UPLOAD;
 /// The largest file of an agent's taken from the host: what the host hands out at most (its
 /// `files::MAX`), so a host that says more is not believed.
@@ -351,7 +354,6 @@ impl Mau {
         if let Some(ep) = self.inner.endpoint.lock().unwrap().clone() {
             RT.spawn(async move { ep.network_change().await });
         }
-        self.inner.wake.notify_one();
     }
 
     /// The app came back to the foreground: verify the connection now instead of waiting
@@ -409,7 +411,7 @@ impl Mau {
                 None => default_relay(),
             };
             let relay = relay.filter(|r| !is_default_relay(r)).map(|_| target.clone());
-            let live = inner.live_within(CONNECT_TIMEOUT).await?;
+            let live = inner.live_within(LIVE_WAIT).await?;
             let req = Request::SetRelay { relay: relay.clone() };
             // The host checks the relay before it answers.
             match tokio::time::timeout(REQUEST_TIMEOUT + crate::RELAY_CHECK, Inner::request_on(&live.conn, &req)).await {
@@ -463,8 +465,8 @@ impl Mau {
     }
 
     /// Fills in and submits the agent's question form.
-    pub async fn answer_form(&self, id: String, answers: Vec<FormAnswer>) -> Result<()> {
-        self.ask(Request::AnswerForm { id, answers }).await.map(|_| ())
+    pub async fn answer_form(&self, id: String, answers: Vec<FormAnswer>, request_id: Option<String>) -> Result<()> {
+        self.ask(Request::AnswerForm { id, answers, request_id }).await.map(|_| ())
     }
 
     /// Tells the computer to forget this phone and its push registrations (before the app
@@ -490,7 +492,7 @@ impl Mau {
     pub async fn upload(&self, name: String, path: String) -> Result<String> {
         let inner = self.inner.clone();
         spawn(async move {
-            let live = inner.live_within(CONNECT_TIMEOUT).await?;
+            let live = inner.live_within(LIVE_WAIT).await?;
             tokio::time::timeout(Duration::from_secs(120), upload_file(&live.conn, name, &path))
                 .await
                 .map_err(|_| MauError::TimedOut)?
@@ -502,7 +504,7 @@ impl Mau {
     pub async fn keep_dictation(&self, id: String, at: i64, text: String, engine: String, path: String) -> Result<()> {
         let inner = self.inner.clone();
         spawn(async move {
-            let live = inner.live_within(CONNECT_TIMEOUT).await?;
+            let live = inner.live_within(LIVE_WAIT).await?;
             tokio::time::timeout(Duration::from_secs(120), send_dictation(&live.conn, id, at, text, engine, &path))
                 .await
                 .map_err(|_| MauError::TimedOut)?
@@ -524,7 +526,7 @@ impl Mau {
         let inner = self.inner.clone();
         let languages = whisper_languages(&languages);
         cancellable(&cancel, async move {
-            let live = inner.live_within(CONNECT_TIMEOUT).await?;
+            let live = inner.live_within(LIVE_WAIT).await?;
             match transcribe_on(&live.conn, &path, languages, listener.as_ref()).await {
                 // The stream ended without an answer: a host from before drops a request it
                 // does not know and stays connected.
@@ -544,12 +546,15 @@ impl Mau {
 
     /// Starts an agent in `cwd`: a new conversation (with `prompt` as its first message), or a
     /// past one when `resume` names it; returns the new session id.
-    pub async fn new_session(&self, agent: String, cwd: String, prompt: Option<String>, resume: Option<String>, space: Option<String>, model: Option<String>) -> Result<String> {
+    /// `holder`: one of `Places::starts`; None lets the Mac pick, as hosts before it do.
+    /// `space_name`: the name of the space made for it, when `space` is "new".
+    #[allow(clippy::too_many_arguments)]
+    pub async fn new_session(&self, agent: String, cwd: String, prompt: Option<String>, resume: Option<String>, space: Option<String>, model: Option<String>, holder: Option<String>, space_name: Option<String>) -> Result<String> {
         let inner = self.inner.clone();
         // Retried across reconnects: the token makes the Mac answer a repeat with the session
         // it already started.
         let token = format!("{:016x}{:08x}", unix_nanos() as u64, std::process::id() ^ rand_u32());
-        let req = Request::NewSession { agent, cwd, prompt, resume, token: Some(token), space, model };
+        let req = Request::NewSession { agent, cwd, prompt, resume, token: Some(token), space, model, holder, space_name };
         match spawn(async move { inner.request_retrying(req, NEW_SESSION_GIVE_UP).await }).await? {
             Reply::Created { id } => Ok(id),
             other => Err(unexpected(other)),
@@ -607,7 +612,7 @@ impl Mau {
         let inner = self.inner.clone();
         spawn(async move {
             let fetched = async {
-                let live = inner.live_within(CONNECT_TIMEOUT).await?;
+                let live = inner.live_within(LIVE_WAIT).await?;
                 let fetch = fetch_file(&live.conn, Request::Image { path }, 0, &dest, MAX_IMAGE, Arc::new(NoProgress));
                 tokio::time::timeout(Duration::from_secs(60), fetch).await.map_err(|_| MauError::TimedOut)?
             }
@@ -635,7 +640,7 @@ impl Mau {
         let inner = self.inner.clone();
         spawn(async move {
             let fetched = async {
-                let live = inner.live_within(CONNECT_TIMEOUT).await?;
+                let live = inner.live_within(LIVE_WAIT).await?;
                 let (mut send, mut recv) = live.conn.open_bi().await.map_err(|_| MauError::Unreachable)?;
                 proto::write(&mut send, &Request::File { id, path, have }).await.map_err(|_| MauError::Unreachable)?;
                 let read = tokio::time::timeout(FETCH_STALL, proto::read::<Reply>(&mut recv)).await.map_err(|_| MauError::TimedOut)?;
@@ -673,7 +678,7 @@ impl Mau {
                 other => return Err(unexpected(other)),
             };
             let size = size.ok_or_else(|| MauError::Failed { message: format!("{path} is not a file of {name}") })?;
-            let live = inner.live_within(CONNECT_TIMEOUT).await?;
+            let live = inner.live_within(LIVE_WAIT).await?;
             fetch_file(&live.conn, Request::ModelFile { name, path, offset }, offset, &dest, size, progress).await
         })
         .await
@@ -703,10 +708,11 @@ impl Mau {
         }
     }
 
-    /// Herdr's spaces in sidebar order; empty when the Mac does not run Herdr.
-    pub async fn spaces(&self) -> Result<Vec<Space>> {
+    /// Herdr's spaces in sidebar order (none when the Mac does not run Herdr) and the holders
+    /// a new session can start in.
+    pub async fn places(&self) -> Result<Places> {
         match self.ask(Request::Spaces).await? {
-            Reply::Spaces { list } => Ok(list),
+            Reply::Spaces { list, starts, makes } => Ok(Places { spaces: list, starts, makes }),
             other => Err(unexpected(other)),
         }
     }
@@ -834,7 +840,7 @@ impl Inner {
 
     /// One attempt on the current (or next) connection; a host-side error is returned as is.
     async fn request_once(&self, req: Request) -> Result<Reply> {
-        let live = self.live_within(CONNECT_TIMEOUT).await?;
+        let live = self.live_within(LIVE_WAIT).await?;
         match tokio::time::timeout(REQUEST_TIMEOUT, Self::request_on(&live.conn, &req)).await {
             Err(_) => Err(MauError::TimedOut),
             Ok(Err(_)) => Err(MauError::Unreachable),
@@ -1021,6 +1027,39 @@ impl Ways {
     }
 }
 
+/// Tracks which relay in `Inner::relays` the next connect tries.
+#[derive(Debug, Default)]
+struct RelayTurn {
+    turn: usize,
+    failures: u32,
+}
+
+impl RelayTurn {
+    fn index(&self) -> usize {
+        self.turn
+    }
+
+    /// A fresh network, foreground wake, or successful connect starts over at the last working
+    /// relay (`relays[0]`) instead of finishing out timeouts on another relay.
+    fn reset(&mut self) {
+        self.turn = 0;
+        self.failures = 0;
+    }
+
+    /// Record a failed connect. Returns `true` when every relay in a multi-relay list has been
+    /// tried and we wrapped back to `0` (time to nudge the relay list).
+    fn failed(&mut self, relay_count: usize, behind_vpn: bool) -> bool {
+        self.failures += 1;
+        let per_relay = if behind_vpn { TRIES_PER_RELAY + TRIES_PER_BIND } else { TRIES_PER_RELAY };
+        if self.failures >= per_relay && relay_count > 1 {
+            self.turn += 1;
+            self.failures = 0;
+            return self.turn % relay_count == 0;
+        }
+        false
+    }
+}
+
 /// Connection manager: connect, keep pinging, reconnect when the path dies.
 ///
 /// The endpoint binds all interfaces (IPv4 and IPv6, any route). Behind a VPN in TUN mode that
@@ -1034,8 +1073,9 @@ impl Ways {
 ///
 /// A failed connect, or a connection that ended, drops its endpoint, so the next connect dials
 /// the relay afresh: an endpoint's own link to the relay backs off for up to 16 s after
-/// failures and hears neither a wake nor a network change. A network change also ends a
-/// connect under way, which was on the old path.
+/// failures and hears neither a wake nor a network change. A network change (or a wake once a
+/// connect has already hung) also ends a connect under way and returns to the last working
+/// relay (`RelayTurn::reset`).
 ///
 /// The host is looked for on the ticket's relay. After `TRIES_PER_RELAY` failed connects in a
 /// row it is looked for on the app's next relay, and so on round the list: another phone may
@@ -1046,9 +1086,7 @@ async fn run(inner: Arc<Inner>) {
     let mut generation = 0u64;
     let mut backoff = BACKOFF_FIRST;
     let mut ways = Ways::default();
-    // Turns through the relay list, and failed connects on the current relay.
-    let mut relay_turn = 0usize;
-    let mut relay_failures = 0u32;
+    let mut relays = RelayTurn::default();
     'outer: loop {
         if *stopped.borrow_and_update() {
             break;
@@ -1058,28 +1096,48 @@ async fn run(inner: Arc<Inner>) {
         let _ = tokio::time::timeout(Duration::ZERO, inner.wake.notified()).await;
         let physical = *net.borrow_and_update();
         let bind_ip = ways.bind(physical);
-        let relay = inner.relay_at(relay_turn);
-        let attempt = async {
-            let endpoint = inner.new_endpoint(bind_ip, &relay).await?;
-            let url = crate::relay_address(&relay.url)?;
-            let conn = endpoint.connect(EndpointAddr::new(inner.host).with_relay_url(url), proto::ALPN).await?;
-            // Introduce ourselves first. A Mac from before pairing does not know the
-            // request; it is the Mac that decides, so carry on then.
-            let hello = Request::Hello { secret: inner.secret.clone() };
-            let unpaired = matches!(Inner::request_on(&conn, &hello).await, Ok(Reply::Unpaired));
-            anyhow::Ok((endpoint, conn, unpaired))
-        };
-        let outcome = tokio::select! {
-            r = tokio::time::timeout(ways.timeout(), attempt) => r,
-            _ = stopped.changed() => break,
-            // The connect was on the old path: start over on the new one with a new endpoint.
-            r = net.changed() => {
-                if r.is_err() {
-                    break;
+        let relay = inner.relay_at(relays.index());
+        let outcome = {
+            let attempt = async {
+                let endpoint = inner.new_endpoint(bind_ip, &relay).await?;
+                let url = crate::relay_address(&relay.url)?;
+                let conn = endpoint.connect(EndpointAddr::new(inner.host).with_relay_url(url), proto::ALPN).await?;
+                // Introduce ourselves first. A Mac from before pairing does not know the
+                // request; it is the Mac that decides, so carry on then.
+                let hello = Request::Hello { secret: inner.secret.clone() };
+                let unpaired = matches!(Inner::request_on(&conn, &hello).await, Ok(Reply::Unpaired));
+                anyhow::Ok((endpoint, conn, unpaired))
+            };
+            let attempt_started = tokio::time::Instant::now();
+            tokio::pin!(attempt);
+            let attempt_deadline = tokio::time::sleep(ways.timeout());
+            tokio::pin!(attempt_deadline);
+            loop {
+                tokio::select! {
+                    r = &mut attempt => break Ok(r),
+                    _ = &mut attempt_deadline => break Err(()),
+                    _ = stopped.changed() => break 'outer,
+                    // The connect was on the old path: start over on the new one with a new endpoint.
+                    r = net.changed() => {
+                        if r.is_err() {
+                            break 'outer;
+                        }
+                        inner.close_endpoint();
+                        backoff = BACKOFF_FIRST;
+                        relays.reset();
+                        continue 'outer;
+                    }
+                    _ = inner.wake.notified() => {
+                        // Only abort an attempt that has already hung past WAKE_PING_TIMEOUT;
+                        // a wake arriving right after a fresh attempt started is dropped cleanly.
+                        if attempt_started.elapsed() >= WAKE_PING_TIMEOUT {
+                            inner.close_endpoint();
+                            backoff = BACKOFF_FIRST;
+                            relays.reset();
+                            continue 'outer;
+                        }
+                    }
                 }
-                inner.close_endpoint();
-                backoff = BACKOFF_FIRST;
-                continue;
             }
         };
         let (endpoint, conn) = match outcome {
@@ -1101,30 +1159,33 @@ async fn run(inner: Arc<Inner>) {
                     _ => "timeout".into(),
                 };
                 inner.listener.connection(ConnState::Offline { reason });
-                relay_failures += 1;
-                let per_relay = if physical.is_some() { TRIES_PER_RELAY + TRIES_PER_BIND } else { TRIES_PER_RELAY };
-                if relay_failures >= per_relay && inner.relay_count() > 1 {
-                    relay_turn += 1;
-                    relay_failures = 0;
+                if relays.failed(inner.relay_count(), physical.is_some()) {
                     // Not on any relay we know of: our list may have changed meanwhile (the host
                     // follows a new one at once), so ask for it again (`relays::nudge`).
-                    if relay_turn % inner.relay_count() == 0 {
-                        crate::relays::nudge();
-                    }
+                    crate::relays::nudge();
                 }
                 tokio::select! {
                     _ = tokio::time::sleep(jittered(backoff)) => backoff = (backoff * 2).min(BACKOFF_LAST),
-                    _ = inner.wake.notified() => backoff = BACKOFF_FIRST,
+                    _ = inner.wake.notified() => {
+                        backoff = BACKOFF_FIRST;
+                        relays.reset();
+                    }
+                    r = net.changed() => {
+                        if r.is_err() {
+                            break;
+                        }
+                        backoff = BACKOFF_FIRST;
+                        relays.reset();
+                    }
                     _ = stopped.changed() => break,
                 }
                 continue;
             }
         };
         ways.connected();
-        relay_failures = 0;
         // Found elsewhere than where it was last: look there first from now on.
         inner.found_on(relay.clone());
-        relay_turn = 0;
+        relays.reset();
         backoff = BACKOFF_FIRST;
         generation += 1;
         spawn_direct_path_keeper(endpoint, relay, conn.clone(), false);
@@ -1151,8 +1212,9 @@ async fn run(inner: Arc<Inner>) {
                     _ = conn.closed() => break,
                     _ = stopped.changed() => break 'outer,
                     r = net.changed() => {
+                        let new_physical = *net.borrow_and_update();
                         // Bound to the old network's address: that socket is no good now.
-                        if r.is_err() || ways.pinned {
+                        if r.is_err() || (ways.pinned && new_physical != physical) {
                             break;
                         }
                         timeout = WAKE_PING_TIMEOUT;
@@ -1163,7 +1225,39 @@ async fn run(inner: Arc<Inner>) {
             }
             check_now = false;
             let started = Instant::now();
-            match tokio::time::timeout(timeout, Inner::request_on(&conn, &Request::Ping)).await {
+            let ping = Inner::request_on(&conn, &Request::Ping);
+            tokio::pin!(ping);
+            let deadline = tokio::time::sleep(timeout);
+            tokio::pin!(deadline);
+            let mut shortened = timeout <= WAKE_PING_TIMEOUT;
+            let reply = loop {
+                tokio::select! {
+                    r = &mut ping => break Ok(r),
+                    _ = &mut deadline => break Err(()),
+                    _ = stopped.changed() => break 'outer,
+                    r = net.changed() => {
+                        let new_physical = *net.borrow_and_update();
+                        if r.is_err() || (ways.pinned && new_physical != physical) {
+                            break Err(());
+                        }
+                        if !shortened {
+                            shortened = true;
+                            let cap = tokio::time::Instant::now() + WAKE_PING_TIMEOUT;
+                            if cap < deadline.deadline() {
+                                deadline.as_mut().reset(cap);
+                            }
+                        }
+                    }
+                    _ = inner.wake.notified(), if !shortened => {
+                        shortened = true;
+                        let cap = tokio::time::Instant::now() + WAKE_PING_TIMEOUT;
+                        if cap < deadline.deadline() {
+                            deadline.as_mut().reset(cap);
+                        }
+                    }
+                }
+            };
+            match reply {
                 Ok(Ok(Reply::Pong)) => {
                     let direct = conn.paths().iter().find(|p| p.is_selected()).is_some_and(|p| !p.is_relay());
                     let rtt_ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -1674,16 +1768,38 @@ mod tests {
     fn behind_a_vpn_failures_take_turns_between_the_two_ways() {
         let mut ways = Ways::default();
         let mut binds = vec![];
-        for _ in 0..6 {
+        for _ in 0..4 {
             binds.push(ways.bind(WIFI));
             assert!(!ways.failed(), "no failure goes again at once");
         }
-        assert_eq!(binds, [None, None, WIFI, WIFI, None, None]);
-        // The way that worked is kept: one failure after it does not leave it.
-        assert_eq!(ways.bind(WIFI), WIFI);
+        assert_eq!(binds, [None, WIFI, None, WIFI]);
+        // The way that worked is kept for the first reconnect attempt after a drop.
+        assert_eq!(ways.bind(WIFI), None);
         ways.connected();
+        assert_eq!(ways.bind(WIFI), None);
         assert!(!ways.failed());
         assert_eq!(ways.bind(WIFI), WIFI);
+    }
+
+    #[test]
+    fn relay_turn_rotates_and_resets_to_last_working_relay() {
+        // Without a VPN: one failed attempt per relay before trying the next.
+        let mut r = RelayTurn::default();
+        assert_eq!(r.index(), 0);
+        assert!(!r.failed(2, false));
+        assert_eq!(r.index(), 1);
+        assert!(r.failed(2, false), "wrapped back to 0: nudge relay list");
+        assert_eq!(r.index() % 2, 0);
+        // Behind a VPN: tries both bind modes on each relay before advancing.
+        let mut v = RelayTurn::default();
+        assert!(!v.failed(2, true));
+        assert_eq!(v.index(), 0);
+        assert!(!v.failed(2, true));
+        assert_eq!(v.index(), 1);
+        v.reset();
+        assert_eq!(v.index(), 0);
+        assert!(!v.failed(2, true));
+        assert_eq!(v.index(), 0, "reset cleared prior failure count too");
     }
 
     #[test]
@@ -1704,7 +1820,6 @@ mod tests {
         assert!(!ways.move_for_direct(false, RELAY_ONLY_SWITCH * 2));
         // Failures after it count as usual.
         assert!(!ways.failed());
-        assert!(!ways.failed());
         assert_eq!(ways.bind(WIFI), WIFI);
     }
 
@@ -1717,8 +1832,10 @@ mod tests {
         assert_eq!(ways.bind(WIFI), WIFI);
         ways.connected();
         assert_eq!(ways.timeout(), CONNECT_TIMEOUT);
-        assert!(!ways.failed(), "a failure later is an ordinary one");
+        // The first reconnect after a drop still tries the way that worked before flipping.
         assert_eq!(ways.bind(WIFI), WIFI);
+        assert!(!ways.failed(), "a failure later is an ordinary one");
+        assert_eq!(ways.bind(WIFI), None);
     }
 
     #[test]
@@ -1742,7 +1859,7 @@ mod tests {
 
     fn item(idx: u64, running: bool) -> ChatItem {
         let state = if running { ToolState::Running } else { ToolState::Done };
-        ChatItem { idx, role: Role::Tool, text: String::new(), detail: None, at_ms: 0, tool: Some(Tool { name: "Bash".into(), state, output: None, agent: None, files: vec![] }), clipped: false }
+        ChatItem { idx, role: Role::Tool, text: String::new(), detail: None, at_ms: 0, tool: Some(Tool { name: "Bash".into(), state, output: None, agent: None, files: vec![] }), clipped: false, from: None }
     }
 
     #[tokio::test(start_paused = true)]

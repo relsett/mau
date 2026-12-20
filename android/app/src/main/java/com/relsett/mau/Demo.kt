@@ -20,6 +20,7 @@ import com.relsett.mau.core.RemoteFile
 import com.relsett.mau.core.Role
 import com.relsett.mau.core.SessionInfo
 import com.relsett.mau.core.SessionListener
+import com.relsett.mau.core.Places
 import com.relsett.mau.core.Space
 import com.relsett.mau.core.Status
 import com.relsett.mau.core.Tool
@@ -144,7 +145,7 @@ class DemoBackend(
     }
 
     override suspend fun answer(key: String, question: String?, session: String) = key(key, session)
-    override suspend fun answerForm(answers: List<FormAnswer>, session: String) = key("1", session)
+    override suspend fun answerForm(answers: List<FormAnswer>, requestId: String?, session: String) = key("1", session)
 
     override suspend fun setMode(mode: String, session: String) {
         val c = chat(session)
@@ -201,9 +202,19 @@ class DemoBackend(
     var hosts: () -> List<ExtraHost> = { emptyList() }
     override suspend fun folders() = Demo.folders
 
-    override suspend fun capabilities(host: String?) = Demo.capabilities
+    /** CODEX_APP: a computer with Codex Desktop, which starts Codex in its app too. */
+    override suspend fun capabilities(host: String?) = Demo.capabilities.let { c ->
+        if ("CODEX_APP" !in flags) c else c.copy(
+            agents = c.agents + c.agents.first { it.id == "codex" }.copy(id = "codex-app", name = "agent.codex-app"),
+            words = c.words + ("en" to c.words.getValue("en") + ("agent.codex-app" to "Codex app")),
+        )
+    }
 
-    override suspend fun spaces() = listOf(Space("w1", "Mau", 1u), Space("w2", Demo.t(ru, "Notes", "Заметки"), 2u))
+    override suspend fun places() = Places(
+        listOf(Space("w1", "Mau", 1u, "herdr", "/Users/me/src/mau"), Space("w2", Demo.t(ru, "Notes", "Заметки"), 2u, "herdr", "/Users/me/notes")),
+        listOf("herdr", "tmux"),
+        listOf("herdr"),
+    )
     override suspend fun dir(path: String) = Dir(path.ifEmpty { "/Users/me" }, listOf("notes", "src"))
 
     override suspend fun recent(): List<PastSession> {
@@ -215,7 +226,7 @@ class DemoBackend(
         )
     }
 
-    override suspend fun newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, host: String?) =
+    override suspend fun newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, holder: String?, spaceName: String?, host: String?) =
         "demo:" + UUID.randomUUID().toString().take(4)
 
     /** The demo's computer "reads" every take as the same request, after a moment. */
@@ -280,11 +291,11 @@ object Demo {
                 agent("omp", emptyList(), "/switch {}", true, "/effort {}", compact = false,
                     commands = listOf("/compact", "/clear", "/new", "/model", "/switch", "/effort", "/plan")),
             ),
-            holders = named("holder", listOf("herdr", "codex-app", "tmux")),
+            holders = named("holder", listOf("herdr", "herdr-gui", "codex-app", "tmux")),
             words = mapOf(
                 "en" to mapOf(
                     "agent.claude" to "Claude", "agent.codex" to "Codex", "agent.omp" to "Oh My Pi",
-                    "holder.herdr" to "Herdr", "holder.codex-app" to "Codex", "holder.tmux" to "tmux",
+                    "holder.herdr" to "Herdr", "holder.herdr-gui" to "Herdr GUI", "holder.codex-app" to "Codex", "holder.tmux" to "tmux",
                     "mode.default" to "Ask", "mode.acceptEdits" to "Edits", "mode.plan" to "Plan", "mode.auto" to "Auto",
                     "effort.low" to "Low", "effort.medium" to "Medium", "effort.high" to "High", "effort.max" to "Max",
                 ),
@@ -388,8 +399,13 @@ object Demo {
             info("demo:10", "codex", t("Trip packing list", "Список вещей в поездку"), "/Users/me/notes", Status.IDLE, 900_000_000),
             info("demo:9", "claude", t("✳ Pricing page copy", "✳ Текст страницы с ценами"), "/Users/me/src/website", Status.IDLE, 10_000_000, seen = false),
         )
+        if ("MANY" in flags) {
+            list = list + (1..30).map { n ->
+                info("demo:many$n", "claude", "Notes #$n", "/Users/me/src/mau", Status.IDLE, 30_000_000L + n * 1000)
+            }
+        }
         // Two holders for the tests of their tabs (MAU_DEMO_TMUX): tmux's sessions, by its own.
-        if ("TMUX" in flags) {
+        if ("TMUX" in flags || "HOLDERS" in flags) {
             fun tmux(id: String, title: String, cwd: String, session: String, ago: Long) = SessionInfo(
                 id = id, backend = "tmux", agent = "claude", title = title, cwd = cwd, status = Status.IDLE,
                 activityMs = now - ago, hasChat = true, lastMessageMs = now - ago, lastReplyMs = now - ago,
@@ -398,6 +414,23 @@ object Demo {
             list = list + listOf(
                 tmux("demo:t1", "✳ Nightly backup script", "/Users/me/ops", "ops", 600_000),
                 tmux("demo:t2", "✳ Disk usage report", "/Users/me/ops/reports", "ops", 1_200_000),
+            )
+        }
+        // All four holders besides Recent (MAU_DEMO_HOLDERS), to exercise horizontal tab scrolling.
+        if ("HOLDERS" in flags) {
+            list = list + listOf(
+                SessionInfo(
+                    id = "demo:g1", backend = "herdr-gui", agent = "claude", title = "✳ Desktop window layout",
+                    cwd = "/Users/me/src/mau", status = Status.IDLE, activityMs = now - 500_000, hasChat = true,
+                    lastMessageMs = now - 500_000, lastReplyMs = now - 500_000, seenMs = now, group = "Desktop",
+                    space = "gui1", spaceOrder = 0u,
+                ),
+                SessionInfo(
+                    id = "demo:c1", backend = "codex-app", agent = "codex", title = "Codex thread review",
+                    cwd = "/Users/me/src/mau", status = Status.IDLE, activityMs = now - 700_000, hasChat = true,
+                    lastMessageMs = now - 700_000, lastReplyMs = now - 700_000, seenMs = now, group = "mau",
+                    space = null, spaceOrder = 0u,
+                ),
             )
         }
         fun msg(i: Int, role: Role, text: String) = ChatItem(i.toULong(), role, text, null, now, null, false)
@@ -549,6 +582,17 @@ object Demo {
             seeds["demo:3"] = third.copy(items = items)
         }
         if ("FORM" in flags) seeds["demo:1"] = seeds.getValue("demo:1").copy(form = form(ru))
+        if ("AGY" in flags) {
+            list = list.map { if (it.id == "demo:1") it.copy(agent = "agy") else it }
+            val s = seeds.getValue("demo:1")
+            seeds["demo:1"] = s.copy(choices = emptyList(), question = null, form = s.form?.copy(requestId = "test-request"))
+        }
+        if ("PEER" in flags) {
+            val s = seeds.getValue("demo:1")
+            val next = s.items.size.toULong()
+            val peer = ChatItem(next, Role.USER, t("DONE [03-dynamic-packages]: Report ready.", "DONE [03-dynamic-packages]: Отчёт готов."), null, now, null, false, "t77")
+            seeds["demo:1"] = s.copy(items = s.items + peer, choices = emptyList(), question = null, status = Status.IDLE)
+        }
         return list to seeds
     }
 

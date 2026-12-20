@@ -47,7 +47,12 @@ pub fn find_omp(cwd: &str, title: &str, taken: &[PathBuf]) -> Option<PathBuf> {
         .filter_map(|p| Some((std::fs::metadata(&p).ok()?.modified().ok()?, p)))
         .collect();
     files.sort_by_key(|f| std::cmp::Reverse(f.0));
-    let want = title.trim().trim_start_matches("π").trim_start().trim_start_matches('>').trim();
+    let want = title
+        .trim()
+        .trim_start_matches('π')
+        .trim_start()
+        .trim_start_matches(|c: char| matches!(c, '>' | '!' | '\u{2800}'..='\u{28FF}'))
+        .trim();
     let folder = Path::new(cwd).file_name().and_then(|s| s.to_str()).unwrap_or_default();
     let untitled = want.is_empty() || want == folder;
     let head = |p: &Path| -> (String, String) {
@@ -125,7 +130,7 @@ pub fn find_subagent(main: &Path, kind: Kind, agent: &str) -> Option<PathBuf> {
                 (meta.get("toolUseId").and_then(Value::as_str) == Some(agent)).then(|| p.with_file_name(format!("{name}.jsonl")))
             })
         }
-        Kind::Omp => None,
+        Kind::Omp | Kind::Agy => None,
     }
 }
 
@@ -160,7 +165,28 @@ fn ai_title(path: &Path) -> Option<String> {
         .find_map(|l| serde_json::from_slice::<Value>(l).ok()?.get("aiTitle")?.as_str().map(String::from))
 }
 
-/// Past conversations, newest first: Claude's transcripts and Codex's rollouts written in the
+/// The CLI puts the workspace in its input history, not in the transcript. The first
+/// entry can lack a conversation id. Never pair it with the next entry by proximity.
+fn agy_workspaces(history: &str) -> std::collections::HashMap<String, String> {
+    let mut workspaces = std::collections::HashMap::new();
+    for line in history.lines() {
+        let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+        if let (Some(id), Some(cwd)) = (v["conversationId"].as_str(), v["workspace"].as_str())
+            && crate::agent::is_uuid(id) && Path::new(cwd).is_absolute()
+        {
+            workspaces.insert(id.to_string(), cwd.to_string());
+        }
+    }
+    workspaces
+}
+
+/// `agy conversations clean` leaves the history and transcript behind.
+fn agy_saved(home: &Path, id: &str) -> Option<PathBuf> {
+    let path = crate::sessions::agy_log(home, id)?;
+    home.join("conversations").join(format!("{id}.db")).is_file().then_some(path)
+}
+
+/// Past conversations, newest first: transcripts written in the
 /// last 30 days, with their folder and first message. Subagents' own files are left out.
 pub fn recent(limit: usize) -> Vec<mau_core::proto::PastSession> {
     use mau_core::proto::PastSession;
@@ -186,6 +212,18 @@ pub fn recent(limit: usize) -> Vec<mau_core::proto::PastSession> {
             }
         }
     }
+    let home = crate::sessions::agy_home();
+    let mut agy = std::collections::HashMap::new();
+    if let Ok(history) = crate::meta::tail_text(&home.join("history.jsonl"), 2 << 20) {
+        for (id, cwd) in agy_workspaces(&history) {
+            if let Some(path) = agy_saved(&home, &id)
+                && let Some(t) = mtime(&path).filter(|t| *t > month)
+            {
+                agy.insert(path.clone(), (id, cwd));
+                files.push((t, path, Kind::Agy));
+            }
+        }
+    }
     files.sort_by_key(|f| std::cmp::Reverse(f.0));
     let mut out = Vec::new();
     for (t, p, kind) in files {
@@ -194,6 +232,9 @@ pub fn recent(limit: usize) -> Vec<mau_core::proto::PastSession> {
         }
         let Ok(f) = std::fs::File::open(&p) else { continue };
         let (mut cwd, mut id, mut title, mut sub) = (String::new(), String::new(), String::new(), false);
+        if let Some(workspace) = agy.remove(&p) {
+            (id, cwd) = workspace;
+        }
         for line in std::io::BufRead::lines(std::io::BufReader::new(f)).take(400).map_while(Result::ok) {
             let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
             match kind {
@@ -204,7 +245,8 @@ pub fn recent(limit: usize) -> Vec<mau_core::proto::PastSession> {
                         cwd = c.to_string();
                     }
                 }
-                _ => {
+                Kind::Agy | Kind::Omp => {}
+                Kind::Codex => {
                     if v.get("type").and_then(Value::as_str) == Some("session_meta") && id.is_empty() {
                         let pl = v.get("payload").unwrap_or(&Value::Null);
                         id = pl.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
@@ -234,7 +276,12 @@ pub fn recent(limit: usize) -> Vec<mau_core::proto::PastSession> {
             continue;
         }
         let last_ms = t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
-        let agent = if kind == Kind::Claude { "claude" } else { "codex" };
+        let agent = match kind {
+            Kind::Claude => "claude",
+            Kind::Codex => "codex",
+            Kind::Agy => "agy",
+            Kind::Omp => continue,
+        };
         out.push(PastSession { agent: agent.into(), id, cwd, title, last_ms });
     }
     out
@@ -258,6 +305,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cleaned_agy_conversations_are_not_resumable() {
+        let root = std::env::temp_dir().join(format!("mau-agy-recent-{}", std::process::id()));
+        let id = "00000000-0000-4000-8000-000000000001";
+        let log = root.join("brain").join(id).join(".system_generated/logs/transcript_full.jsonl");
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+        std::fs::write(&log, "").unwrap();
+        assert_eq!(agy_saved(&root, id), None);
+        std::fs::create_dir_all(root.join("conversations")).unwrap();
+        std::fs::write(root.join("conversations").join(format!("{id}.db")), "").unwrap();
+        assert_eq!(agy_saved(&root, id), Some(log));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn agy_history_needs_an_explicit_workspace_and_id() {
+        let id = "00000000-0000-4000-8000-000000000001";
+        let history = format!(r#"{{"workspace":"/wrong"}}
+{{"conversationId":"--flag","workspace":"/wrong"}}
+{{"conversationId":"{id}","workspace":"/project"}}
+{{"conversationId":"{id}","workspace":"relative"}}
+{{"conversationId":"{id}","workspace":"/project"}}
+unfinished"#);
+        let workspaces = agy_workspaces(&history);
+        assert_eq!(workspaces.len(), 1);
+        assert_eq!(workspaces[id], "/project");
+    }
+
+    #[test]
     fn omp_new_session_does_not_take_an_old_one() {
         let root = std::env::temp_dir().join(format!("mau-omp-{}", std::process::id()));
         let cwd = "/opt/work/proj";
@@ -272,9 +347,13 @@ mod tests {
         // SAFETY: tests in this module read MAU_OMP_SESSIONS only here.
         unsafe { std::env::set_var("MAU_OMP_SESSIONS", &root) };
         assert_eq!(find_omp(cwd, "π > 🧲 Old work", &[]), Some(old.clone()));
+        assert_eq!(find_omp(cwd, "π ⠋ 🧲 Old work", &[]), Some(old.clone()), "spinner while working");
+        assert_eq!(find_omp(cwd, "π ! 🧲 Old work", &[]), Some(old.clone()), "blocked marker");
         assert_eq!(find_omp(cwd, "π > proj", &[]), None, "a fresh pane shows the folder name");
+        assert_eq!(find_omp(cwd, "π ⠋ proj", &[]), None, "a fresh pane spinning shows the folder name");
         let new = file("2_new.jsonl", "");
         assert_eq!(find_omp(cwd, "π > proj", &[]), Some(new.clone()));
+        assert_eq!(find_omp(cwd, "π ⠋ proj", &[]), Some(new.clone()));
         assert_eq!(find_omp(cwd, "π > proj", &[new]), None, "another pane already shows it");
         assert_eq!(find_omp(cwd, "π > 🧲 Old wo…", &[]), Some(old));
         unsafe { std::env::remove_var("MAU_OMP_SESSIONS") };

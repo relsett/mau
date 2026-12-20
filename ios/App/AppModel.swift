@@ -1074,13 +1074,22 @@ final class AppModel {
     }
 
     /// Fills in Claude's question form on the Mac. Throws what went wrong, for the form to say.
-    func answerForm(_ answers: [FormAnswer], in s: SessionStore) async throws {
+    func answerForm(_ answers: [FormAnswer], for form: QuestionForm, in s: SessionStore) async throws {
+        guard s.form == form, !s.formSending else { return }
         Telemetry.shared.track(.questionAnswered(.form, from: .app))
         s.formSending = true
         do {
-            try await backend.answerForm(answers, in: s.id)
+            try await backend.answerForm(answers, requestId: form.requestId, in: s.id)
+            if form.requestId != nil {
+                // Acknowledging a keypress does not mean the CLI has closed this form.
+                for _ in 0..<40 {
+                    if s.form != form { return }
+                    try await Task.sleep(for: .milliseconds(250))
+                }
+                if s.form == form { throw MauError.Rejected(message: String(localized: "Check on your computer.")) }
+            }
         } catch {
-            s.formSending = false
+            if s.form == form { s.formSending = false }
             throw error
         }
     }
@@ -1170,8 +1179,14 @@ final class AppModel {
     }
 
     /// `from`: what `session_opened` reports.
-    func open(_ id: String, from: Telemetry.OpenSource) {
+    func open(_ id: String, from: Telemetry.OpenSource, checkQuestion: Bool = false) {
         guard ticket != nil || !extras.isEmpty else { return }
+        if checkQuestion {
+            let s = store(id)
+            s.checkQuestion = true
+            // Returning from the background can leave this same chat open.
+            if watched.contains(id) { startWatch(s) }
+        }
         if path.last != id {
             openingFrom = from
             path = [id]
@@ -1219,8 +1234,9 @@ final class AppModel {
         if backend is DemoBackend { Catalog.shared.demo = c } else { Catalog.shared.set(c, host: host) }
         return true
     }
-    /// Herdr's spaces, for opening a new session in one; empty without Herdr.
-    func spaces() async -> [Space] { (try? await backend.spaces()) ?? [] }
+    /// Herdr's spaces and the holders a new session can start in; none of either when the
+    /// computer does not answer.
+    func places() async -> Places { (try? await backend.places()) ?? Places(spaces: [], starts: nil, makes: nil) }
     /// The folders in `path` on the Mac ("" = home).
     func dir(_ path: String) async throws -> Dir { try await backend.dir(path) }
     /// Conversations that can be picked up again.
@@ -1228,8 +1244,9 @@ final class AppModel {
 
     /// `space`: the Herdr space to open it in (nil: where `cwd` already runs).
     /// `host`: the computer to start it on (nil: the Mac).
-    func newSession(agent: String, cwd: String, prompt: String?, resume: String? = nil, space: String? = nil, model: String? = nil, host: String? = nil) async throws -> String {
-        let id = try await backend.newSession(agent: agent, cwd: cwd, prompt: prompt, resume: resume, space: space, model: model, host: host)
+    /// `spaceName`: the name of the space made for it, when `space` is "new".
+    func newSession(agent: String, cwd: String, prompt: String?, resume: String? = nil, space: String? = nil, model: String? = nil, holder: String? = nil, spaceName: String? = nil, host: String? = nil) async throws -> String {
+        let id = try await backend.newSession(agent: agent, cwd: cwd, prompt: prompt, resume: resume, space: space, model: model, holder: holder, spaceName: spaceName, host: host)
         Telemetry.shared.track(.sessionCreated(agent: Telemetry.Agent(agent), resumed: resume != nil, withPrompt: !(prompt ?? "").isEmpty))
         // A new session: what is kept under its id belongs to an earlier one (Herdr gives pane
         // ids out again).

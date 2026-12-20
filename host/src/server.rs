@@ -532,10 +532,10 @@ async fn one_reply(server: &Server, phone: &str, req: Request, recv: &mut RecvSt
         Request::Recent => Reply::Recent { list: recent(server).await },
         Request::AgentModels => Reply::AgentModels { list: crate::agent_models::list(Duration::from_secs(40), server.reg.backends.codex_app.is_some()).await },
         Request::Capabilities => Reply::Capabilities { capabilities: crate::capabilities::get(server.reg.backends.codex_app.is_some()).await },
-        Request::NewSession { agent, cwd, prompt, resume, token, space, model } => {
+        Request::NewSession { agent, cwd, prompt, resume, token, space, model, holder, space_name } => {
             // One start per token: a retry waits for the first try and gets its session.
             let creation = token.clone();
-            let start = || new_session(server, &agent, &cwd, prompt.clone(), resume.clone(), space.clone(), model.clone(), creation.clone());
+            let start = || new_session(server, &agent, &cwd, prompt.clone(), resume.clone(), space.clone(), model.clone(), creation.clone(), holder.clone(), space_name.clone());
             let r = match token {
                 Some(t) => {
                     let kept = || async { Ok(start().await.map_err(|e| format!("{e:#}"))) };
@@ -549,7 +549,10 @@ async fn one_reply(server: &Server, phone: &str, req: Request, recv: &mut RecvSt
             })
         }
         Request::Folders => Reply::Folders { list: folders(server).await },
-        Request::Spaces => Reply::Spaces { list: spaces(server).await },
+        Request::Spaces => {
+            let (list, starts, makes) = places(server).await;
+            Reply::Spaces { list, starts: Some(starts), makes: Some(makes) }
+        }
         Request::Dir { path } => reply_with(blocking(move || list_dir(&path)).await.and_then(|r| r), |dir| Reply::Dir { dir }),
         Request::RegisterPush { token, env, key } => {
             server.push.register(Device { token, env, key, phone: Some(phone.to_string()) });
@@ -575,9 +578,9 @@ async fn one_reply(server: &Server, phone: &str, req: Request, recv: &mut RecvSt
             server.push.from_phone(&id);
             to_reply(answer(server, &id, &key, question.as_deref()).await)
         }
-        Request::AnswerForm { id, answers } => {
+        Request::AnswerForm { id, answers, request_id } => {
             server.push.from_phone(&id);
-            to_reply(answer_form(server, &id, &answers).await)
+            to_reply(answer_form(server, &id, &answers, request_id.as_deref()).await)
         }
         Request::Rename { id, title } => to_reply(rename(server, &id, &title).await),
         Request::Close { id } => to_reply(async { server.reg.backends.close(&session(server, &id)?).await }.await),
@@ -625,7 +628,7 @@ async fn recent(server: &Server) -> Vec<proto::PastSession> {
         .list
         .borrow()
         .iter()
-        .filter_map(|s| s.transcript.as_ref().map(|(p, _)| p.file_stem().unwrap_or_default().to_string_lossy().into_owned()))
+        .filter_map(|s| s.transcript.as_ref().map(|(p, _)| sessions::transcript_stem(p)))
         .collect();
     let list = blocking(|| transcript::recent(80)).await.unwrap_or_default();
     list.into_iter().filter(|p| !open.iter().any(|o| o.ends_with(&p.id))).take(40).collect()
@@ -637,12 +640,63 @@ async fn folders(server: &Server) -> Vec<String> {
     blocking(move || sessions::folders(live)).await.unwrap_or_default()
 }
 
-/// Herdr's spaces; none without Herdr.
-async fn spaces(server: &Server) -> Vec<proto::Space> {
-    match &server.reg.backends.herdr {
-        Some(h) if h.running().await => h.spaces().await,
+/// Herdr TUI's spaces, then Herdr GUI's; none without either.
+/// The spaces in sidebar order, Herdr TUI's then Herdr GUI's, and the holders a new session can
+/// start in now (`Places::starts`).
+async fn places(server: &Server) -> (Vec<proto::Space>, Vec<String>, Vec<String>) {
+    let tmux_only = tmux_only();
+    let (mut starts, mut makes) = (vec![], vec![]);
+    let mut list = match &server.reg.backends.herdr {
+        Some(h) if !tmux_only && h.running().await => {
+            starts.push(sessions::Backend::Herdr.name().to_string());
+            makes.push(sessions::Backend::Herdr.name().to_string());
+            h.spaces().await
+        }
         _ => vec![],
+    };
+    if let Some(core) = server.reg.backends.herdr_gui.as_ref().filter(|_| !tmux_only) {
+        // Its last layout is kept while the core is away: ask the core itself first.
+        if core.terminals().await.is_ok() {
+            let after = list.iter().map(|s| s.number).max().unwrap_or(0);
+            let gui = core.spaces(after).await;
+            // Only its window makes a space; a tab in one it has needs the core alone.
+            let window = core.window_open().await;
+            if window {
+                makes.push(sessions::Backend::HerdrGui.name().to_string());
+            }
+            if window || !gui.is_empty() {
+                starts.push(sessions::Backend::HerdrGui.name().to_string());
+                list.extend(gui);
+            }
+        }
     }
+    if server.reg.backends.tmux.installed().await {
+        starts.push(sessions::Backend::Tmux.name().to_string());
+    }
+    (list, starts, makes)
+}
+
+/// MAU_BACKEND=tmux: every session in tmux, Herdr left alone.
+fn tmux_only() -> bool {
+    std::env::var("MAU_BACKEND").as_deref() == Ok("tmux")
+}
+
+/// The Herdr GUI space a new session opens in, or None for Herdr TUI or tmux: the space asked
+/// for when it is one of the app's; else the app's space that already works in `cwd`; else,
+/// when Herdr TUI is not running, the app's first space.
+async fn gui_space(server: &Server, space: Option<&str>, cwd: &str, tui_running: bool) -> Option<String> {
+    let core = server.reg.backends.herdr_gui.as_ref()?;
+    let spaces = core.layout().await.spaces;
+    match space {
+        Some(id) if spaces.iter().any(|s| s.id == id) => return Some(id.to_string()),
+        // A Herdr TUI space, or a new one there.
+        Some(_) if tui_running => return None,
+        _ => {}
+    }
+    if let Some(found) = core.space_for(cwd).await.filter(|id| spaces.iter().any(|s| s.id == *id)) {
+        return Some(found);
+    }
+    if tui_running { None } else { spaces.first().map(|s| s.id.clone()) }
 }
 
 fn reply_with<T>(r: Result<T>, ok: impl FnOnce(T) -> Reply) -> Reply {
@@ -691,6 +745,13 @@ async fn send_message(server: &Server, id: &str, text: &str, submit: bool) -> Re
     if s.backend == sessions::Backend::CodexApp {
         return server.reg.backends.send_text(&s, text, submit).await;
     }
+    // A paste followed by Enter would accept the selected trust choice.
+    if s.info.agent == "agy" {
+        let lines = screen::parse(&server.reg.backends.screen(&s, SCREEN).await?);
+        anyhow::ensure!(!lines.is_empty(), "The agent is not ready");
+        anyhow::ensure!(s.info.status != Status::Blocked && screen::read_agent(&lines, "", "agy").status != Status::Blocked,
+            "The agent waits for an answer first");
+    }
     // An agent that asked without stopping (Codex): your message is the answer it waits for.
     if kind_of(&s).is_some_and(Kind::message_answers_question) && submit && ask(server, &s).await.is_some() {
         return server.reg.backends.type_in(&s, text).await;
@@ -723,7 +784,7 @@ async fn clear_input(server: &Server, s: &Session) -> Result<()> {
     };
     let screen = screen_now(server, s).await;
     // A dialog has the keys: no box to empty.
-    if screen::read(&screen, "").status == Status::Blocked {
+    if screen::read_agent(&screen, "", &s.info.agent).status == Status::Blocked {
         return Ok(());
     }
     let lines: Vec<String> = screen.iter().map(Line::text).collect();
@@ -782,7 +843,10 @@ async fn answer(server: &Server, id: &str, key: &str, question: Option<&str>) ->
     }
     let mut lines = screen_now(server, &s).await;
     screen::drop_side_panel(&mut lines);
-    let fresh = screen::read(&lines, "");
+    let fresh = screen::read_agent(&lines, "", &s.info.agent);
+    if s.info.agent == "agy" {
+        anyhow::ensure!(!fresh.choices.is_empty() && question.is_some(), "The question has changed");
+    }
     // The screen shows the choices; a form that only the transcript knows has none.
     anyhow::ensure!(!fresh.choices.is_empty() || s.choices.is_empty(), "The agent no longer waits for an answer");
     if let (Some(want), Some(now)) = (question, fresh.question.as_ref().or(s.question.as_ref())) {
@@ -815,6 +879,10 @@ async fn answer(server: &Server, id: &str, key: &str, question: Option<&str>) ->
                 press(server, id, step).await?;
                 tokio::time::sleep(Duration::from_millis(120)).await;
             }
+            if s.info.agent == "agy" && count > 0 {
+                let check = screen::read_agent(&screen_now(server, &s).await, "", "agy");
+                anyhow::ensure!(check.question == fresh.question && check.choices.iter().any(|c| c.selected && c.key == key), "The question has changed");
+            }
             press(server, id, "Enter").await
         }
         _ => press(server, id, key).await,
@@ -836,23 +904,26 @@ fn cursor_walk(n: usize, choices: &[Choice]) -> Result<(&'static str, usize)> {
 /// Drives Claude's question form the way you would: per question a digit picks an option
 /// (and moves on), digits toggle options of a multiple-choice question and → moves on, own
 /// text goes into "Type something"; then "1" on the review tab submits.
-async fn answer_form(server: &Server, id: &str, answers: &[proto::FormAnswer]) -> Result<()> {
+async fn answer_form(server: &Server, id: &str, answers: &[proto::FormAnswer], request_id: Option<&str>) -> Result<()> {
     let s = session(server, id)?;
     anyhow::ensure!(s.info.status == Status::Blocked, "The agent no longer waits for an answer");
+    anyhow::ensure!(request_id.is_none() || s.info.agent == "agy", "The question has changed");
     if s.backend == sessions::Backend::CodexApp {
         let app = server.reg.backends.codex_app.as_ref().ok_or_else(|| anyhow!("Codex app is not connected"))?;
         return app.answer_form(&s.pane, answers).await;
     }
     let form = ask(server, &s).await.ok_or_else(|| anyhow!("The question has changed"))?;
+    anyhow::ensure!(form.request_id.as_deref() == request_id, "The question has changed");
     anyhow::ensure!(answers.len() == form.questions.len(), "The question has changed");
     for (q, a) in form.questions.iter().zip(answers) {
         let n = q.options.len() as u32;
         let text = a.text.as_deref().map(str::trim).filter(|t| !t.is_empty());
         anyhow::ensure!(a.picks.iter().all(|p| (1..=n).contains(p)), "No such option");
         anyhow::ensure!(q.multi || text.is_some() || a.picks.len() == 1, "Pick one option");
-        anyhow::ensure!(!q.multi || !a.picks.is_empty(), "Pick at least one option");
+        anyhow::ensure!(!q.multi || !a.picks.is_empty() || (s.info.agent == "agy" && text.is_some()), "Pick at least one option");
     }
     match kind_of(&s).map_or(FormInput::Keys, Kind::form_input) {
+        FormInput::Agy => crate::agy::answer(&server.reg, &s, &form, answers).await,
         FormInput::Message => answer_by_message(server, &s, &form, answers).await,
         FormInput::Cursor => answer_by_cursor(server, id, &form, answers).await,
         FormInput::Keys => answer_by_keys(server, id, &form, answers).await,
@@ -1191,6 +1262,11 @@ fn agent_args(agent: &str, prompt: Option<String>, resume: Option<String>, model
     // (commander), Codex (clap) and Oh My Pi all read it so; for other agents such a prompt
     // is refused.
     if let Some(p) = prompt {
+        if kind == Some(Kind::Agy) {
+            // agy takes the initial prompt as a flag value. Keep leading dashes literal.
+            args.push(format!("--prompt-interactive={p}"));
+            return Ok(args);
+        }
         if kind.is_some() {
             args.push("--".into());
         } else {
@@ -1201,10 +1277,16 @@ fn agent_args(agent: &str, prompt: Option<String>, resume: Option<String>, model
     Ok(args)
 }
 
-async fn new_session(server: &Server, agent: &str, cwd: &str, prompt: Option<String>, resume: Option<String>, space: Option<String>, model: Option<String>, token: Option<String>) -> Result<String> {
+/// `holder`: where the phone asked for it (`Places::starts`, or "codex-app"); None: as before
+/// it could ask, Herdr GUI's space when `space` is one of them or the folder works there, else
+/// Herdr TUI when it runs, else tmux.
+#[allow(clippy::too_many_arguments)]
+async fn new_session(server: &Server, agent: &str, cwd: &str, prompt: Option<String>, resume: Option<String>, space: Option<String>, model: Option<String>, token: Option<String>, holder: Option<String>, space_name: Option<String>) -> Result<String> {
     anyhow::ensure!(sessions::KNOWN_AGENTS.contains(&agent), "unknown agent {agent}");
     anyhow::ensure!(std::path::Path::new(cwd).is_dir(), "no such folder: {cwd}");
-    if agent == "codex-app" {
+    let holder = holder.as_deref();
+    if agent == "codex-app" || holder == Some(sessions::Backend::CodexApp.name()) {
+        anyhow::ensure!(matches!(agent, "codex" | "codex-app"), "the Codex app runs only Codex");
         let app = server.reg.backends.codex_app.as_ref().ok_or_else(|| anyhow!("Codex app is not connected"))?;
         let id = app.new_session(cwd, prompt, model, resume, token).await?;
         return wait_for_session(server, id).await;
@@ -1212,15 +1294,52 @@ async fn new_session(server: &Server, agent: &str, cwd: &str, prompt: Option<Str
     let args = agent_args(agent, prompt, resume, model.as_deref())?;
     let base = sessions::folder(cwd).chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect::<String>();
     let base = if base.is_empty() { "mau".to_string() } else { base };
-    let use_herdr = std::env::var("MAU_BACKEND").as_deref() != Ok("tmux")
+    let tmux_only = tmux_only();
+    let herdr_running = !tmux_only
         && match &server.reg.backends.herdr {
             Some(h) => h.running().await,
             None => false,
         };
-    let id = if use_herdr {
+    // In Herdr GUI: one of its spaces, or a new one.
+    enum Gui {
+        Space(String),
+        New,
+    }
+    let (gui, use_herdr) = match holder {
+        None if tmux_only => (None, false),
+        None => (gui_space(server, space.as_deref(), cwd, herdr_running).await.map(Gui::Space), herdr_running),
+        Some("herdr") => {
+            anyhow::ensure!(herdr_running, "Herdr is not running");
+            (None, true)
+        }
+        Some("herdr-gui") => {
+            anyhow::ensure!(!tmux_only && server.reg.backends.herdr_gui.is_some(), "Herdr GUI is off on this computer");
+            if space.as_deref() == Some(crate::herdr::NEW_SPACE) {
+                (Some(Gui::New), false)
+            } else {
+                (Some(Gui::Space(gui_space(server, space.as_deref(), cwd, false).await.context("Herdr GUI has no space to open it in")?)), false)
+            }
+        }
+        Some("tmux") => (None, false),
+        Some(other) => anyhow::bail!("unknown holder {other}"),
+    };
+    let id = if let Some(gui) = gui {
+        let core = server.reg.backends.herdr_gui.as_ref().unwrap();
+        let mut argv = vec![agent.to_string()];
+        // Codex's commands run outside the core when it uses its shared server.
+        if agent == "codex" {
+            argv.push("--no-daemon".into());
+        }
+        argv.extend(args);
+        let address = match gui {
+            Gui::Space(space) => core.new_session(argv, cwd, &space).await?,
+            Gui::New => core.new_space(argv, cwd, space_name.as_deref()).await?,
+        };
+        format!("{}:{address}", sessions::Backend::HerdrGui.name())
+    } else if use_herdr {
         let h = server.reg.backends.herdr.as_ref().unwrap();
-        let name = format!("{base}-{}", short_id());
-        let pane = h.new_session(agent, cwd, &name, args, space).await?;
+        let name = herdr_name(&base, &short_id());
+        let pane = h.new_session(agent, cwd, &name, args, space, space_name).await?;
         format!("herdr:{pane}")
     } else {
         let tmux = &server.reg.backends.tmux;
@@ -1298,6 +1417,15 @@ async fn rename(server: &Server, id: &str, title: &str) -> Result<()> {
     Ok(())
 }
 
+/// Herdr's internal name starts with a lowercase ASCII letter, at most 32 bytes
+/// including the four random digits. The folder and the visible tab label are unchanged.
+fn herdr_name(base: &str, suffix: &str) -> String {
+    let base = base.to_ascii_lowercase();
+    let prefix = if base.starts_with(|c: char| c.is_ascii_lowercase()) { "" } else { "mau-" };
+    let stem: String = base.chars().take(27 - prefix.len()).collect();
+    format!("{prefix}{stem}-{suffix}")
+}
+
 /// Four hex digits that tell apart names made in the same second.
 fn short_id() -> String {
     random_hex(2).unwrap_or_else(|_| format!("{:04x}", (sessions::now_ms() as u64 ^ std::process::id() as u64) & 0xffff))
@@ -1371,10 +1499,10 @@ async fn watch_sessions(server: Arc<Server>, mut send: SendStream, mut recv: Rec
     }
 }
 
-/// Names a transcript: its file name without the extension.
-/// The suffix changes whenever items are numbered differently, so phones drop their cache.
+/// Names a transcript, including the conversation for agents with a fixed file name.
+/// The suffix changes whenever items are numbered or shaped differently, so phones drop their cache.
 fn transcript_key(path: &std::path::Path) -> String {
-    format!("{}.5", path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default())
+    format!("{}.6", sessions::transcript_stem(path))
 }
 
 /// A chat item as the transcript has it, unclipped.
@@ -1564,7 +1692,7 @@ async fn watch_loop(server: &Server, id: &str, chat_from: u64, chat_key: Option<
             // Model, context, limits, plan: after new items, and every few seconds for the
             // status line's numbers.
             let due = meta.is_none() || meta_at.elapsed() > Duration::from_secs(3);
-            let (kind, stem) = (*kind, path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
+            let (kind, stem) = (*kind, sessions::transcript_stem(path));
             let (_, (fresh_meta, ask)) = feed
                 .pump(&server.reg.transcripts, (path, kind, false), send, move |t, fresh| {
                     ((fresh || due).then(|| crate::meta::meta(kind, &stem, &t.meta)), t.ask().cloned())
@@ -1598,15 +1726,18 @@ async fn watch_loop(server: &Server, id: &str, chat_from: u64, chat_key: Option<
         }
         // (Herdr's pane `revision` tracks pane metadata, not output, so it is read every tick;
         // a read is ~1 ms and unchanged text is skipped.)
-        if let Ok(text) = server.reg.backends.screen(&s, SCREEN).await
-            && text != last_text
-        {
+        let screen = server.reg.backends.screen(&s, SCREEN).await;
+        if screen.is_err() && s.info.agent == "agy" {
+            lines.clear();
+            last_text.clear();
+        }
+        if let Ok(text) = screen && text != last_text {
             lines = screen::parse(&text);
             screen::drop_side_panel(&mut lines);
             last_text = text;
         }
         // State: the registry's status, the choices read off our own copy of the screen.
-        let reading = screen::read(&lines, "");
+        let reading = screen::read_agent(&lines, "", &s.info.agent);
         let blocked = s.info.status == Status::Blocked;
         let remote = s.backend == sessions::Backend::CodexApp;
         let choices = if blocked {
@@ -1624,6 +1755,9 @@ async fn watch_loop(server: &Server, id: &str, chat_from: u64, chat_key: Option<
         } else {
             None
         };
+        if s.info.agent == "agy" {
+            form = form.filter(|f| crate::agy::ready(&lines, f) || crate::agy::answering(&id));
+        }
         let now = (s.info.status, choices, activity, question, form.filter(|_| blocked));
         if state.as_ref() != Some(&now) {
             let (status, choices, activity, question, form) = now.clone();
@@ -1639,11 +1773,19 @@ mod tests {
     use mau_core::proto::Request;
 
     #[test]
+    fn herdr_names_fit_even_when_the_folder_does_not() {
+        assert_eq!(super::herdr_name("MyApp", "abcd"), "myapp-abcd");
+        assert_eq!(super::herdr_name("123", "abcd"), "mau-123-abcd");
+        assert_eq!(super::herdr_name(&"_".repeat(90), "abcd").len(), 32);
+    }
+
+    #[test]
     fn prompts_are_never_options() {
         let args = |agent: &str, prompt: &str, resume: Option<&str>| super::agent_args(agent, Some(prompt.into()), resume.map(String::from), Some("opus"));
         assert_eq!(args("claude", "--help me", None).unwrap(), ["--model", "opus", "--", "--help me"]);
         let id = "01a0344d-670c-7730-8f13-ca558a6aefd9";
         assert_eq!(args("codex", "-x", Some(id)).unwrap(), ["-m", "opus", "resume", id, "--", "-x"]);
+        assert_eq!(args("agy", "--mode=auto", None).unwrap(), ["--model=opus", "--prompt-interactive=--mode=auto"]);
         assert_eq!(args("omp", "hi", None).unwrap(), ["--model=opus", "--", "hi"]);
         assert_eq!(args("claude", "  ", None).unwrap(), ["--model", "opus"], "no prompt");
         assert!(args("claude", "hi", Some("a;b")).is_err(), "not a session id");

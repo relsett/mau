@@ -86,6 +86,8 @@ fun Composer(model: AppModel, store: SessionStore, agent: String, enabled: Boole
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     var text by rememberSaveable(store.id) { mutableStateOf(store.draft) }
+    /** Part of `text` came from dictation: counted as voice even when edited before sending. */
+    var voiced by rememberSaveable(store.id) { mutableStateOf(false) }
     /** Photos and files to send with the next message (names in `Uploads`). */
     var images by rememberSaveable(store.id) { mutableStateOf(listOf<String>()) }
     var suggestions by remember { mutableStateOf(listOf<Completion>()) }
@@ -154,13 +156,14 @@ fun Composer(model: AppModel, store: SessionStore, agent: String, enabled: Boole
             if (problems.isNotEmpty()) refused = problems.joinToString("\n")
         }
     }
-    fun send() {
+    fun send(input: com.relsett.mau.Telemetry.Input? = null) {
         val t = Composing.message(text, images.size) ?: return
         // The draft goes with it at once: a composer built anew in the same moment would bring it back.
         store.draft = ""
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        model.send(t, store, images)
+        model.send(t, store, images, input ?: if (voiced) com.relsett.mau.Telemetry.Input.VOICE else com.relsett.mau.Telemetry.Input.TYPED)
         text = ""
+        voiced = false
         images = emptyList()
     }
     // Dictation (ui/DictationViews.kt): what is said comes into the field; said is meant, so it goes
@@ -169,15 +172,20 @@ fun Composer(model: AppModel, store: SessionStore, agent: String, enabled: Boole
     ListenForDictation(model, store.id) { spoken ->
         if (spoken.isEmpty()) return@ListenForDictation
         text = Dictation.append(spoken, text)
+        voiced = true
         store.draft = text
-        if (voice.settings.sendAtOnce.value) send()
+        if (voice.settings.sendAtOnce.value) send(com.relsett.mau.Telemetry.Input.VOICE)
     }
     // Dictated while this composer was closed and kept for it.
     LaunchedEffect(store.id) {
         voice.dictation.takeDraft(store.id)?.let {
             text = Dictation.append(it, text)
+            voiced = true
             store.draft = text
         }
+    }
+    LaunchedEffect(text) {
+        if (text.isEmpty()) voiced = false
     }
     val phase = dictationPhase(store.id)
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -138,7 +138,13 @@ final class WatchLink: NSObject {
                                  question: s.question, choices: s.choices.map { WatchChat.Choice(key: $0.key, label: $0.label) }, items: [])
             chat.loading = loading()
             let newest = s.items.reversed().filter { $0.role == .user || $0.role == .assistant }.prefix(20)
-                .map { WatchChat.Item(id: $0.idx, role: $0.role == .user ? "user" : "assistant", text: $0.text) }
+                .map {
+                    if let from = $0.from {
+                        WatchChat.Item(id: $0.idx, role: "assistant", text: "\(from): \($0.text)")
+                    } else {
+                        WatchChat.Item(id: $0.idx, role: $0.role == .user ? "user" : "assistant", text: $0.text)
+                    }
+                }
             return WatchMessage(op: .chat, id: m.id, payload: Self.fit(chat, newestFirst: Array(newest))).dictionary
         case .answer:
             // Straight to the Mac with the key and the question the watch showed: the phone may

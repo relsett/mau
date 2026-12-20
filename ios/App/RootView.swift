@@ -277,14 +277,21 @@ struct LinkWatch: ViewModifier {
     @Environment(AppModel.self) private var model
     /// The session on screen: "Updating…" until its first news after a (re)connect.
     var store: SessionStore?
+    /// Explicit computer for the list (nil: the primary, or the first extra when none).
+    var connection: Connection?
     @Binding var shown: LinkState
 
     private var now: LinkState {
-        // The session's own computer; for the list, the primary's.
-        let link = store.map { model.link(of: $0.id) } ?? model.connection
+        // The session's own computer; for the list, the chosen computer's.
+        let link = store.map { model.link(of: $0.id) } ?? connection ?? model.connection
         if link.macLost { return .lost }
         return switch link.state {
-        case .online: (store.map { !$0.fresh && !$0.gone } ?? !model.sessionsFresh) ? .updating : .fine
+        case .online:
+            if let store {
+                !store.fresh && !store.gone ? .updating : .fine
+            } else {
+                link === model.connection && !model.sessionsFresh ? .updating : .fine
+            }
         case .connecting: .connecting
         case .offline, .unpaired: .offline
         }
@@ -338,10 +345,9 @@ struct LinkSubtitle: ViewModifier {
     let state: LinkState
 
     func body(content: Content) -> some View {
-        if #available(iOS 26, *), let text = LinkLabel.text(state) {
-            content.navigationSubtitle(text)
-        } else if #available(iOS 26, *) {
-            content
+        if #available(iOS 26, *) {
+            // One structural branch so link transitions never tear down the content view.
+            content.navigationSubtitle(LinkLabel.text(state) ?? Text(verbatim: ""))
         } else {
             content.safeAreaInset(edge: .top, spacing: 0) {
                 if state != .fine {

@@ -53,7 +53,7 @@ data class Launch(
     val testMode: Boolean get() = unpaired || ticket != null || ticket2 != null
 
     companion object {
-        private val DEMO_FLAGS = listOf("LONG", "LATER", "PICTURE", "RECAP", "FORM", "TMUX")
+        private val DEMO_FLAGS = listOf("LONG", "LATER", "PICTURE", "RECAP", "FORM", "TMUX", "MANY", "AGY", "HOLDERS", "PEER")
 
         fun from(intent: Intent?): Launch {
             if (!BuildConfig.DEBUG || intent == null) return Launch()

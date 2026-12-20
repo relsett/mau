@@ -11,6 +11,7 @@ class Prefs(private val prefs: SharedPreferences?) {
     private val memory = mutableMapOf<String, Any>()
 
     private fun bool(key: String) = prefs?.getBoolean(key, false) ?: (memory[key] as? Boolean ?: false)
+    private fun long(key: String) = prefs?.getLong(key, 0L) ?: (memory[key] as? Long ?: 0L)
     private fun string(key: String, default: String) = prefs?.getString(key, default) ?: (memory[key] as? String ?: default)
 
     private fun put(key: String, value: Any) {
@@ -21,6 +22,7 @@ class Prefs(private val prefs: SharedPreferences?) {
         val e = prefs.edit()
         when (value) {
             is Boolean -> e.putBoolean(key, value)
+            is Long -> e.putLong(key, value)
             is String -> e.putString(key, value)
         }
         e.apply()
@@ -45,6 +47,32 @@ class Prefs(private val prefs: SharedPreferences?) {
     var newSessionAgent: String
         get() = string("newSessionAgent", "")
         set(value) = put("newSessionAgent", value)
+
+    /** The holder New Session started in last ("": none yet). */
+    var newSessionHolder: String
+        get() = string("newSessionHolder", "")
+        set(value) = put("newSessionHolder", value)
+
+    /** The holder New Session started each agent in last ("": none yet). */
+    fun newSessionHolderOf(agent: String): String = decodeModels(string("newSessionHolders", ""))[agent] ?: ""
+
+    fun setNewSessionHolder(agent: String, holder: String) {
+        val all = decodeModels(string("newSessionHolders", "")).toMutableMap()
+        all[agent] = holder
+        put("newSessionHolders", encodeModels(all))
+    }
+
+    /**
+     * The session New Session started last in a holder of a computer (`place`: "computer|holder"):
+     * its id, then its space when that was known. The next one goes to its space.
+     */
+    fun newSessionLast(place: String): List<String> = decodeModels(string("newSessionLast", ""))[place]?.split('\t').orEmpty()
+
+    fun setNewSessionLast(place: String, session: String, space: String?) {
+        val all = decodeModels(string("newSessionLast", "")).toMutableMap()
+        all[place] = listOfNotNull(session, space).joinToString("\t")
+        put("newSessionLast", encodeModels(all))
+    }
 
     /** The model each agent starts with ("" or none: its own default). */
     fun newSessionModel(agent: String): String = decodeModels(string("newSessionModels", ""))[agent] ?: ""
@@ -81,6 +109,20 @@ class Prefs(private val prefs: SharedPreferences?) {
     var voiceOpenRouterAgreed: Boolean
         get() = bool("voice.openRouterAgreed")
         set(value) = put("voice.openRouterAgreed", value)
+
+    // Anonymous telemetry (Telemetry.kt)
+
+    var shareStatistics: Boolean
+        get() = boolOr(Telemetry.ENABLED_KEY, true)
+        set(value) = put(Telemetry.ENABLED_KEY, value)
+
+    var telemetryInstallDate: Long
+        get() = long("telemetryInstallDate")
+        set(value) = put("telemetryInstallDate", value)
+
+    var telemetryLastActiveDay: String
+        get() = string("telemetryLastActiveDay", "")
+        set(value) = put("telemetryLastActiveDay", value)
 
     companion object {
         /** Lines of "agent\tmodel". */

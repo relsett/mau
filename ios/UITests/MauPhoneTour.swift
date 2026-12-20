@@ -10,6 +10,7 @@ final class MauPhoneTour: XCTestCase {
     private var step = 0
     private var notes: [String] = []
     private let sandbox = "mau-sandbox"
+    private var activeHolder: String?
 
     override func setUp() async throws {
         continueAfterFailure = true
@@ -20,9 +21,10 @@ final class MauPhoneTour: XCTestCase {
         app = XCUIApplication()
         app.launchEnvironment["MAU_TRACE"] = "1"
         // The tour reads the sessions by space; Recent opens first (for this launch only).
-        app.launchArguments += ["-sessionsTab2", "spaces"]
-        // Every holder shown, whatever a demo test left hidden.
-        app.launchArguments += ["-hiddenHolders", ""]
+        let tab = env["SANDBOX_HOLDER"] ?? "spaces"
+        app.launchArguments += ["-sessionsTab2", tab]
+        // Every holder shown, whatever a demo test left hidden; pin to the Mac when asked.
+        app.launchArguments += ["-hiddenHolders", "", "-hostFilter", env["SANDBOX_HOST"] ?? ""]
         app.launch()
         XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 30), "no sessions")
         sleep(2)
@@ -200,42 +202,49 @@ final class MauPhoneTour: XCTestCase {
         let new = element("new-session")
         guard wait(new, 5) else { return note("no + button") }
         new.tap(); sleep(2); shot("new")
-        for agent in ["Codex", "Oh My Pi", "Claude"] {
+        for agent in ["Codex", "Oh My Pi", "Antigravity", "Claude"] {
             if let b = button(agent) { b.tap(); sleep(1); shot("new-\(agent)") } else { note("no agent \(agent)") }
         }
+        // Under the agents, where it runs; the Codex app is one of Codex's.
+        for holder in ["holder-tmux", "holder-herdr-gui", "holder-herdr"] where element(holder).exists {
+            element(holder).tap(); sleep(1); shot("new-\(holder)")
+        }
+        if !element("holder-herdr").exists { note("no Herdr TUI on the switch") }
         let model = element("model")
         if reveal(model) { model.tap(); sleep(1); shot("new-model"); back() } else { note("no Model row") }
         let space = element("space")
         if reveal(space) {
-            space.tap(); sleep(1); shot("new-space")
-            // Automatic, New workspace, then the Mac's own: the first of those is picked and shows on the row.
-            let made = ["New workspace", "Новое пространство"]
-                .map { app.cells.containing(NSPredicate(format: "label == %@", $0)).firstMatch }
-                .first { $0.exists && $0.isHittable }
-            if let made {
-                let f = made.frame
-                app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
-                    .withOffset(CGVector(dx: f.midX, dy: f.maxY + f.height / 2)).tap()
-                sleep(1)
+            space.tap(); sleep(1); shot("new-spaces")
+            // The holder's spaces, then a new one: picked, it shows on the row and asks its name.
+            let made = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier == 'place-row' AND label IN %@", ["New workspace", "Новое пространство"])).firstMatch
+            if reveal(made) {
+                made.tap(); sleep(1)
                 if app.navigationBars.buttons.matching(identifier: "BackButton").allElementsBoundByIndex.contains(where: { $0.exists && $0.isHittable }) {
-                    note("picking a workspace didn't go back"); back()
+                    note("picking a space didn't go back"); back()
                 }
-                let shown = "\(space.label) \(space.value as? String ?? "")".trimmingCharacters(in: .whitespaces)
-                if ["Automatic", "Авто", "New workspace", "Новое пространство"].contains(where: { shown.hasSuffix($0) }) {
-                    note("the picked workspace isn't on the row: \(shown)")
+                let shown = "\(space.label) \(space.value as? String ?? "")"
+                if !["New", "Новое"].contains(where: { shown.contains($0) }) {
+                    note("the new space isn't on the row: \(shown)")
                 }
-                shot("new-space-picked")
-            } else { note("no New workspace in the list"); back() }
+                let name = element("space-name")
+                // Done puts the keyboard away.
+                if wait(name, 3) { name.tap(); name.typeText("Just looking\n"); sleep(1); shot("new-space-named") } else { note("no Name for a new space") }
+            } else { note("no New workspace among the spaces"); back() }
         } else { note("no Workspace row") }
-        let other = element("other-folder")
-        if reveal(other, above: true) {
-            other.tap(); sleep(2); shot("browse-home")
-            let r = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'browse-row' AND label CONTAINS 'mau'")).firstMatch
-            if r.exists { r.tap(); sleep(2); shot("browse-mau"); back() }
+        let folder = element("folder")
+        if reveal(folder) {
+            folder.tap(); sleep(1); shot("new-folders")
+            let other = element("other-folder")
+            if wait(other, 10) {
+                other.tap(); sleep(2); shot("browse-home")
+                let r = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'browse-row' AND label CONTAINS 'mau'")).firstMatch
+                if r.exists { r.tap(); sleep(2); shot("browse-mau"); back() }
+                back()
+            } else { note("no Other… folder row") }
             back()
-        } else { note("no Other… folder row") }
-        let prompt = element("prompt")
-        if reveal(prompt) { prompt.tap(); prompt.typeText("Just looking"); shot("new-prompt-typed"); dismissKeyboard() } else { note("no First message field") }
+        } else { note("no Folder row") }
+        if element("prompt").exists { note("New Session still asks for the first message") }
         app.swipeUp(); sleep(1); shot("new-continue")
         if let cancel = button("Cancel", "Отмена") { cancel.tap() } else { note("no Cancel") }
         sleep(1)
@@ -254,13 +263,15 @@ final class MauPhoneTour: XCTestCase {
                 .press(forDuration: 0.05, thenDragTo: w.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: to)))
             sleep(1)
         }
+        let nav = app.navigationBars.firstMatch
         for _ in 0..<8 {
-            let floor = start.exists ? start.frame.minY - 8 : w.frame.maxY * 0.85
-            let ceiling = w.frame.maxY * 0.16
+            let blockedByStart = start.exists && start.isHittable
+            let floor = blockedByStart ? start.frame.minY - 8 : w.frame.maxY
+            let ceiling = nav.exists ? nav.frame.maxY : w.frame.maxY * 0.16
             guard el.exists else { if above { drag(0.45, 0.6) } else { drag(0.65, 0.45) }; continue }
             let f = el.frame
-            if f.minY > ceiling, f.maxY < floor, el.isHittable { return true }
-            if f.minY <= ceiling { drag(0.45, 0.6) } else { drag(0.65, 0.45) }
+            if f.minY >= ceiling, f.maxY <= floor, el.isHittable { return true }
+            if f.minY < ceiling { drag(0.45, 0.6) } else { drag(0.65, 0.45) }
         }
         return false
     }
@@ -270,6 +281,9 @@ final class MauPhoneTour: XCTestCase {
         let new = element("new-session")
         guard wait(new, 5) else { return note("no + button") }
         new.tap(); sleep(2)
+        let folder = element("folder")
+        guard wait(folder, 15) else { return note("no Folder row") }
+        folder.tap(); sleep(1)
         let other = element("other-folder")
         guard wait(other, 15) else { return note("no Other…") }
         other.tap(); sleep(2)
@@ -300,9 +314,13 @@ final class MauPhoneTour: XCTestCase {
 
             let header = element("session-header")
             if header.exists {
-                header.tap(); element("session-settings").tap(); sleep(2); shot("s\(i)-details")
-                app.swipeUp(); sleep(1); shot("s\(i)-details-down")
-                closeSheet()
+                header.tap()
+                let settings = element("session-settings")
+                if wait(settings, 4) {
+                    settings.tap(); sleep(2); shot("s\(i)-details")
+                    app.swipeUp(); sleep(1); shot("s\(i)-details-down")
+                    closeSheet()
+                } else { note("\(name): no Session Settings in header menu"); tapOutside() }
             } else { note("\(name): no header") }
 
             let steps = app.descendants(matching: .any).matching(identifier: "steps").allElementsBoundByIndex.last { $0.exists && $0.isHittable }
@@ -335,20 +353,58 @@ final class MauPhoneTour: XCTestCase {
 
     // MARK: D. A sandbox Claude session: everything that writes
 
-    private func startSandbox(agent: String, title: String, first: String) -> Bool {
+    private var defaultHolder: String {
+        ProcessInfo.processInfo.environment["SANDBOX_HOLDER"] ?? "herdr"
+    }
+
+    private func defaultTab() -> String {
+        if let h = activeHolder ?? ProcessInfo.processInfo.environment["SANDBOX_HOLDER"] { return "tab-\(h)" }
+        for h in ["herdr", "herdr-gui", "tmux"] where app.buttons["tab-\(h)"].exists { return "tab-\(h)" }
+        return "tab-herdr"
+    }
+
+    /// `holder`: where it runs, as the switch under the agents has it; Herdr TUI (or Herdr GUI
+    /// when TUI is absent) by default, where `tidy` looks. In a Herdr it gets a space of its own, called after its folder.
+    /// `first`: its first message, typed in the session once it is open.
+    private func startSandbox(agent: String, title: String, first: String, holder: String? = nil) -> Bool {
+        var wanted = holder ?? defaultHolder
         let new = element("new-session")
         guard wait(new, 5) else { note("no + button"); return false }
         new.tap(); sleep(2)
         if let b = button(agent) { b.tap(); sleep(1) }
+        // The switch is there with more than one place; with one, that one is it.
+        var place = element("holder-\(wanted)")
+        if !place.exists && holder == nil && wanted == "herdr" && element("holder-herdr-gui").exists {
+            wanted = "herdr-gui"
+            place = element("holder-herdr-gui")
+        }
+        if place.exists {
+            activeHolder = wanted
+            place.tap(); sleep(1)
+        } else if app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'holder-'")).count > 0 {
+            note("no \(wanted) on the switch"); closeSheet(); return false
+        }
+        // A space of its own, before the folder: a space picked later would bring its folder.
+        let space = element("space")
+        if wait(space, 3) {
+            space.tap(); sleep(1); shot("\(agent)-spaces")
+            let made = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier == 'place-row' AND label IN %@", ["New workspace", "Новое пространство"])).firstMatch
+            guard reveal(made) else { note("no New workspace among the spaces"); back(); closeSheet(); return false }
+            made.tap(); sleep(1)
+        }
+        let folder = element("folder")
+        guard wait(folder, 15) else { note("no Folder row"); closeSheet(); return false }
+        folder.tap(); sleep(1)
         let other = element("other-folder")
-        guard wait(other, 15) else { note("no Other…"); closeSheet(); return false }
+        guard wait(other, 15) else { note("no Other…"); back(); closeSheet(); return false }
         other.tap(); sleep(2)
         let filter = element("folder-filter")
         if wait(filter, 5) {
             filter.tap(); filter.typeText(sandbox); sleep(1); shot("\(agent)-folder-search")
         } else { note("no filter in the folder browser"); shot("\(agent)-browse-no-filter") }
         let r = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'browse-row' AND label CONTAINS %@", sandbox)).firstMatch
-        guard wait(r, 10) else { note("no \(sandbox) in home"); shot("no-sandbox"); back(); closeSheet(); return false }
+        guard wait(r, 10) else { note("no \(sandbox) in home"); shot("no-sandbox"); back(); back(); closeSheet(); return false }
         r.tap(); sleep(2); shot("\(agent)-sandbox-folder")
         // SANDBOX_SUB: a folder inside, new to the agent (its trust question comes again).
         if let sub = ProcessInfo.processInfo.environment["SANDBOX_SUB"] {
@@ -360,15 +416,10 @@ final class MauPhoneTour: XCTestCase {
         let choose = element("choose-folder")
         guard wait(choose, 5) else { note("no Choose"); return false }
         choose.tap(); sleep(1); shot("\(agent)-new-filled")
-        let picked = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'folder-row' AND label CONTAINS %@", sandbox))
-        guard picked.allElementsBoundByIndex.contains(where: { $0.exists && $0.isSelected }) else {
+        guard wait(folder, 5), "\(folder.label) \(folder.value as? String ?? "")".contains(sandbox) else {
             note("the chosen folder isn't the sandbox: not starting"); closeSheet(); return false
         }
-        // The first message is below the folders: down to it.
-        let prompt = element("prompt")
-        if reveal(prompt) { prompt.tap(); prompt.typeText(first) } else { note("no First message field") }
-        shot("\(agent)-prompt")
-        dismissKeyboard()
+        if element("prompt").exists { note("New Session still asks for the first message") }
         shot("\(agent)-new-ready")
         let start = element("start")
         guard wait(start, 5) else { note("no Start"); return false }
@@ -376,6 +427,15 @@ final class MauPhoneTour: XCTestCase {
         say("started \(agent)")
         guard wait(element("bottom-bar"), 60) else { note("\(agent): the session did not open"); shot("\(agent)-not-open"); return false }
         sleep(2); shot("\(agent)-opened")
+        // In a folder new to it (SANDBOX_SUB) the agent asks whether to trust it before it
+        // takes a message.
+        for _ in 0..<(ProcessInfo.processInfo.environment["SANDBOX_SUB"] == nil ? 3 : 8) {
+            let yes = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'choice-' AND label BEGINSWITH 'Yes'")).firstMatch
+            if element("question").exists, yes.exists { yes.tap(); say("answered a question"); sleep(3); break }
+            sleep(1)
+        }
+        send(first)
+        shot("\(agent)-first-sent")
         return true
     }
 
@@ -473,9 +533,15 @@ final class MauPhoneTour: XCTestCase {
 
     /// Renames the sandbox session in the list, then closes it.
     /// The list's search: a row further down is not on the screen to be found otherwise.
-    private func find(_ name: String, tab: String = "tab-herdr") {
+    private func find(_ name: String, tab: String? = nil) {
         // The live sessions: the app may have been left on Recent, where nothing closes.
-        let spaces = app.buttons[tab]
+        let spaces = app.buttons[tab ?? defaultTab()]
+        if spaces.exists && !spaces.isHittable {
+            let strip = element("sessions-tab")
+            for _ in 0..<3 where !spaces.isHittable {
+                if spaces.frame.midX < strip.frame.minX { strip.swipeRight() } else { strip.swipeLeft() }
+            }
+        }
         if spaces.exists && spaces.isHittable { spaces.tap(); sleep(1) }
         let search = app.searchFields.firstMatch
         guard search.exists else { return }
@@ -491,7 +557,7 @@ final class MauPhoneTour: XCTestCase {
         sleep(1)
     }
 
-    private func tidy(name: String, tab: String = "tab-herdr") {
+    private func tidy(name: String, tab: String? = nil) {
         find(name, tab: tab)
         // Under Spaces the folder is the group's title, not in the row: the search has left
         // just the sandbox's row then.
@@ -1504,7 +1570,7 @@ final class MauPhoneTour: XCTestCase {
     // MARK: E2. A sandbox Codex Desktop thread
 
     func testE2_sandboxCodexApp() {
-        guard startSandbox(agent: "Codex app", title: "sandbox", first: "Reply with exactly: codex app hello") else { return }
+        guard startSandbox(agent: "Codex", title: "sandbox", first: "Reply with exactly: codex app hello", holder: "codex-app") else { return }
         _ = waitFor("codex app hello", 120, "codex-app-first")
         send("Run `sleep 15` in the shell, then reply with exactly: codex app slept")
         sleep(5); shot("codex-app-working")

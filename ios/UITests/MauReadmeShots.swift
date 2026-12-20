@@ -77,8 +77,6 @@ final class MauReadmeShots: XCTestCase {
             app.launchEnvironment["MAU_SHOW_GUIDE"] = "0"
             // No microphone here: a take "transcribes" to `voice` (Voice.swift, DEBUG).
             app.launchEnvironment["MAU_FAKE_DICTATION"] = "\(voice)|3"
-            // The new session's first message, filled in without a keyboard over the sheet.
-            app.launchEnvironment["MAU_DEMO_PROMPT"] = prompt
             let lang = env["SHOT_LANG"] == "ru" ? "ru" : "en"
             app.launchArguments += ["-AppleLanguages", "(\(lang))", "-AppleLocale", lang == "ru" ? "ru_RU" : "en_US"]
             app.launch()
@@ -157,9 +155,6 @@ final class MauReadmeShots: XCTestCase {
         // A new agent, in a Herdr workspace picked here.
         mark("new-start")
         element("new-session").tap()
-        let folder = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'folder-row' AND label CONTAINS 'mobile'")).firstMatch
-        XCTAssertTrue(folder.waitForExistence(timeout: 15), "no mobile folder")
-        folder.tap()
         let space = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier == 'space' AND elementType != %d", XCUIElement.ElementType.key.rawValue)).firstMatch
         XCTAssertTrue(space.waitForExistence(timeout: 10), "no space picker")
@@ -171,12 +166,19 @@ final class MauReadmeShots: XCTestCase {
         XCTAssertTrue(mobile.exists, "mobile is not in the spaces")
         mobile.tap()
         sleep(2)
-        // The first message above the Start button, not under it.
-        reveal(element("prompt"), above: app.buttons["start"], dragging: space)
+        // The folder is the space's own.
+        let folder = element("folder")
+        XCTAssertTrue(folder.waitForExistence(timeout: 15), "no folder")
+        XCTAssertTrue("\(folder.label) \(folder.value as? String ?? "")".contains("mobile"), "the folder did not follow the space")
         shot("08-new-sheet")
         mark("sheet")
         app.buttons["start"].tap()
         XCTAssertTrue(app.buttons["start"].waitForNonExistence(timeout: 60), "the session did not start")
+        // Its first message, typed there like any other.
+        XCTAssertTrue(composer.waitForExistence(timeout: 30), "the new session did not open")
+        composer.tap()
+        composer.typeText(prompt)
+        app.buttons["send"].tap()
         XCTAssertTrue(text(String(prompt.prefix(20))).waitForExistence(timeout: 60), "the new chat does not show the message")
         sleep(10)
         shot("09-new-chat")

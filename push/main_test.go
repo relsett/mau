@@ -366,6 +366,14 @@ func TestAlertTextIsNotTheRequests(t *testing.T) {
 	}
 }
 
+func TestComputerOnlyPrompts(t *testing.T) {
+	for _, body := range []string{"Check on your computer", "Проверьте на компьютере"} {
+		if fallback(body) != body || fallback(body+" more") != "" {
+			t.Fatal("only the fixed status should pass")
+		}
+	}
+}
+
 func TestJWTCachedAndRefreshed(t *testing.T) {
 	s, fake, _ := setup(t)
 	m := newMac(t)

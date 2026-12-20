@@ -3,7 +3,7 @@
 use mau_core::proto::{FormOption, FormQuestion, Limit, PlanStep, QuestionForm, Role, ToolState};
 use serde_json::Value;
 
-use super::{P, TailMeta, between, clip_output, first_line, pretty, step_state, ts};
+use super::{P, TailMeta, between, clip_output, first_line, hc_messages, pretty, step_state, ts};
 
 /// A Codex user turn. Codex injects context (`<environment_context>`, `<user_instructions>`,
 /// subagent reports…) as user turns wrapped in snake_case tags; answers to the agent's
@@ -17,6 +17,9 @@ fn codex_user(t: &str, at: i64) -> Vec<P> {
             .filter_map(|a| a.get("answer").and_then(Value::as_str).map(String::from))
             .collect();
         return if answers.is_empty() { vec![] } else { vec![P::new(Role::User, answers.join("\n"), None, at)] };
+    }
+    if let Some(items) = hc_messages(t, at) {
+        return items;
     }
     let injected = t.starts_with('<') && t.find('>').is_some_and(|i| t[1..i].contains('_') && !t[1..i].contains(' '));
     if t.is_empty() || injected { vec![] } else { vec![P::new(Role::User, t.to_string(), None, at)] }
@@ -221,7 +224,7 @@ fn async_form(questions: &Value) -> Option<QuestionForm> {
         })
         .filter(|q| !q.question.is_empty())
         .collect();
-    (!questions.is_empty()).then_some(QuestionForm { questions })
+    (!questions.is_empty()).then_some(QuestionForm { questions, request_id: None })
 }
 
 /// Your answers to Codex's questions, as the message it waits for.
@@ -278,6 +281,8 @@ mod tests {
         assert_eq!(codex_user("<b>bold</b> please", 0)[0].text, "<b>bold</b> please");
         let a = codex_user("<send_user_message_question_reply>\n[{\"answer\":\"Убрать\",\"question\":\"q\"}]\n</send_user_message_question_reply>", 0);
         assert_eq!(a[0].text, "Убрать");
+        let hc = codex_user(r#"<hc from="t77">DONE: ok</hc>"#, 0);
+        assert_eq!((hc[0].role, hc[0].from.as_deref(), hc[0].text.as_str()), (Role::User, Some("t77"), "DONE: ok"));
     }
 
     #[test]

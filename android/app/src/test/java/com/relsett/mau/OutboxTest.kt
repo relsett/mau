@@ -13,6 +13,7 @@ import com.relsett.mau.core.RemoteFile
 import com.relsett.mau.core.Role
 import com.relsett.mau.core.SessionInfo
 import com.relsett.mau.core.SessionListener
+import com.relsett.mau.core.Places
 import com.relsett.mau.core.Space
 import com.relsett.mau.core.TranscribeListener
 import com.relsett.mau.core.Status
@@ -47,7 +48,7 @@ class FakeBackend : Backend {
     override suspend fun upload(name: String, path: String, session: String) = "/Users/me/.config/mau/uploads/$name"
     override suspend fun key(key: String, session: String) {}
     override suspend fun answer(key: String, question: String?, session: String) {}
-    override suspend fun answerForm(answers: List<FormAnswer>, session: String) {}
+    override suspend fun answerForm(answers: List<FormAnswer>, requestId: String?, session: String) {}
     override suspend fun setMode(mode: String, session: String) {}
     override suspend fun complete(word: String, session: String): List<Completion> = throw MauException.Unreachable()
     override suspend fun taskOutput(path: String) = ""
@@ -59,10 +60,10 @@ class FakeBackend : Backend {
     override suspend fun close(session: String) {}
     override suspend fun folders() = emptyList<String>()
     override suspend fun capabilities(host: String?) = com.relsett.mau.core.Capabilities(emptyList(), emptyList(), emptyMap())
-    override suspend fun spaces() = emptyList<Space>()
+    override suspend fun places() = Places(emptyList(), null, null)
     override suspend fun dir(path: String) = Dir(path, emptyList())
     override suspend fun recent() = emptyList<PastSession>()
-    override suspend fun newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, host: String?) = "new"
+    override suspend fun newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, holder: String?, spaceName: String?, host: String?) = "new"
     override suspend fun transcribe(path: String, session: String, languages: List<String>, listener: TranscribeListener): Heard = throw MauException.Unreachable()
     override suspend fun keepDictation(id: String, at: Long, text: String, engine: String, path: String) {}
 }
@@ -76,6 +77,41 @@ class OutboxTest {
     private fun model(scope: CoroutineScope): Pair<AppModel, FakeBackend> {
         val fake = FakeBackend()
         return AppModel(Connection(null, scope), SessionList(), fake, null, scope) to fake
+    }
+
+    @Test fun questionTapUsesTheCurrentState() {
+        val s = SessionStore("demo:1", null)
+        val idle = SessionEvent.State(Status.IDLE, emptyList(), null, null, null)
+        s.checkQuestion = true
+        s.apply(listOf(idle))
+        assertTrue(s.questionClosed)
+        s.apply(listOf(idle.copy(status = Status.BLOCKED)))
+        assertFalse(s.questionClosed)
+        s.checkQuestion = true
+        s.apply(listOf(idle.copy(status = Status.BLOCKED), idle))
+        assertFalse(s.questionClosed)
+        s.checkQuestion = true
+        s.apply(listOf(SessionEvent.Gone))
+        assertTrue(s.gone)
+        assertFalse(s.checkQuestion)
+        assertTrue(s.form == null)
+    }
+
+    @Test fun onlyAChangedFormConfirmsAnAnswer() = runBlocking {
+        val s = SessionStore("demo:1", null)
+        val form = Demo.form(false)
+        val asking = SessionEvent.State(Status.BLOCKED, emptyList(), null, null, form)
+        s.apply(listOf(asking))
+        assertFalse(s.submitForm(form, waitMs = 20) {
+            s.apply(listOf(asking.copy(activity = "Working")))
+            assertTrue(s.formSending)
+            s.submitForm(form) { error("duplicate submission") }
+        })
+        assertFalse(s.formSending)
+        assertTrue(s.submitForm(form) {
+            s.apply(listOf(asking.copy(form = null, status = Status.WORKING)))
+        })
+        assertFalse(s.formSending)
     }
 
     @Test fun sendCarriesTheTimeOfPressing() = runBlocking {
@@ -188,6 +224,23 @@ class OutboxTest {
         s.failed(s.outbox[0].id, "no")
         s.draft = "late"
         assertFalse(st.dataDir.exists())
+    }
+
+    @Test fun peerMessagesDoNotMatchOrInvalidateOutbox() {
+        val s = SessionStore("s", null)
+        s.apply(listOf(chat(msg(0, Role.ASSISTANT, "hello"), key = "k", resume = 1)))
+        val sent = System.currentTimeMillis() - 20_000
+        val o = Outgoing.new("DONE: ok").copy(sentAt = sent, sentMs = sent)
+        s.updateOutbox(listOf(o))
+        s.delivered(o.id)
+        val peer = ChatItem(1uL, Role.USER, "DONE: ok", null, System.currentTimeMillis(), null, false, "t77")
+        s.apply(listOf(chat(peer, resume = 2)))
+        assertEquals(1, s.outbox.size)
+        assertFalse(s.outbox[0].failed)
+        val o2 = Outgoing.new("DONE: ok").copy(sentAt = sent, sentMs = sent)
+        s.updateOutbox(s.outbox + o2)
+        s.delivered(o2.id)
+        assertEquals(2, s.outbox.size)
     }
 
     @Test fun photosOfUnsentMessagesAreKept() {

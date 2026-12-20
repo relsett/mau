@@ -19,7 +19,10 @@ class MainActivity : ComponentActivity() {
     private lateinit var model: AppModel
 
     /** Whether Mau may notify (Android 13+); whatever the answer, the computers get the token only if it may. */
-    private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { model.refreshPush() }
+    private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        Telemetry.shared.track(Telemetry.Event.NotificationsPermission(granted))
+        model.refreshPush()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -53,14 +56,16 @@ class MainActivity : ComponentActivity() {
         if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         val session = intent.getStringExtra(Notifications.EXTRA_SESSION) ?: return
         val host = intent.getStringExtra(Notifications.EXTRA_HOST) ?: return
-        model.openFromNotification(host, session)
+        model.openFromNotification(host, session, intent.getBooleanExtra(Notifications.EXTRA_QUESTION, false))
     }
 
     override fun onResume() {
         super.onResume()
         (application as MauApplication).inFront = true
+        val voice = Voice.get(this)
+        model.appeared(voice.settings.engine.value)
         model.wake()
-        Voice.get(this).foreground(model.demo.value ?: model)
+        voice.foreground(model.demo.value ?: model)
     }
 
     override fun onPause() {

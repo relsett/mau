@@ -16,7 +16,7 @@ protocol Backend: AnyObject {
     func key(_ key: String, in session: String) async throws
     /// Picks a choice only if the agent still asks `question` (from a notification).
     func answer(_ key: String, question: String?, in session: String) async throws
-    func answerForm(_ answers: [FormAnswer], in session: String) async throws
+    func answerForm(_ answers: [FormAnswer], requestId: String?, in session: String) async throws
     func setMode(_ mode: String, in session: String) async throws
     func complete(_ word: String, in session: String) async throws -> [Completion]
     func taskOutput(_ path: String) async throws -> String
@@ -32,10 +32,10 @@ protocol Backend: AnyObject {
     func folders() async throws -> [String]
     /// What `host`'s agents and holders are, their models and their words (nil: the primary).
     func capabilities(on host: String?) async throws -> Capabilities
-    func spaces() async throws -> [Space]
+    func places() async throws -> Places
     func dir(_ path: String) async throws -> Dir
     func recent() async throws -> [PastSession]
-    func newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, host: String?) async throws -> String
+    func newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, holder: String?, spaceName: String?, host: String?) async throws -> String
     func registerLive(token: String, start: Bool) async throws
     // The speech model and kept dictations go through the Mac.
     func modelInfo(_ name: String) async throws -> ModelInfo
@@ -105,9 +105,9 @@ final class LiveBackend: Backend {
         let (mau, id) = try route(session)
         try await mau.answer(id: id, key: key, question: question)
     }
-    func answerForm(_ answers: [FormAnswer], in session: String) async throws {
+    func answerForm(_ answers: [FormAnswer], requestId: String?, in session: String) async throws {
         let (mau, id) = try route(session)
-        try await mau.answerForm(id: id, answers: answers)
+        try await mau.answerForm(id: id, answers: answers, requestId: requestId)
     }
     func setMode(_ mode: String, in session: String) async throws {
         let (mau, id) = try route(session)
@@ -144,12 +144,12 @@ final class LiveBackend: Backend {
     }
     func folders() async throws -> [String] { try await mau(newSessionHost).folders() }
     func capabilities(on host: String?) async throws -> Capabilities { try await mau(host).capabilities() }
-    func spaces() async throws -> [Space] { try await mau(newSessionHost).spaces() }
+    func places() async throws -> Places { try await mau(newSessionHost).places() }
     func dir(_ path: String) async throws -> Dir { try await mau(newSessionHost).dir(path: path) }
     func recent() async throws -> [PastSession] { try await mau(newSessionHost).recent() }
 
-    func newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, host: String?) async throws -> String {
-        let id = try await mau(host).newSession(agent: agent, cwd: cwd, prompt: prompt, resume: resume, space: space, model: model)
+    func newSession(agent: String, cwd: String, prompt: String?, resume: String?, space: String?, model: String?, holder: String?, spaceName: String?, host: String?) async throws -> String {
+        let id = try await mau(host).newSession(agent: agent, cwd: cwd, prompt: prompt, resume: resume, space: space, model: model, holder: holder, spaceName: spaceName)
         return HostID.qualify(id, host: host)
     }
 
@@ -182,6 +182,8 @@ extension MauError {
         case .Unreachable: String(localized: "Can't reach the computer.")
         case .Unpaired: String(localized: "Connect a computer first.")
         case .TimedOut: String(localized: "The computer didn't answer.")
+        case .Rejected("Check on your computer."): String(localized: "Check on your computer.")
+        case .Rejected("The question has changed"): String(localized: "The question has changed.")
         case .Rejected(let message) where Self.keptOut(message) != nil:
             String(localized: "macOS blocks this folder. On the Mac: System Settings → Privacy & Security → Full Disk Access, add \(Self.keptOut(message) ?? "mau-host") with + and turn it on, then run “mau install”.")
         case .Rejected(let message), .Failed(let message): message

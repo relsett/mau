@@ -1,9 +1,10 @@
 //! Agents' own transcript files → chat items. Each agent's format has a module of its own
-//! (`claude`, `codex`, `omp`) that turns a line into items (`P`) and reads what else it says
+//! (`claude`, `codex`, `omp`, `agy`) that turns a line into items (`P`) and reads what else it says
 //! into `TailMeta`; `discovery` finds the files, `tail` reads one as it grows. The files are
 //! append-only, so an item's index in the parsed sequence is stable and the phone can resume
 //! from it.
 
+mod agy;
 mod claude;
 pub mod codex;
 mod discovery;
@@ -23,6 +24,8 @@ pub enum Kind {
     Codex,
     /// Oh My Pi (`omp`).
     Omp,
+    /// Antigravity CLI.
+    Agy,
 }
 
 impl Kind {
@@ -32,6 +35,7 @@ impl Kind {
             "claude" => Some(Kind::Claude),
             "codex" => Some(Kind::Codex),
             "omp" => Some(Kind::Omp),
+            "agy" => Some(Kind::Agy),
             _ => None,
         }
     }
@@ -43,6 +47,7 @@ impl Kind {
             Kind::Claude => claude::items(v, sub),
             Kind::Codex => codex::items(v),
             Kind::Omp => omp::items(v),
+            Kind::Agy => agy::items(v),
         }
     }
 }
@@ -59,7 +64,7 @@ pub struct TailMeta {
     pub limits: Vec<Limit>,
     /// Steps with their task id (Claude's TaskUpdate refers to it).
     pub plan: Vec<(String, PlanStep)>,
-    /// Claude's question form still waiting for its answer, with its call id.
+    /// The agent's question form still waiting for its answer, with its call id.
     pub ask: Option<(String, QuestionForm)>,
     /// Whether a turn runs, when the transcript says (Codex): a subagent's status.
     pub working: Option<bool>,
@@ -94,7 +99,7 @@ fn form_of(input: &Value) -> Option<QuestionForm> {
                 .collect(),
         })
         .collect();
-    (!questions.is_empty()).then_some(QuestionForm { questions })
+    (!questions.is_empty()).then_some(QuestionForm { questions, request_id: None })
 }
 
 /// Tools that only keep the plan: shown as the plan, not as steps.
@@ -116,6 +121,8 @@ struct P {
     detail: Option<String>,
     at: i64,
     tool: Option<Tool>,
+    /// Who sent the message when it came from another terminal (`<hc from="t77">…</hc>`).
+    from: Option<String>,
     /// The tool call's id, to match its result later.
     key: Option<String>,
     /// A tool result for `key`: (failed, output). Not an item of its own.
@@ -124,7 +131,7 @@ struct P {
 
 impl P {
     fn new(role: Role, text: String, detail: Option<String>, at: i64) -> Self {
-        P { role, text, detail, at, tool: None, key: None, result: None }
+        P { role, text, detail, at, tool: None, from: None, key: None, result: None }
     }
 
     fn tool(text: String, detail: Option<String>, at: i64, name: &str, key: Option<String>, state: ToolState, output: Option<String>) -> Self {
@@ -206,7 +213,105 @@ fn push_user(out: &mut Vec<P>, s: &str, human: bool, at: i64) {
     // Pasted text is the person's own; drop the wrapper tags.
     let text = strip_tags(s, "pasted_content");
     if !text.is_empty() {
-        out.push(P::new(Role::User, text, None, at));
+        if let Some(items) = hc_messages(&text, at) {
+            out.extend(items);
+        } else {
+            out.push(P::new(Role::User, text, None, at));
+        }
+    }
+}
+
+/// Messages `herdr-core` pasted into the terminal: one or more `<hc from="t77">…</hc>` (with an
+/// optional `reach="…"`) from another thread, or `<hc>…</hc>` for parent notifications. Only
+/// matches when the whole text consists of balanced `<hc…>…</hc>` blocks separated by whitespace.
+fn hc_messages(s: &str, at: i64) -> Option<Vec<P>> {
+    let mut rest = s.trim();
+    if !rest.starts_with("<hc") {
+        return None;
+    }
+    let mut out = Vec::new();
+    while !rest.is_empty() {
+        let after_open = rest.strip_prefix("<hc")?;
+        let (attrs, body_start) = hc_open_end(after_open)?;
+        let (body, after_close) = hc_body_end(body_start)?;
+        let body = body.trim();
+        if body.is_empty() {
+            return None;
+        }
+        if attrs.trim().is_empty() {
+            out.push(P::new(Role::Note, first_line(body, 160), None, at));
+        } else {
+            let from = attr(attrs, "from")?.trim();
+            if from.is_empty() {
+                return None;
+            }
+            out.push(P { from: Some(from.to_string()), ..P::new(Role::User, body.to_string(), None, at) });
+        }
+        rest = after_close.trim_start();
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// Scans the tail of an opening `<hc…>` tag (after `<hc`), ignoring `>` inside quoted attributes.
+fn hc_open_end(s: &str) -> Option<(&str, &str)> {
+    if let Some(after) = s.strip_prefix('>') {
+        return Some(("", after));
+    }
+    if !s.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let mut in_quotes = false;
+    for (i, ch) in s.char_indices() {
+        match ch {
+            '"' => in_quotes = !in_quotes,
+            '>' if !in_quotes => return Some((&s[..i], &s[i + 1..])),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Scans until the matching `</hc>`, tracking nested `<hc…>…</hc>` blocks.
+fn hc_body_end(s: &str) -> Option<(&str, &str)> {
+    let mut depth = 1usize;
+    let mut i = 0;
+    while i < s.len() {
+        let rel = s[i..].find('<')?;
+        i += rel;
+        let tail = &s[i..];
+        if let Some(after) = tail.strip_prefix("</hc>") {
+            depth -= 1;
+            if depth == 0 {
+                return Some((&s[..i], after));
+            }
+            i += "</hc>".len();
+        } else if let Some(after) = tail.strip_prefix("<hc")
+            && let Some((_, after_gt)) = hc_open_end(after)
+        {
+            depth += 1;
+            i = s.len() - after_gt.len();
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+/// Reads a double-quoted attribute from an opening tag's tail (` from="t77" reach="…"`).
+fn attr<'a>(mut s: &'a str, name: &str) -> Option<&'a str> {
+    loop {
+        s = s.trim_start();
+        if s.is_empty() {
+            return None;
+        }
+        let eq = s.find('=')?;
+        let key = s[..eq].trim_end();
+        let after = s[eq + 1..].trim_start().strip_prefix('"')?;
+        let end = after.find('"')?;
+        if key == name {
+            return Some(&after[..end]);
+        }
+        s = &after[end + 1..];
     }
 }
 
@@ -329,6 +434,7 @@ impl TailMeta {
             Kind::Claude => self.claude(v),
             Kind::Codex => self.codex(v),
             Kind::Omp => self.omp(v),
+            Kind::Agy => self.agy(v),
         }
     }
 }
@@ -349,5 +455,39 @@ mod tests {
     fn edit_detail_is_a_diff() {
         let d = tool_detail("Edit", &json!({"file_path":"/a/b.rs","old_string":"x = 1","new_string":"x = 2\ny = 3"}));
         assert_eq!(d, "- x = 1\n+ x = 2\n+ y = 3");
+    }
+
+    #[test]
+    fn hc_peer_and_parent_notes() {
+        let report = hc_messages(r#"<hc from="t77">DONE [03]: ok</hc>"#, 42).unwrap();
+        assert_eq!(report.len(), 1);
+        assert_eq!((report[0].role, report[0].from.as_deref(), report[0].text.as_str(), report[0].at), (Role::User, Some("t77"), "DONE [03]: ok", 42));
+        let task = hc_messages(r#"<hc from="t3 lead" reach="hc send t3 when done or stuck">Review x.rs</hc>"#, 1).unwrap();
+        assert_eq!((task[0].role, task[0].from.as_deref(), task[0].text.as_str()), (Role::User, Some("t3 lead"), "Review x.rs"));
+        let quoted_gt = hc_messages(r#"<hc from="t3 -> lead" reach="hc send t3 > log">Review</hc>"#, 1).unwrap();
+        assert_eq!((quoted_gt[0].from.as_deref(), quoted_gt[0].text.as_str()), (Some("t3 -> lead"), "Review"));
+        let nested = hc_messages(r#"<hc from="t7b">Fixed <hc from="t77">…</hc> tags</hc>"#, 1).unwrap();
+        assert_eq!(nested.len(), 1);
+        assert_eq!((nested[0].from.as_deref(), nested[0].text.as_str()), (Some("t7b"), r#"Fixed <hc from="t77">…</hc> tags"#));
+        let sibling_peers = hc_messages("<hc from=\"t77\">A</hc>\n<hc from=\"t78\">B</hc>", 7).unwrap();
+        assert_eq!(sibling_peers.len(), 2);
+        assert_eq!((sibling_peers[0].from.as_deref(), sibling_peers[0].text.as_str()), (Some("t77"), "A"));
+        assert_eq!((sibling_peers[1].from.as_deref(), sibling_peers[1].text.as_str()), (Some("t78"), "B"));
+        let sibling_notes = hc_messages("<hc>t7 exited (1)</hc>\n<hc>t8 exited (0)</hc>", 9).unwrap();
+        assert_eq!(sibling_notes.len(), 2);
+        assert_eq!((sibling_notes[0].role, sibling_notes[0].text.as_str()), (Role::Note, "t7 exited (1)"));
+        assert_eq!((sibling_notes[1].role, sibling_notes[1].text.as_str()), (Role::Note, "t8 exited (0)"));
+        let note = hc_messages("<hc>t7 exited (1)\nLast lines: boom</hc>", 9).unwrap();
+        assert_eq!((note[0].role, note[0].from.as_deref(), note[0].text.as_str()), (Role::Note, None, "t7 exited (1)"));
+        // Mentions inside prose, prose between tags, empty bodies, or missing `from` stay untouched.
+        assert!(hc_messages(r#"Why does <hc from="t77">x</hc> show raw?"#, 0).is_none());
+        assert!(hc_messages(r#"<hc from="t77">a</hc> vs <hc from="t78">b</hc>"#, 0).is_none());
+        assert!(hc_messages(r#"<hc from="t77">   </hc>"#, 0).is_none());
+        assert!(hc_messages(r#"<hc reach="x">hi</hc>"#, 0).is_none());
+        assert!(hc_messages("<hcard>hi</hc>", 0).is_none());
+        // Claude's pasted wrapper around an hc send is stripped first.
+        let mut out = Vec::new();
+        push_user(&mut out, "<pasted_content id=\"1\">\n<hc from=\"t75\">hello</hc>\n</pasted_content>", true, 5);
+        assert_eq!((out[0].role, out[0].from.as_deref(), out[0].text.as_str()), (Role::User, Some("t75"), "hello"));
     }
 }
