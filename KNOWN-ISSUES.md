@@ -298,6 +298,13 @@ step passed in the run before.
 Listed in the `regression` skill: the first fails on old commits too, the second is flaky
 when the Mac is busy (run it alone before calling it a failure).
 
+### `test30_resume` failed once in the whole `MauUITests` run
+"no past conversations": New session did not list "An old conversation" that `past` had just
+written. Passed alone, after test28/test29/test3, and in another whole run of the same commit;
+the cause is not found yet. Run it alone before calling it a failure.
+- Seen: simulator, 2026-12-21 (branch test23-follow).
+- Code: `ios/UITests/MauUITests.swift` (`test30_resume`), `ios/App/NewSessionView.swift` (`loadPast`, `prefix(15)`).
+
 ### `e2e_tmux_fake_agent` can time out on "new session ready"
 Run with the other e2e tests (`cargo test -p mau-host e2e`), the session it starts once did not
 show "FAKE READY" within 20 s; run again alone, it passed.
