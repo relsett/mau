@@ -22,13 +22,22 @@
         android:fullBackupContent="false"
         android:dataExtractionRules="@xml/no_backup"
         android:theme="@style/Theme.Mau">
+        <!-- singleTop: a bank app returning to a RuStore payment comes back to this screen (RuStore.proceed). -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- The way back from a bank app to a RuStore payment (RuStore.SCHEME). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="mau-pay" />
             </intent-filter>
         </activity>
         <!-- What a notification opens: MainActivity, under a name other apps cannot start (Notifications.OPEN). -->
@@ -53,6 +62,18 @@
         <meta-data
             android:name="firebase_messaging_auto_init_enabled"
             android:value="false" />
+        <!-- RuStore's Pay SDK starts only when the purchase is looked at (RuStore.client), not at
+             every launch; its settings, as it reads them. -->
+        <provider
+            android:name="ru.rustore.sdk.pay.RuStorePayContentProvider"
+            android:authorities="${applicationId}.sdk.pay"
+            tools:node="remove" />
+        <meta-data
+            android:name="console_app_id_value"
+            android:value="@string/rustore_app_id" />
+        <meta-data
+            android:name="sdk_pay_scheme_value"
+            android:value="mau-pay" />
         <!-- A file you share or open in another app: the agents' files and the log, nothing else. -->
         <provider
             android:name="androidx.core.content.FileProvider"

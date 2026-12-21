@@ -55,6 +55,11 @@
     <string name="relay_last_day">Бесплатный период заканчивается сегодня</string>
     <string name="relay_trial_over">Бесплатный период закончился</string>
     <string name="relay_own_free">Использовать своё реле бесплатно</string>
+    <string name="relay_buy">Купить реле Mau</string>
+    <string name="relay_restore">Восстановить покупку</string>
+    <string name="cant_buy">Не удалось купить</string>
+    <string name="cant_restore">Не удалось восстановить</string>
+    <string name="nothing_to_restore">Нечего восстанавливать</string>
     <string name="relay_remove">Убрать</string>
     <string name="move_q">Перенести %1$s на %2$s?</string>
     <string name="move">Перенести</string>
