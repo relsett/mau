@@ -40,12 +40,15 @@ object Routes {
     const val SCAN = "scan"
     /** A session's screen, its id encoded: `session/<id>`. */
     const val SESSION = "session/{id}"
+    /** A holder's workspace on a screen of its own: its holder and `SessionList.Group.key`. */
+    const val WORKSPACE = "workspace?holder={holder}&key={key}"
     fun computer(host: String?) = "computer/${host ?: PRIMARY}"
     fun session(id: String) = "session/" + Uri.encode(id)
+    fun workspace(ref: WorkspaceRef) = "workspace?holder=${q(ref.holder)}&key=${q(ref.key)}"
 
     // New session, files, relays, licenses, the guide
 
-    /** New Session, filled in from a group's "New session here" when it has any of these. */
+    /** New Session, filled in from a workspace's "+" when it has any of these. */
     const val NEW = "new?folder={folder}&space={space}&host={host}&holder={holder}"
     /** A file an agent wrote or named (`path` as it wrote it), in its session. */
     const val FILE = "file?path={path}&session={session}"
@@ -126,6 +129,19 @@ private fun Workspace(model: AppModel) {
                 openSettings = { nav.navigate(Routes.SETTINGS) },
                 onOpen = { id -> nav.navigate(Routes.session(id)) },
                 onNewSession = { host, folder, space, holder -> nav.navigate(Routes.newSession(folder, space, host, holder)) },
+                onOpenWorkspace = { nav.navigate(Routes.workspace(it)) },
+            )
+        }
+        composable(Routes.WORKSPACE, arguments = listOf("holder", "key").map { navArgument(it) { defaultValue = "" } }) { entry ->
+            val ref = WorkspaceRef(entry.arguments?.getString("holder") ?: "", entry.arguments?.getString("key") ?: "")
+            SessionsScreen(
+                model,
+                listPrefs,
+                openSettings = {},
+                onOpen = { id -> nav.navigate(Routes.session(id)) },
+                onNewSession = { host, folder, space, holder -> nav.navigate(Routes.newSession(folder, space, host, holder)) },
+                workspace = ref,
+                back = { nav.popEntry(entry.id) },
             )
         }
         composable(Routes.SESSION) { entry ->

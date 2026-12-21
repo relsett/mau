@@ -40,7 +40,6 @@ class SessionListTest {
         assertEquals(listOf("new"), recent.unread.map { it.id })
         assertEquals(listOf("works"), recent.working.map { it.id })
         assertEquals(listOf("read", "other"), recent.others.map { it.id })
-        assertTrue(recent.groups.isEmpty() && recent.inactive.isEmpty())
         list.markSeen("new")
         val read = sections()
         assertTrue(read.unread.isEmpty())
@@ -74,7 +73,8 @@ class SessionListTest {
         assertTrue(SessionList.matches(s("r", title = "Тёмная тема"), "темная"))
     }
 
-    @Test fun workspacesPutWhatNeedsYouOnTopAndFoldTheOld() {
+    /** A holder's tab: what needs you on top, whatever its age; the rest (a search's list), old ones too. */
+    @Test fun holderTabPutsWhatNeedsYouOnTop() {
         val list = listOf(
             s("asks", now - 10 * day, Status.BLOCKED),
             s("works", now - 1000, Status.WORKING),
@@ -88,12 +88,7 @@ class SessionListTest {
         assertEquals(listOf("asks"), out.waiting.map { it.id })
         assertEquals(listOf("replied"), out.unread.map { it.id })
         assertEquals(listOf("works"), out.working.map { it.id })
-        assertEquals(listOf("quiet", "new-no-transcript"), out.groups.flatMap { it.sessions }.map { it.id })
-        assertEquals(listOf("old"), out.inactive.map { it.id })
-        // A search looks everywhere: nothing folds away.
-        val searched = SessionList.sections(list, searching = true, status = { it.status }, unread = { it.id in unread }, now = now)
-        assertTrue(searched.inactive.isEmpty())
-        assertEquals(listOf("quiet", "old", "new-no-transcript"), searched.groups.flatMap { it.sessions }.map { it.id })
+        assertEquals(listOf("quiet", "old", "new-no-transcript"), out.others.map { it.id })
     }
 
     @Test fun unreadIsAReplyNewerThanYourLastLook() {
@@ -210,8 +205,7 @@ class SessionListTest {
         assertEquals(listOf("demo:1"), sections.waiting.map { it.id })
         assertEquals(listOf("demo:2"), sections.working.map { it.id })
         assertEquals(listOf(Demo.UNREAD), sections.unread.map { it.id })
-        assertEquals(setOf("demo:8", "demo:10"), sections.inactive.map { it.id }.toSet())
-        assertTrue(sections.groups.size >= 3)
+        assertTrue(SessionList.groups(list.filter { it.backend == "herdr" }).size >= 3)
         assertEquals(2, Demo.server(ru = false, now = now).size)
     }
 }

@@ -3,7 +3,6 @@ package com.relsett.mau
 import android.app.LocaleManager
 import android.os.Build
 import android.os.LocaleList
-import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
@@ -51,7 +50,7 @@ import org.junit.runner.RunWith
 class SessionsListTest {
     @get:Rule val compose = createEmptyComposeRule()
 
-    /** Every test starts on Recent, nothing folded, every computer. */
+    /** Every test starts on Recent, every computer. */
     @Before fun fresh() {
         Ui.context.getSharedPreferences(ListPrefs.DEMO_FILE, 0).edit().clear().commit()
     }
@@ -83,8 +82,8 @@ class SessionsListTest {
     }
 
     /**
-     * Recent first, on the left, the one the app opens with; Herdr's tab groups, and none for a
-     * holder with no sessions; the choice is kept.
+     * Recent first, on the left, the one the app opens with; Herdr's tab lists its workspaces,
+     * and there is none for a holder with no sessions; the choice is kept.
      */
     @Test fun recentAndWorkspaces() {
         Ui.launch("MAU_DEMO" to "1").use {
@@ -95,17 +94,17 @@ class SessionsListTest {
             assertTrue("Recent is not on the left", recent.left < herdr.left)
             compose.onAllNodes(hasTestTag("tab-tmux"), useUnmergedTree = true).assertCountEquals(0)
             compose.waitFor("session-row")
-            compose.onAllNodes(hasTestTag("project"), useUnmergedTree = true).assertCountEquals(0)
+            compose.onAllNodes(hasTestTag("workspace"), useUnmergedTree = true).assertCountEquals(0)
             // The question waits on top, the time on each card.
             compose.waitForText("Fix flaky login test on CI")
             compose.tag("tab-herdr").performClick()
             compose.tag("tab-herdr").assertIsSelected()
-            compose.waitFor("project", "Mau")
+            compose.waitFor("workspace", "Mau")
         }
         Ui.launch("MAU_DEMO" to "1").use {
             compose.waitFor("tab-herdr")
             compose.tag("tab-herdr").assertIsSelected()
-            compose.waitFor("project")
+            compose.waitFor("workspace")
             compose.tag("tab-recent").performClick()
             compose.tag("tab-recent").assertIsSelected()
         }
@@ -113,7 +112,7 @@ class SessionsListTest {
 
     /**
      * Sessions in Herdr and in tmux: a tab for each, each holding only its own sessions in its own
-     * groups (tmux's by its session's name), Recent with all of them; a holder hidden in Settings
+     * workspaces (tmux's by its session's name), Recent with all of them; a holder hidden in Settings
      * leaves the tabs and Recent, and the last one shown can't be hidden.
      */
     @Test fun holderTabs() {
@@ -126,9 +125,13 @@ class SessionsListTest {
             compose.tag("sessions").performScrollToIndex(0)
             compose.waitFor("session-row", "Fix flaky login test on CI")
             compose.tag("tab-tmux").performClick()
-            compose.waitFor("project", "ops")
+            compose.waitFor("workspace", "ops")
+            compose.onAllNodes(row("Fix flaky login test on CI"), useUnmergedTree = true).assertCountEquals(0)
+            compose.onNode(hasTestTag("workspace") and says("ops"), useUnmergedTree = true).performClick()
             compose.waitFor("session-row", "Disk usage report")
             compose.onAllNodes(row("Fix flaky login test on CI"), useUnmergedTree = true).assertCountEquals(0)
+            compose.tag("back").performClick()
+            compose.waitFor("tab-herdr")
             compose.tag("tab-herdr").performClick()
             compose.waitFor("session-row", "Fix flaky login test on CI")
             compose.onAllNodes(row("Nightly backup script"), useUnmergedTree = true).assertCountEquals(0)
@@ -173,7 +176,7 @@ class SessionsListTest {
             }
             compose.tag("tab-tmux").performScrollTo().performClick()
             compose.tag("tab-tmux").assertIsSelected()
-            compose.waitFor("session-row", "Disk usage report")
+            compose.waitFor("workspace", "ops")
             compose.tag("tab-recent").performScrollTo().performClick()
             compose.tag("tab-recent").assertIsSelected()
             compose.waitFor("session-row", "Fix flaky login test on CI")
@@ -210,42 +213,38 @@ class SessionsListTest {
         }
     }
 
-    /** test31_projectFolds: a space folds to its header and back; "N more"; Inactive opens. */
-    @Test fun foldsAndInactive() {
+    /**
+     * test31_workspaceOpens: a workspace opens only its own sessions, old ones too, newest first;
+     * Back returns to the list.
+     */
+    @Test fun workspaceOpens() {
         Ui.launch("MAU_DEMO" to "1").use {
             compose.waitFor("tab-herdr")
             compose.tag("tab-herdr").performClick()
-            val mau = hasTestTag("project") and says("Mau")
+            val mau = hasTestTag("workspace") and says("Mau")
             scrollTo(mau)
-            compose.waitFor("session-row", "Relay reconnect backoff")
-            compose.onNode(mau, useUnmergedTree = true).performClick()
-            compose.gone("session-row", "Relay reconnect backoff")
-            val state = compose.onNode(mau, useUnmergedTree = true).fetchSemanticsNode().config.getOrNull(SemanticsProperties.StateDescription)
-            assertEquals("Collapsed", state)
             compose.onNode(mau, useUnmergedTree = true).performClick()
             compose.waitFor("session-row", "Relay reconnect backoff")
-            // Three of Mau's four, then all of them.
-            scrollTo(hasTestTag("more-sessions"))
-            compose.onAllNodes(row("Whisper warm-up on launch"), useUnmergedTree = true).assertCountEquals(0)
-            compose.tag("more-sessions").performClick()
+            compose.onAllNodes(hasTestTag("tab-herdr"), useUnmergedTree = true).assertCountEquals(0)
+            compose.onAllNodes(row("Release notes"), useUnmergedTree = true).assertCountEquals(0)
             scrollTo(row("Whisper warm-up on launch"))
-            // Untouched for days: folded at the bottom until asked for.
-            compose.onAllNodes(row("Trip packing list"), useUnmergedTree = true).assertCountEquals(0)
-            scrollTo(hasTestTag("older"))
-            compose.tag("older").performClick()
-            scrollTo(row("Trip packing list"))
             scrollTo(row("Pairing QR one-time secret"))
+            compose.tag("back").performClick()
+            compose.waitFor("workspace", "Mau")
         }
     }
 
+    /** A workspace keeps your place through a chat and back, and through going back to the list. */
     @Test fun keepsPlaceInLongWorkspace() {
         val flags = arrayOf("MAU_DEMO" to "1", "MAU_DEMO_MANY" to "1")
         Ui.launch(*flags).use {
             compose.waitFor("tab-herdr")
             compose.tag("tab-herdr").performClick()
-            scrollTo(hasTestTag("more-sessions"))
-            compose.tag("more-sessions").performClick()
+            val mau = hasTestTag("workspace") and says("Mau")
+            scrollTo(mau)
+            compose.onNode(mau, useUnmergedTree = true).performClick()
             val deep = row("Notes #20")
+            compose.waitFor("session-row")
             scrollTo(deep)
             fun location() = compose.onNode(deep, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.top
             val top = location()
@@ -256,9 +255,9 @@ class SessionsListTest {
             compose.tag("back").performClick()
             compose.waitFor("session-row", "Notes #20")
             assertEquals(top, location(), 2f)
-            compose.tag("tab-recent").performClick()
-            compose.waitFor("session-row", "Fix flaky login test on CI")
-            compose.tag("tab-herdr").performClick()
+            compose.tag("back").performClick()
+            compose.waitFor("workspace", "Mau")
+            compose.onNode(mau, useUnmergedTree = true).performClick()
             compose.waitFor("session-row", "Notes #20")
             assertEquals(top, location(), 2f)
         }
