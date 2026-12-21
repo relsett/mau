@@ -9,9 +9,8 @@ import androidx.compose.runtime.setValue
 
 /**
  * What the sessions list keeps across launches (@AppStorage in ios/App/SessionsView.swift): the
- * tab, the holders hidden in Settings, the groups folded to their header, and the computer picked
- * above the list. Nothing in it says what a session is called; group keys are the computer's
- * space ids, tmux sessions and folder paths, and they stay on the phone (no backup). One for the
+ * tab, the holders hidden in Settings and the computer picked above the list; and while the app
+ * runs, where each list was scrolled to. Nothing in it says what a session is called. One for the
  * list and Settings, which hides holders from it.
  */
 class ListPrefs(private val prefs: SharedPreferences?) {
@@ -36,28 +35,10 @@ class ListPrefs(private val prefs: SharedPreferences?) {
         prefs?.edit()?.putStringSet(HIDDEN, hidden)?.apply()
     }
 
-    /** Groups folded to their header, by `SessionList.Group.key`. */
-    var folded by mutableStateOf(prefs?.getStringSet(FOLDED, null)?.toSet() ?: emptySet())
-        private set
-
-    fun fold(key: String, on: Boolean) {
-        if (on && key in expanded) expand(key, false)
-        folded = if (on) folded + key else folded - key
-        prefs?.edit()?.putStringSet(FOLDED, folded)?.apply()
-    }
-
-    /** Fully open groups. Closing one returns it to its three latest cards next time. */
-    var expanded by mutableStateOf(prefs?.getStringSet(EXPANDED, null)?.toSet() ?: emptySet())
-        private set
-
-    fun expand(key: String, on: Boolean) {
-        expanded = if (on) expanded + key else expanded - key
-        prefs?.edit()?.putStringSet(EXPANDED, expanded)?.apply()
-    }
-
     // Keep the first visible item's key and offset even when navigation removes the list from
     // composition. LazyColumn follows that key through inserts and falls back to its index
-    // when the row goes away. Search has its own, temporary list.
+    // when the row goes away. Search has its own, temporary list. `tab`: a tab, or a
+    // workspace's screen (`Routes.workspace`).
     private val positions = mutableMapOf<Pair<String, String>, LazyListState>()
 
     fun position(host: String, tab: String): LazyListState =
@@ -92,8 +73,6 @@ class ListPrefs(private val prefs: SharedPreferences?) {
         /** A new key, as on iOS ("sessionsTab2"): Recent is the default. */
         private const val TAB = "sessionsTab2"
         private const val HIDDEN = "hiddenHolders"
-        private const val FOLDED = "foldedGroups"
-        private const val EXPANDED = "expandedGroups"
         private const val HOST = "hostFilter"
         const val FILE = "list"
         /** The demo's, apart: trying it leaves the list of your computers as it was. */

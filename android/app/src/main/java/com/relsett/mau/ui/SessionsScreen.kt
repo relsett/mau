@@ -17,6 +17,8 @@ import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -117,7 +119,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -150,15 +151,22 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
+/** A holder's workspace (`SessionList.Group`) opened on a screen of its own. */
+data class WorkspaceRef(val holder: String, val key: String)
+
 /**
  * The sessions (ios/App/SessionsView.swift): Recent, what ran lately by status; or a
- * holder's tab (`Holders`: Herdr, Codex, tmux), what needs you on top and the rest in the
- * holder's own groups. Above them a search, the computers when there are several, and the
- * accounts' limits once one runs low. A tap opens a session (`onOpen`); a long press renames or
- * closes it. `prefs`: the tab, folds and computer kept, and the holders Settings hides.
+ * holder's tab (`Holders`: Herdr, Codex, tmux), what needs you on top and under it the holder's
+ * own workspaces, each a row that opens its sessions (`onOpenWorkspace`). Above them a search,
+ * the computers when there are several, and the accounts' limits once one runs low. A tap opens
+ * a session (`onOpen`); a long press renames or closes it. `prefs`: the tab and computer kept,
+ * and the holders Settings hides.
  *
- * `onNewSession(host, folder, space, holder)`: Start agent, + and "New session here" (all null:
- * the computer picked above the list, any folder; the holder of the tab or the group).
+ * `workspace`: one workspace's sessions, newest first, with Back (`back`) and its own search;
+ * it goes back by itself once the workspace is gone.
+ *
+ * `onNewSession(host, folder, space, holder)`: Start agent and + (all null: the computer picked
+ * above the list, any folder; the holder of the tab, or the workspace's space).
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -168,6 +176,9 @@ fun SessionsScreen(
     openSettings: () -> Unit,
     onOpen: (String) -> Unit = {},
     onNewSession: (host: String?, folder: String?, space: String?, holder: String?) -> Unit = { _, _, _, _ -> },
+    onOpenWorkspace: (WorkspaceRef) -> Unit = {},
+    workspace: WorkspaceRef? = null,
+    back: () -> Unit = {},
 ) {
     val sessions by model.sessions.collectAsState()
     val loaded by model.list.loaded.collectAsState()
@@ -227,8 +238,19 @@ fun SessionsScreen(
     }
     val holders = remember(here) { Holders.present(here) }
     val current = ListPrefs.current(prefs.tab, holders)
-    val shown = remember(here, query, current) {
-        here.filter { SessionList.matches(it, query) && (current == ListPrefs.RECENT || it.backend == current) }
+    // A workspace's screen: its group as its holder has it now, on whichever computer it is.
+    val group = workspace?.let { w ->
+        remember(sessions, w) { SessionList.groups(sessions.filter { it.backend == w.holder }).firstOrNull { it.key == w.key } }
+    }
+    // Gone once it was there: not while the list (or its computer's) is still on its way, as
+    // after Android brings the screen back.
+    if (workspace != null) {
+        var seen by remember(workspace) { mutableStateOf(false) }
+        LaunchedEffect(group == null) { if (group != null) seen = true else if (seen) back() }
+    }
+    val shown = remember(here, query, current, group) {
+        if (workspace != null) (group?.sessions ?: emptyList()).filter { SessionList.matches(it, query) }
+        else here.filter { SessionList.matches(it, query) && (current == ListPrefs.RECENT || it.backend == current) }
     }
     val now = remember(sessions, tick, query) { System.currentTimeMillis() }
     val open: (String) -> Unit = { id ->
@@ -254,8 +276,9 @@ fun SessionsScreen(
         }
     }
 
-    val listState = if (query.isEmpty() && sessions.isNotEmpty()) prefs.position(chosen, current)
-        else key(chosen, current) { rememberLazyListState() }
+    val page = workspace?.let { "workspace:${it.holder}:${it.key}" } ?: current
+    val listState = if (query.isEmpty() && sessions.isNotEmpty()) prefs.position(chosen, page)
+        else key(chosen, page) { rememberLazyListState() }
     // While you scroll the list, nothing in it moves: the news waits for you to stop.
     LaunchedEffect(listState) {
         snapshotFlow { listState.isScrollInProgress }.collect {
@@ -265,12 +288,48 @@ fun SessionsScreen(
     }
     DisposableEffect(listState) { onDispose { model.list.freeze(false) } }
 
-    Box(Modifier.fillMaxSize().statusBarsPadding()) {
+    Column(Modifier.fillMaxSize().statusBarsPadding()) {
+        // A workspace's screen: Back, + and its name stay while its sessions scroll.
+        if (workspace != null) {
+            val first = group?.sessions?.firstOrNull()
+            Column(Modifier.padding(horizontal = 8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(back, Modifier.testTag("back")) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back), tint = p.accent)
+                    }
+                    Spacer(Modifier.weight(1f))
+                    // A new one in this workspace: only Herdr's spaces can be asked for.
+                    if (first != null && group.space != null) {
+                        IconButton({ onNewSession(HostID.host(first.id), first.cwd, group.space, first.backend) }, Modifier.testTag("new-session")) {
+                            Icon(Icons.Filled.Add, stringResource(R.string.list_new_session), tint = p.accent)
+                        }
+                    }
+                }
+                Text(
+                    group?.name ?: "",
+                    Modifier.padding(horizontal = 8.dp),
+                    style = MaterialTheme.typography.headlineLarge,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                // Its own computer's link, whichever is picked above the list.
+                val host = first?.let { HostID.host(it.id) }
+                if (!unpaired) LinkLine(extras.firstOrNull { it.host == host }?.connection ?: model.connection)
+            }
+        }
         LazyColumn(
-            Modifier.fillMaxSize().testTag("sessions"),
+            Modifier.fillMaxWidth().weight(1f).testTag("sessions"),
             state = listState,
             contentPadding = PaddingValues(bottom = 16.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()),
         ) {
+            if (workspace != null) {
+                item(key = "search") { SearchField(query) { query = it } }
+                if (shown.isEmpty() && query.isNotEmpty()) item(key = "no-results") { Quiet(stringResource(R.string.list_no_results, query), "no-results") }
+                // A workspace can hold several folders: the card names its own.
+                rows(shown, "workspace") { s -> Format.folder(s.cwd).takeIf { group != null && !group.byFolder && !it.equals(group.name, ignoreCase = true) } }
+                return@LazyColumn
+            }
             item(key = "top") {
                 Column(Modifier.padding(horizontal = 8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -336,7 +395,7 @@ fun SessionsScreen(
                         R.string.list_others to sections.others,
                     )
                     for ((title, list) in top) {
-                        if (list.isEmpty()) continue
+                        if (list.isEmpty() || (title == R.string.list_others && !recent && !searching)) continue
                         item(key = "top:$title") { SectionTitle(stringResource(title), Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 4.dp)) }
                         rows(list, "top:$title", place)
                     }
@@ -344,45 +403,17 @@ fun SessionsScreen(
                         if (shown.isNotEmpty() && top.all { it.second.isEmpty() }) {
                             item(key = "nothing-recent") { Quiet(stringResource(R.string.list_nothing_recent), "nothing-recent") }
                         }
-                    } else {
-                        for (g in sections.groups) {
-                            val isFolded = g.key in prefs.folded && !searching
-                            val all = searching || g.key in prefs.expanded
-                            val visible = if (all) g.sessions else g.sessions.take(LATEST)
-                            item(key = "group:" + g.key) {
-                                FoldHeader(
-                                    g.name, g.sessions.size, isFolded, enabled = !searching, tag = "project",
-                                    toggle = { prefs.fold(g.key, !isFolded) },
-                                    here = {
-                                        val first = g.sessions.firstOrNull()
-                                        onNewSession(first?.let { HostID.host(it.id) }, first?.cwd, g.space, first?.backend)
-                                    },
-                                    modifier = Modifier.animateItem(),
-                                )
-                            }
-                            if (isFolded) continue
-                            // A space can hold several folders: the card names its own.
-                            rows(visible, g.key) { s -> Format.folder(s.cwd).takeIf { !g.byFolder && !it.equals(g.name, ignoreCase = true) } }
-                            if (visible.size < g.sessions.size) item(key = "more:" + g.key) {
-                                TextButton(
-                                    { prefs.expand(g.key, true) },
-                                    Modifier.padding(horizontal = 12.dp).heightIn(min = 44.dp).testTag("more-sessions"),
-                                ) {
-                                    val more = g.sessions.size - visible.size
-                                    Text(pluralStringResource(R.plurals.list_more, more, more), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                    } else if (!searching) {
+                        val groups = SessionList.groups(here.filter { it.backend == current })
+                        if (groups.isNotEmpty()) item(key = "workspaces") {
+                            SectionTitle(stringResource(R.string.list_workspaces), Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 4.dp))
+                        }
+                        groups.forEachIndexed { i, g ->
+                            item(key = "workspace:" + g.key) {
+                                WorkspaceRow(g, first = i == 0, last = i == groups.lastIndex, status, isUnread, Modifier.animateItem()) {
+                                    onOpenWorkspace(WorkspaceRef(g.sessions[0].backend, g.key))
                                 }
                             }
-                        }
-                        // Sessions nobody touched for days, folded until asked for.
-                        if (sections.inactive.isNotEmpty()) {
-                            val openOld = "$current/$OLDER" in prefs.expanded
-                            item(key = "older") {
-                                FoldHeader(
-                                    stringResource(R.string.list_inactive), sections.inactive.size, folded = !openOld, tag = "older",
-                                    toggle = { prefs.expand("$current/$OLDER", !openOld) },
-                                )
-                            }
-                            if (openOld) rows(sections.inactive, OLDER, place)
                         }
                     }
                 }
@@ -459,12 +490,6 @@ private fun act(model: AppModel, title: Int, failed: (Pair<Int, Throwable>) -> U
         }
     }
 }
-
-/** How many of a group's sessions show before "N more". */
-private const val LATEST = 3
-
-/** The Inactive section's key among the groups opened. */
-private const val OLDER = "older"
 
 /** A computer's link as the list shows it. */
 private data class Links(val online: Boolean, val lost: Boolean) {
@@ -781,45 +806,38 @@ private fun SectionTitle(words: String, modifier: Modifier = Modifier) {
 }
 
 /**
- * A section's header that folds it: its name, how many it holds, the chevron. `here`: a long
- * press offers a new session in that space or folder.
+ * A holder's workspace in its tab: its name, a dot while a session in it waits for you (orange),
+ * works or has a reply to read, how many sessions it holds. The rows join into one card.
  */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun FoldHeader(
-    name: String, count: Int, folded: Boolean, tag: String, toggle: () -> Unit,
-    enabled: Boolean = true, here: (() -> Unit)? = null, modifier: Modifier = Modifier,
+private fun WorkspaceRow(
+    g: SessionList.Group, first: Boolean, last: Boolean, status: (SessionInfo) -> Status, unread: (SessionInfo) -> Boolean,
+    modifier: Modifier = Modifier, open: () -> Unit,
 ) {
     val p = LocalPalette.current
-    var menu by remember { mutableStateOf(false) }
-    val state = stringResource(if (folded) R.string.list_collapsed else R.string.list_expanded)
-    val turn by animateFloatAsState(if (folded) -90f else 0f, label = "chevron")
-    Box(modifier) {
+    val states = g.sessions.map(status)
+    val sign = when {
+        Status.BLOCKED in states -> p.attention to stringResource(R.string.list_waiting_for_you)
+        Status.WORKING in states -> p.accent to stringResource(R.string.list_working)
+        g.sessions.any(unread) -> p.accent to stringResource(R.string.list_unread)
+        else -> null
+    }
+    val top = if (first) Radius.card else 0.dp
+    val bottom = if (last) Radius.card else 0.dp
+    val shape = RoundedCornerShape(topStart = top, topEnd = top, bottomStart = bottom, bottomEnd = bottom)
+    Column(modifier.fillMaxWidth().padding(horizontal = 16.dp).clip(shape).background(p.surface).clickable(role = Role.Button, onClick = open).testTag("workspace")) {
+        if (!first) Box(Modifier.padding(start = 16.dp).fillMaxWidth().height(0.5.dp).background(p.secondary.copy(alpha = 0.3f)))
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 8.dp).clip(RoundedCornerShape(Radius.inner))
-                .combinedClickable(enabled = enabled, onLongClick = here?.let { { menu = true } }, onClick = toggle)
-                .heightIn(min = 44.dp).padding(start = 12.dp, end = 16.dp, top = 8.dp)
-                .semantics { stateDescription = state }
-                .testTag(tag),
+            Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            SectionTitle(name, Modifier.weight(1f))
-            Text("$count", style = MaterialTheme.typography.bodySmall, color = p.secondary)
-            Icon(Icons.Filled.KeyboardArrowDown, null, Modifier.size(18.dp).rotate(turn), tint = p.secondary)
-        }
-        if (here != null) {
-            DropdownMenu(menu, { menu = false }) {
-                DropdownMenuItem(
-                    { Text(stringResource(R.string.list_new_session_here)) },
-                    onClick = {
-                        menu = false
-                        here()
-                    },
-                    leadingIcon = { Icon(Icons.Filled.Add, null) },
-                    modifier = Modifier.testTag("new-here"),
-                )
+            Text(g.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, color = p.text)
+            sign?.let { (color, words) ->
+                Box(Modifier.size(8.dp).background(color, CircleShape).semantics { contentDescription = words })
             }
+            Text("${g.sessions.size}", style = MaterialTheme.typography.bodySmall, color = p.secondary)
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(18.dp), tint = p.secondary)
         }
     }
 }

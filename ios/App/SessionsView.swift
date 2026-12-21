@@ -2,6 +2,8 @@ import SwiftUI
 
 struct SessionsView: View {
     @Environment(AppModel.self) private var model
+    /// One workspace of a holder on its own screen; nil: the list with its tabs.
+    let workspace: WorkspacePage.Ref?
     @State private var creating: NewSessionView.Preset?
     @State private var confirmForget = false
     @State private var renaming: SessionToRename?
@@ -21,10 +23,6 @@ struct SessionsView: View {
     @State private var offered = false
 
     @State private var link: LinkState = .fine
-    /// Groups folded to their header, by `Group.key`, one per line.
-    @AppStorage("foldedGroups") private var foldedRaw = ""
-    /// Groups showing all their sessions, not only the latest few.
-    @AppStorage("expandedGroups") private var expandedRaw = ""
     /// "recent": what ran lately by status, or a holder's sessions grouped its way
     /// (`Holders`). "spaces", from before the holders had tabs, is the first holder's. A new
     /// key once: Recent became the default, and a choice made while it was not should not keep it.
@@ -32,10 +30,14 @@ struct SessionsView: View {
     /// Holders hidden in Settings: their tab and their sessions, everywhere in the list.
     @AppStorage("hiddenHolders") private var hiddenRaw = ""
 
+    init(workspace: WorkspacePage.Ref? = nil) {
+        self.workspace = workspace
+    }
+
     /// Once the trial is over and the relay keeps the phone out: the offer, once a launch,
     /// when no other sheet is up (it would not show).
     private func offerIfOver() {
-        guard RelayLicense.shared.shutOut, model.usesOurRelay, !offered, !relayOffer,
+        guard workspace == nil, RelayLicense.shared.shutOut, model.usesOurRelay, !offered, !relayOffer,
               !showSettings, creating == nil else { return }
         relayOffer = true
     }
@@ -56,26 +58,32 @@ struct SessionsView: View {
         // Keep the top chrome in a VStack above the list rather than a top safeAreaInset so
         // scrolling or switching tabs (which replaces the List) can never leave a stale inset gap.
         VStack(spacing: 0) {
-            VStack(spacing: 0) {
-                if model.leaveDemo != nil {
-                    demoCard
-                    if showsOfflineCard { offlineCard }
-                } else if model.unpaired {
-                    unpairedCard
-                } else if showsOfflineCard {
-                    offlineCard
-                } else if showsTrialBanner {
-                    RelayTrialBanner(open: { relayOffer = true }, close: {
-                        trialBannerClosed = RelayLicense.shared.standing?.trialEnds?.timeIntervalSince1970 ?? 0
-                    })
+            if workspace == nil {
+                VStack(spacing: 0) {
+                    if model.leaveDemo != nil {
+                        demoCard
+                        if showsOfflineCard { offlineCard }
+                    } else if model.unpaired {
+                        unpairedCard
+                    } else if showsOfflineCard {
+                        offlineCard
+                    } else if showsTrialBanner {
+                        RelayTrialBanner(open: { relayOffer = true }, close: {
+                            trialBannerClosed = RelayLicense.shared.standing?.trialEnds?.timeIntervalSince1970 ?? 0
+                        })
+                    }
+                    if !model.sessions.isEmpty {
+                        tabPicker(holders, current: current)
+                        hostRow
+                    }
                 }
-                if !model.sessions.isEmpty {
-                    tabPicker(holders, current: current)
-                    hostRow
-                }
+                .zIndex(1)
             }
-            .zIndex(1)
-            content(here: here, current: current)
+            if let workspace {
+                page(workspace)
+            } else {
+                content(here: here, current: current)
+            }
         }
         .background(Palette.page)
             .onChange(of: RelayLicense.shared.shutOut, initial: true) { offerIfOver() }
@@ -83,27 +91,33 @@ struct SessionsView: View {
             .onChange(of: showSettings) { offerIfOver() }
             .onChange(of: creating == nil) { offerIfOver() }
             .sheet(isPresented: $relayOffer) { RelayOfferView(shown: { offered = true }) }
-            .navigationTitle("Sessions")
+            .navigationTitle(workspace.map { Text(verbatim: openGroup($0)?.name ?? "") } ?? Text("Sessions"))
             .navigationBarTitleDisplayMode(.inline)
             .modifier(SessionsSearchable(query: $query))
             .modifier(LinkWatch(connection: activeConnection, shown: $link))
-            .modifier(LinkSubtitle(state: showsOfflineCard ? .fine : link))
+            // The card says it on the list; a workspace's screen has no card.
+            .modifier(LinkSubtitle(state: workspace == nil && showsOfflineCard ? .fine : link))
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button { showSettings = true } label: {
-                        Image(systemName: "gearshape")
-                            .frame(minWidth: 44, minHeight: 44)
+                if workspace == nil {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button { showSettings = true } label: {
+                            Image(systemName: "gearshape")
+                                .frame(minWidth: 44, minHeight: 44)
+                        }
+                        .accessibilityLabel("Settings")
+                        .accessibilityIdentifier("menu")
                     }
-                    .accessibilityLabel("Settings")
-                    .accessibilityIdentifier("menu")
                 }
-                ToolbarItem(placement: .primaryAction) {
-                    Button { creating = NewSessionView.Preset(holder: shownHolder, host: chosenHost == "" || chosenHost == "mac" ? nil : chosenHost) } label: {
-                        Image(systemName: "plus")
-                            .frame(minWidth: 44, minHeight: 44)
+                // A workspace's screen starts one in it, which only Herdr's spaces can be asked for.
+                if workspace.map({ openGroup($0)?.space != nil }) ?? true {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button { creating = newSessionPreset } label: {
+                            Image(systemName: "plus")
+                                .frame(minWidth: 44, minHeight: 44)
+                        }
+                        .accessibilityLabel("New session")
+                        .accessibilityIdentifier("new-session")
                     }
-                    .accessibilityLabel("New session")
-                    .accessibilityIdentifier("new-session")
                 }
             }
             .confirmationDialog("Forget this computer?", isPresented: $confirmForget, titleVisibility: .visible) {
@@ -160,16 +174,16 @@ struct SessionsView: View {
             let shown = here.filter { matches($0) && (current == Self.recentTab || $0.backend == current) }
             let _ = model.settleTick
             let recent = current == Self.recentTab
-            let sections = Self.sections(shown, recent: recent, searching: !query.isEmpty,
+            let searching = !query.isEmpty
+            let sections = Self.sections(shown, recent: recent, searching: searching,
                                          status: model.steadyStatus, unread: model.isUnread)
-            // Untouched for days: out of the spaces, into one folded section at the bottom.
-            let old = !recent && query.isEmpty ? sections.others.filter(Self.isOld) : []
-            let oldIds = Set(old.map(\.id))
-            let groups = recent ? [] : Self.groups(sections.others.filter { !oldIds.contains($0.id) }, demo: model.isDemo)
-            let page = SessionPositions.Page(tab: current, host: chosenHost, searching: !query.isEmpty)
+            // A holder's workspaces, each a row that opens its sessions; a search lists them
+            // all, as Recent does.
+            let groups = recent || searching ? [] : Self.groups(here.filter { $0.backend == current }, demo: model.isDemo)
+            let page = SessionPositions.Page(tab: current, host: chosenHost, searching: searching)
             // Keep the same List identity across search entry/exit so .searchable stays intact.
             let listID = SessionPositions.Page(tab: current, host: chosenHost, searching: false)
-            let rows = visibleRows(sections, recent: recent, groups: groups, old: old, in: current)
+            let rows = visibleRows(sections, others: recent || searching, groups: groups)
             List {
                 // The limits are the Mac's: not over another host's sessions alone.
                 if query.isEmpty, chosenHost == "" || chosenHost == "mac", LimitsLine.shows(model.usage) {
@@ -194,26 +208,18 @@ struct SessionsView: View {
                 top("Waiting for you", sections.waiting, key: "top:waiting")
                 top("New replies", sections.unread, key: "top:unread")
                 top("Working", sections.working, key: "top:working")
-                if recent {
-                    if sections.isEmpty && !shown.isEmpty {
-                        ContentUnavailableView("Nothing in the last 24 hours", systemImage: "clock")
-                            .listRowBackground(Color.clear)
-                            .listRowSeparator(.hidden)
-                    }
+                if recent && sections.isEmpty && !shown.isEmpty {
+                    ContentUnavailableView("Nothing in the last 24 hours", systemImage: "clock")
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                }
+                if recent || searching {
                     top("Others", sections.others, key: "top:others")
-                } else {
-                    ForEach(groups, id: \.key) { group($0) }
-                    if !old.isEmpty { older(old, in: current) }
+                } else if !groups.isEmpty {
+                    workspaces(groups)
                 }
             }
-            .listStyle(.plain)
-            .listSectionSpacing(0)
-            .contentMargins(.top, 0, for: .scrollContent)
-            .modifier(CompactPlainSections())
-            .scrollContentBackground(.hidden)
-            .background(Palette.page)
-            // Rows under the search field fade out instead of peeking out beside it.
-            .solidEdges(.bottom)
+            .modifier(SessionListLook())
             .modifier(KeepSessionPosition(page: page, rows: rows))
             .id(listID)
         }
@@ -358,7 +364,8 @@ extension SessionsView {
             // Groups are each computer's own: "w1" or ~ on two of them are two groups.
             let host = HostID.split(s.id).host.map { "\($0)/" } ?? ""
             let folder = s.cwd.count > 1 && s.cwd.hasSuffix("/") ? String(s.cwd.dropLast()) : s.cwd
-            // A Herdr space by its id: two spaces may share a name, and folded ones stay folded.
+            // A Herdr space by its id: two spaces may share a name, and a workspace's screen
+            // keeps it.
             let spacePrefix = s.backend == "herdr" ? "space:" : "\(s.backend):space:"
             let own = s.space.map { spacePrefix + $0 } ?? s.holderGroup.map { "\(s.backend):\($0)" }
             let key = (demo ? "demo/" : "") + host + (own ?? "folder:\(folder)")
@@ -373,11 +380,6 @@ extension SessionsView {
         let onMac = { (g: Group) in HostID.split(g.sessions[0].id).host == nil }
         let ordered = out.filter { $0.order > 0 }.sorted { (onMac($0) ? 0 : 1, $0.order) < (onMac($1) ? 0 : 1, $1.order) }
         return ordered + out.filter { $0.order == 0 }
-    }
-
-    /// No activity for three days. A new session with no transcript yet is not old.
-    fileprivate static func isOld(_ s: SessionInfo) -> Bool {
-        s.activityMs > 0 && Date().timeIntervalSince1970 * 1000 - Double(s.activityMs) > 3 * 86_400_000
     }
 
     static let recentTab = "recent"
@@ -436,40 +438,12 @@ extension SessionsView {
         return out
     }
 
-    /// How many of a group's sessions show before "N more".
-    fileprivate static let latest = 3
-
-    private var folded: Set<String> {
-        get { Set(foldedRaw.split(separator: "\n").map(String.init)) }
-        nonmutating set { foldedRaw = newValue.sorted().joined(separator: "\n") }
-    }
-
-    private var unfolded: Set<String> {
-        get { Set(expandedRaw.split(separator: "\n").map(String.init)) }
-        nonmutating set { expandedRaw = newValue.sorted().joined(separator: "\n") }
-    }
-
-    private func cards(_ g: Group) -> [SessionInfo] {
-        if !query.isEmpty { return g.sessions }
-        if folded.contains(g.key) { return [] }
-        return unfolded.contains(g.key) ? g.sessions : Array(g.sessions.prefix(Self.latest))
-    }
-
-    private func visibleRows(_ sections: Sections, recent: Bool, groups: [Group], old: [SessionInfo], in current: String) -> [SessionPositions.Row] {
+    private func visibleRows(_ sections: Sections, others: Bool, groups: [Group]) -> [SessionPositions.Row] {
         var result = sections.waiting.map { SessionPositions.Row($0, in: "top:waiting") }
         result += sections.unread.map { SessionPositions.Row($0, in: "top:unread") }
         result += sections.working.map { SessionPositions.Row($0, in: "top:working") }
-        if recent { result += sections.others.map { SessionPositions.Row($0, in: "top:others") } }
-        for group in groups {
-            result.append(.group(group.key))
-            result += cards(group).map { SessionPositions.Row($0, in: group.key) }
-        }
-        if !old.isEmpty {
-            let key = olderKey(current)
-            result.append(.group(key))
-            if unfolded.contains(key) { result += old.map { SessionPositions.Row($0, in: key) } }
-        }
-        return result
+        if others { result += sections.others.map { SessionPositions.Row($0, in: "top:others") } }
+        return result + groups.map { .group($0.key) }
     }
 
     /// Where a session is, for a card outside its group: its space, or its folder.
@@ -490,96 +464,105 @@ extension SessionsView {
         }
     }
 
-    @ViewBuilder fileprivate func group(_ g: Group) -> some View {
-        let searching = !query.isEmpty
-        let isFolded = folded.contains(g.key) && !searching
-        let visible = cards(g)
+    /// A holder's workspaces in its own order: each opens its sessions on a screen of its own.
+    @ViewBuilder fileprivate func workspaces(_ groups: [Group]) -> some View {
         Section {
-            if !isFolded {
-                ForEach(visible, id: \.id) { s in
-                    // A space can hold several folders: the card names its own.
-                    let folder = Format.folder(s.cwd)
-                    row(s, place: !g.byFolder && folder.caseInsensitiveCompare(g.name) != .orderedSame ? folder : nil, in: g.key)
-                }
-                if visible.count < g.sessions.count {
-                    Button {
-                        withAnimation(.snappy) { _ = unfolded.insert(g.key) }
-                    } label: {
-                        Text("\(g.sessions.count - visible.count) more")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(Palette.accent)
-                            .padding(.leading, 4)
-                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
-                    .accessibilityIdentifier("more-sessions")
-                }
+            ForEach(Array(groups.enumerated()), id: \.element.key) { i, g in
+                workspaceRow(g, first: i == 0, last: i == groups.count - 1)
             }
         } header: {
-            foldHeader(Text(verbatim: g.name), count: g.sessions.count, folded: isFolded) {
-                if isFolded { folded.remove(g.key) } else {
-                    folded.insert(g.key)
-                    unfolded.remove(g.key)
-                }
-            }
-            .disabled(searching)
-            .contextMenu {
-                Button {
-                    creating = NewSessionView.Preset(folder: g.sessions.first?.cwd, space: g.space, holder: g.sessions.first?.backend, host: HostID.split(g.sessions.first?.id ?? "").host)
-                } label: { Label("New session here", systemImage: "plus") }
-            }
-            .accessibilityIdentifier("project")
-            .sessionAnchor(.group(g.key))
+            header(Text("Workspaces"))
+                .padding(.top, 6)
+                .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 2, trailing: 16))
         }
     }
 
-    /// Sessions nobody touched for days, folded until asked for.
-    @ViewBuilder fileprivate func older(_ list: [SessionInfo], in current: String) -> some View {
-        let key = olderKey(current)
-        let open = unfolded.contains(key)
-        Section {
-            if open {
-                ForEach(list, id: \.id) { row($0, place: place($0), in: key) }
-            }
-        } header: {
-            foldHeader(Text("Inactive"), count: list.count, folded: !open) {
-                if open { unfolded.remove(key) } else { _ = unfolded.insert(key) }
-            }
-            .accessibilityIdentifier("older")
-            .sessionAnchor(.group(key))
-        }
-    }
-
-    private func olderKey(_ current: String) -> String { (model.isDemo ? "demo/" : "") + "\(current)/older" }
-
-    /// A section's header that folds it: its name, how many it holds, the chevron.
-    fileprivate func foldHeader(_ title: Text, count: Int, folded: Bool, toggle: @escaping () -> Void) -> some View {
-        Button {
-            withAnimation(.snappy, toggle)
-        } label: {
-            HStack(spacing: 8) {
-                header(title)
+    /// A workspace: its name, a dot while a session in it waits for you (orange), works or has
+    /// a reply to read, and how many sessions it holds.
+    fileprivate func workspaceRow(_ g: Group, first: Bool, last: Bool) -> some View {
+        let id = WorkspacePage.id(.init(holder: g.sessions[0].backend, key: g.key))
+        let statuses = g.sessions.map(model.steadyStatus)
+        let sign: LocalizedStringKey? = statuses.contains(.blocked) ? "Waiting for you"
+            : statuses.contains(.working) ? "Working"
+            : g.sessions.contains(where: model.isUnread) ? "Unread" : nil
+        let top = first ? Radius.card : 0, bottom = last ? Radius.card : 0
+        let shape = UnevenRoundedRectangle(cornerRadii: .init(topLeading: top, bottomLeading: bottom, bottomTrailing: bottom, topTrailing: top), style: .continuous)
+        return Button { model.path.append(id) } label: {
+            HStack(spacing: 10) {
+                Text(verbatim: g.name)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
                 Spacer(minLength: 8)
-                Text(verbatim: "\(count)")
+                if let sign {
+                    Circle()
+                        .fill(statuses.contains(.blocked) ? Palette.attention : Palette.accent)
+                        .frame(width: 8, height: 8)
+                        .accessibilityLabel(Text(sign))
+                }
+                Text(verbatim: "\(g.sessions.count)")
                     .font(.footnote.monospacedDigit())
                     .foregroundStyle(.secondary)
-                Image(systemName: "chevron.down")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .rotationEffect(.degrees(folded ? -90 : 0))
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
             }
-            .padding(.trailing, 4)
-            .padding(.top, 6)
-            .frame(minHeight: 36)
-            .contentShape(Rectangle())
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+            .background(Palette.surface, in: shape)
+            .overlay(alignment: .top) {
+                if !first { Divider().padding(.leading, 16) }
+            }
+            .contentShape(shape)
         }
         .buttonStyle(.plain)
-        .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 2, trailing: 16))
-        .accessibilityValue(Text(folded ? "Collapsed" : "Expanded"))
+        .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+        .listRowSeparator(.hidden)
+        .listRowBackground(Color.clear)
+        .accessibilityIdentifier("workspace")
+        .sessionAnchor(.group(g.key))
+    }
+
+    /// The group a workspace's screen shows, as its holder has it now; nil once it is gone.
+    fileprivate func openGroup(_ ref: WorkspacePage.Ref) -> Group? {
+        Self.groups(model.sessions.filter { $0.backend == ref.holder }, demo: model.isDemo).first { $0.key == ref.key }
+    }
+
+    /// One workspace's sessions, newest first.
+    @ViewBuilder fileprivate func page(_ ref: WorkspacePage.Ref) -> some View {
+        let id = WorkspacePage.id(ref)
+        let group = openGroup(ref)
+        let shown = (group?.sessions ?? []).filter(matches)
+        let searching = !query.isEmpty
+        List {
+            if shown.isEmpty, searching {
+                ContentUnavailableView.search(text: query)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            }
+            ForEach(shown, id: \.id) { s in
+                // A workspace can hold several folders: the card names its own.
+                let folder = Format.folder(s.cwd)
+                let named = group.map { $0.byFolder || folder.caseInsensitiveCompare($0.name) == .orderedSame } ?? true
+                row(s, place: named ? nil : folder, in: id)
+            }
+        }
+        .modifier(SessionListLook())
+        .modifier(KeepSessionPosition(page: SessionPositions.Page(tab: id, host: "", searching: searching),
+                                      rows: shown.map { SessionPositions.Row($0, in: id) }))
+        // Its last session closed: the workspace is gone, back to the list.
+        .onChange(of: group == nil, initial: true) { _, gone in
+            if gone { model.path.removeAll { $0 == id } }
+        }
+    }
+
+    /// "+": in the workspace on screen, else in the holder of the tab.
+    private var newSessionPreset: NewSessionView.Preset {
+        if let workspace, let g = openGroup(workspace), let first = g.sessions.first {
+            return NewSessionView.Preset(folder: first.cwd, space: g.space, holder: workspace.holder, host: HostID.split(first.id).host)
+        }
+        return NewSessionView.Preset(holder: shownHolder, host: chosenHost == "" || chosenHost == "mac" ? nil : chosenHost)
     }
 
     fileprivate func header(_ title: Text) -> some View {
@@ -632,9 +615,11 @@ extension SessionsView {
         .accessibilityIdentifier("host-chip")
     }
 
-    /// The connection the list's status and retry controls operate on.
+    /// The connection the list's status and retry controls operate on: a workspace's screen,
+    /// its own computer's.
     fileprivate var activeConnection: Connection {
-        if chosenHost != "", chosenHost != "mac", let extra = model.extras.first(where: { $0.host == chosenHost }) {
+        let host = workspace.flatMap { openGroup($0)?.sessions.first.map { HostID.split($0.id).host ?? "mac" } } ?? chosenHost
+        if host != "", host != "mac", let extra = model.extras.first(where: { $0.host == host }) {
             return extra.connection
         }
         if model.ticket == nil, let first = model.extras.first { return first.connection }
@@ -865,6 +850,21 @@ private struct SessionsSearchable: ViewModifier {
         } else {
             content.searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: Text("Search"))
         }
+    }
+}
+
+/// The session lists' look: plain, snug sections on the page's colour.
+private struct SessionListLook: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .listStyle(.plain)
+            .listSectionSpacing(0)
+            .contentMargins(.top, 0, for: .scrollContent)
+            .modifier(CompactPlainSections())
+            .scrollContentBackground(.hidden)
+            .background(Palette.page)
+            // Rows under the search field fade out instead of peeking out beside it.
+            .solidEdges(.bottom)
     }
 }
 

@@ -38,19 +38,7 @@ class HoldersTest {
         val gui = s("herdr-gui").copy(space = "w1")
         val groups = SessionList.groups(listOf(tui, gui))
         assertEquals(2, groups.size)
-        assertEquals("space:w1", groups.first().key) // Keep old folds.
-    }
-
-    @Test fun foldingResetsOnlyThatGroupsExpansion() {
-        val prefs = ListPrefs(null)
-        prefs.expand("space:w1", true)
-        prefs.expand("mac2/space:w1", true)
-        prefs.fold("space:w1", true)
-        assertEquals(setOf("space:w1"), prefs.folded)
-        assertEquals(setOf("mac2/space:w1"), prefs.expanded)
-        prefs.fold("space:w1", false)
-        assertEquals(emptySet<String>(), prefs.folded)
-        assertEquals(setOf("mac2/space:w1"), prefs.expanded)
+        assertEquals("space:w1", groups.first().key)
     }
 
     /** A holder hidden while another ran, now the only one there: shown, not an empty list. */
