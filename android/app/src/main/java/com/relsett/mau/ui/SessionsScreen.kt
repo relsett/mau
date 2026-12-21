@@ -242,7 +242,12 @@ fun SessionsScreen(
     val group = workspace?.let { w ->
         remember(sessions, w) { SessionList.groups(sessions.filter { it.backend == w.holder }).firstOrNull { it.key == w.key } }
     }
-    if (workspace != null) LaunchedEffect(group == null) { if (group == null) back() }
+    // Gone once it was there: not while the list (or its computer's) is still on its way, as
+    // after Android brings the screen back.
+    if (workspace != null) {
+        var seen by remember(workspace) { mutableStateOf(false) }
+        LaunchedEffect(group == null) { if (group != null) seen = true else if (seen) back() }
+    }
     val shown = remember(here, query, current, group) {
         if (workspace != null) (group?.sessions ?: emptyList()).filter { SessionList.matches(it, query) }
         else here.filter { SessionList.matches(it, query) && (current == ListPrefs.RECENT || it.backend == current) }
