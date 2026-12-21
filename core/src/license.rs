@@ -11,7 +11,7 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use iroh::SecretKey;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{MauError, PUSH_URL};
 
@@ -32,6 +32,18 @@ pub struct Standing {
     /// When its license ends (Unix seconds); 0: never, or no license.
     #[serde(default)]
     pub until: i64,
+}
+
+/// An Android phone's purchase of the license in RuStore, as its Pay SDK gives it: the server
+/// checks it with RuStore (push/rustore.go). Sent as `rustore`; servers from before ignore it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, uniffi::Record)]
+pub struct RuStorePurchase {
+    /// `invoiceId`: what RuStore's API is asked about.
+    pub invoice: String,
+    /// `purchaseId`: a random UUID only the buyer has, which the invoice must name.
+    pub purchase: String,
+    /// Made in RuStore's sandbox (a test purchase).
+    pub sandbox: bool,
 }
 
 #[derive(Deserialize)]
@@ -71,7 +83,16 @@ pub fn url() -> String {
 /// its other keys and its computers) and `phones` (from a computer). Those join its license if
 /// it has one. At most `MOST_NAMED` of each go.
 pub async fn ask(url: &str, key: &SecretKey, hosts: &[String], phones: &[String]) -> anyhow::Result<Standing> {
+    ask_with(url, key, hosts, phones, None).await
+}
+
+/// `ask`, with the phone's RuStore purchase: it licenses the phone and the devices named. A
+/// refused purchase still answers (unlicensed); RuStore out of the server's reach is no answer.
+pub async fn ask_with(url: &str, key: &SecretKey, hosts: &[String], phones: &[String], purchase: Option<&RuStorePurchase>) -> anyhow::Result<Standing> {
     let mut body = serde_json::Map::new();
+    if let Some(p) = purchase {
+        body.insert("rustore".into(), serde_json::to_value(p)?);
+    }
     if !hosts.is_empty() {
         body.insert("hosts".into(), hosts.iter().take(MOST_NAMED).cloned().collect());
     }
@@ -125,18 +146,22 @@ fn key_from_hex(key: &str) -> Result<SecretKey, MauError> {
 /// are the phone's keys on our relays (64 hex each), one per computer; `hosts` those computers.
 /// Each key in turn signs, naming the computers and the other keys: they join its license if it
 /// has one. A license may have come to any of them (the computer it is paired with named it), so
-/// the first key that is licensed answers; with none, the first key's standing does.
+/// the first key that is licensed answers; with none, the first key's standing does. A RuStore
+/// `purchase` goes with the first request that is answered.
 #[uniffi::export(async_runtime = "tokio")]
-pub async fn relay_license(keys: Vec<String>, hosts: Vec<String>) -> Result<Standing, MauError> {
+pub async fn relay_license(keys: Vec<String>, hosts: Vec<String>, purchase: Option<RuStorePurchase>) -> Result<Standing, MauError> {
     let keys = keys.iter().map(|k| key_from_hex(k)).collect::<Result<Vec<_>, _>>()?;
     if keys.is_empty() {
         return Err(MauError::Failed { message: "no key".into() });
     }
     let mut first = None;
+    let mut purchase = purchase;
     for (i, key) in keys.iter().enumerate() {
         let others = keys.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, k)| hex(k.public().as_bytes()));
         let named = named(hosts.iter().map(|h| h.to_lowercase()).chain(others));
-        let Ok(s) = ask(&url(), key, &named, &[]).await else { continue };
+        let Ok(s) = ask_with(&url(), key, &named, &[], purchase.as_ref()).await else { continue };
+        // Taken or refused, the server has had it: the other keys only ask.
+        purchase = None;
         if s.licensed {
             return Ok(s);
         }
@@ -193,6 +218,13 @@ mod tests {
         assert_eq!(a.standing, Standing { licensed: true, trial_ends: 1795000000, enforced: false, until: 1800000000 });
         let b: Answer = serde_json::from_str(r#"{"ok":false,"reason":"BadTransaction","licensed":false,"trial_ends":0,"enforced":true}"#).unwrap();
         assert_eq!((b.standing.until, b.reason.as_deref()), (0, Some("BadTransaction")));
+    }
+
+    /// The purchase as push/rustore.go's rustorePurchase reads it.
+    #[test]
+    fn a_rustore_purchase_goes_as_the_server_reads_it() {
+        let p = RuStorePurchase { invoice: "123".into(), purchase: "38746279-3eae".into(), sandbox: true };
+        assert_eq!(serde_json::to_value(&p).unwrap(), serde_json::json!({"invoice": "123", "purchase": "38746279-3eae", "sandbox": true}));
     }
 
     #[test]
