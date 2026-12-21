@@ -45,11 +45,14 @@ TEST_RUNNER_MAU_TICKET=$TICKET TEST_RUNNER_MAU_TICKET2=$TICKET2 TEST_RUNNER_MAU_
   -destination "platform=iOS Simulator,name=$SIM" ${ONLY:--only-testing:MauUITests/MauUITests} \
   -resultBundlePath "$WORK/result.xcresult" > "$WORK/xcode.log" 2>&1 &
 XB=$!
-for _ in $(seq 900); do
+# The whole MauUITests class takes about half an hour; say so when the watch gives up first.
+LIMIT=${LIMIT:-2700}
+for ((t = 0; t < LIMIT; t++)); do
   grep -q "Test Suite '.*tests' \(passed\|failed\)" "$WORK/xcode.log" && break
   kill -0 $XB 2>/dev/null || break
   sleep 1
 done
+((t < LIMIT)) || echo "stopped after $LIMIT s, before the run ended: raise LIMIT" >&2
 sleep 2; kill $XB 2>/dev/null || true
 grep -E "Test Case .*(passed|failed)|error:|Executed|All tests" "$WORK/xcode.log" | sed 's/^.*Test Case/Test Case/'
 grep -q "Executed [0-9]* tests\{0,1\}, with 0 failures" "$WORK/xcode.log" && ! grep -q "failed (" "$WORK/xcode.log"

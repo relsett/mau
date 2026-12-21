@@ -182,6 +182,13 @@ pub fn resumes(args: &[&str]) -> (bool, Option<String>) {
     (true, args[at + 1..].iter().find(|a| is_thread_id(a)).map(|a| a.to_string()))
 }
 
+/// The thread a pane's command line resumes when the shared server does not list it, so its
+/// rollout is looked up on disk by that id. Seen with Codex 0.179 on Linux: tabs resumed with
+/// `codex resume -c … <id>` wrote their rollouts while the server listed none of them.
+pub fn unlisted_resume(args: &[&str], threads: &[Thread]) -> Option<String> {
+    resumes(args).1.filter(|id| threads.iter().all(|t| t.id != *id))
+}
+
 fn is_thread_id(s: &str) -> bool {
     s.len() == 36 && s.bytes().filter(|b| *b == b'-').count() == 4 && s.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
 }
@@ -441,6 +448,15 @@ mod tests {
     }
 
     #[test]
+    fn a_resumed_thread_the_server_does_not_list_is_found_by_its_id() {
+        let id = "01a298e6-d963-7e33-9474-ebf1cc7347a9";
+        let args = ["/home/me/.local/bin/codex", "resume", "-c", "check_for_update_on_startup=false", id];
+        assert_eq!(unlisted_resume(&args, &[thread("other", "/p", None, 1)]), Some(id.into()));
+        assert_eq!(unlisted_resume(&args, &[thread(id, "/p", None, 1)]), None, "the server's own link wins");
+        assert_eq!(unlisted_resume(&["codex", "--yolo"], &[]), None, "a new codex resumes nothing");
+    }
+
+    #[test]
     fn command_lines() {
         let id = "01a2518b-bb63-7861-8370-b74fbe68db0a";
         assert_eq!(resumes(&["codex", "resume", id]), (true, Some(id.into())));
@@ -450,6 +466,8 @@ mod tests {
         assert_eq!(resumes(&["codex", id]), (false, None));
         assert!(resumes(&["codex", "resume", "the", "refactor"]).0, "the subcommand");
         assert_eq!(resumes(&["codex", "please", "resume", "the", "refactor"]), (false, None), "a word of the prompt");
+        let bauman = ["/home/me/.local/bin/codex", "resume", "-c", "check_for_update_on_startup=false", id];
+        assert_eq!(resumes(&bauman), (true, Some(id.into())), "a config flag after resume");
     }
 
     #[test]
