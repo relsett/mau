@@ -16,6 +16,9 @@ package main
 // signature. The token lasts 900 s and is kept until shortly before. The key comes from
 // MAU_RUSTORE_KEY_FILE, a JSON file {"key_id":"…","private_key":"<base64 PKCS#8, as the console
 // shows it>"}; without it, a RuStore purchase is not taken (the phone keeps it and sends it again).
+//
+// RuStore's API is signed by the Russian Trusted Root CA (the Ministry of Digital Development's),
+// which no system or Go root store has: rustoreHTTP trusts it, and only it, for that client alone.
 
 import (
 	"bytes"
@@ -23,7 +26,9 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha512"
+	"crypto/tls"
 	"crypto/x509"
+	_ "embed"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -169,6 +174,20 @@ type rustoreKeyFile struct {
 	PrivateKey string `json:"private_key"`
 }
 
+//go:embed russian-trusted-root-ca.pem
+var russianRootPEM []byte
+
+// rustoreHTTP: a client that trusts only the Russian Trusted Root CA, which signs RuStore's API.
+func rustoreHTTP(timeout time.Duration) *http.Client {
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(russianRootPEM) {
+		panic("russian-trusted-root-ca.pem: no certificate")
+	}
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
+	return &http.Client{Transport: t, Timeout: timeout}
+}
+
 // loadRuStore reads the API key at path (MAU_RUSTORE_KEY_FILE).
 func loadRuStore(path, app string, client *http.Client) (*rustoreClient, error) {
 	data, err := os.ReadFile(path)
@@ -273,8 +292,9 @@ func (r *rustoreClient) invoice(id string, sandbox bool) (*rustoreInvoice, error
 		resp.Body.Close()
 		code := strings.ToUpper(a.Code)
 		switch {
-		case code == "NOT_FOUND":
-			// RuStore's own word (a bare 404 from something in front of it is no answer).
+		case code == "NOT_FOUND", resp.StatusCode == http.StatusNotFound && derr == nil && code == "ERROR":
+			// RuStore's own word: for an unknown invoice it answers 404 with code "ERROR" and
+			// "Not found invoice by id = …" (a bare 404 from something in front of it is no answer).
 			return nil, nil
 		case (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) && try == 0:
 			// The token may have ended early: once more with a new one.
