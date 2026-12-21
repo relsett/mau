@@ -848,19 +848,16 @@ final class MauUITests: XCTestCase {
         XCTAssertTrue(composer.waitForExistence(timeout: long), "the resumed session did not open")
     }
 
-    /// Sessions sit under their project; its header folds them away and back.
-    func test31_projectFolds() {
-        let header = element("project")
-        XCTAssertTrue(header.waitForExistence(timeout: long), "no project header")
+    /// A holder's tab lists its workspaces; a tap opens one's sessions, Back returns to the list.
+    func test31_workspaceOpens() {
+        let workspace = element("workspace")
+        XCTAssertTrue(workspace.waitForExistence(timeout: long), "no workspace row")
+        workspace.tap()
         let rows = app.descendants(matching: .any).matching(identifier: "session-row")
-        let before = rows.count
-        header.tap()
-        let fewer = expectation(for: NSPredicate { _, _ in rows.count < before }, evaluatedWith: nil)
-        wait(for: [fewer], timeout: 5)
-        XCTAssertEqual(header.value as? String, "Collapsed")
-        header.tap()
-        let back = expectation(for: NSPredicate { _, _ in rows.count == before }, evaluatedWith: nil)
-        wait(for: [back], timeout: 5)
+        XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 5), "the workspace has no sessions")
+        XCTAssertFalse(element("workspace").exists, "workspace rows over a workspace")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(workspace.waitForExistence(timeout: 5), "Back did not return to the list")
     }
 
     /// Not a check: a long chat read down from far up, then the jump button (screen recording).

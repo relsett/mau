@@ -304,7 +304,8 @@ final class AppModel {
     var usage: [AgentUsage] { list.usage }
     var settleTick: Int { list.settleTick }
     /// The session on screen (no foreground banner for it).
-    var visible: String? { path.last }
+    /// The session on screen: none while a workspace's list is on top.
+    var visible: String? { path.last.flatMap { WorkspacePage.isPage($0) ? nil : $0 } }
 
     func info(_ id: String) -> SessionInfo? { list.info(id) }
     func isUnread(_ s: SessionInfo) -> Bool { list.isUnread(s) }
@@ -854,7 +855,7 @@ final class AppModel {
 
     /// Every screen in `path` watches its session; one that closes stops.
     private func syncWatches() {
-        let now = Set(path)
+        let now = Set(path.filter { !WorkspacePage.isPage($0) })
         for id in watched.subtracting(now) {
             let s = list.store(id)
             stopWatch(s)

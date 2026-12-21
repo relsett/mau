@@ -1135,6 +1135,21 @@ final class HoldersTests: XCTestCase {
         XCTAssertFalse(keys.contains(SessionsView.groups([tui], demo: true)[0].key))
     }
 
+    /// A workspace's screen rides in the path with the sessions' ids: it comes back as it went
+    /// in, a session's id is never one, and it is never the session on screen.
+    @MainActor func testWorkspacePagesTravelInThePath() {
+        let ref = WorkspacePage.Ref(holder: "herdr-gui", key: "~ab~/herdr-gui:space:w1#2")
+        XCTAssertEqual(WorkspacePage.ref(WorkspacePage.id(ref)), ref)
+        for id in ["herdr:w1:p2", "~0123456789abcdef~tmux:%3", "demo:1#agent"] {
+            XCTAssertNil(WorkspacePage.ref(id))
+        }
+        let model = AppModel(connection: Connection(askForPush: false), list: SessionList(), backend: FakeBackend())
+        model.path = ["demo:1", WorkspacePage.id(ref)]
+        XCTAssertNil(model.visible)
+        model.path = [WorkspacePage.id(ref), "demo:1"]
+        XCTAssertEqual(model.visible, "demo:1")
+    }
+
     @MainActor func testMountingAListCannotEraseItsSavedPosition() {
         var gesture = SessionPositions.Gesture()
         XCTAssertFalse(gesture.shouldSave(.idle)) // Before the first layout on a tab switch.

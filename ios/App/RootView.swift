@@ -85,7 +85,9 @@ private struct Workspace: View {
         NavigationStack(path: $model.path) {
             SessionsView()
                 .navigationDestination(for: String.self) { id in
-                    if id.contains("#") {
+                    if let workspace = WorkspacePage.ref(id) {
+                        SessionsView(workspace: workspace)
+                    } else if id.contains("#") {
                         SubagentView(id: id).id(id)
                     } else {
                         SessionView(id: id).id(id)

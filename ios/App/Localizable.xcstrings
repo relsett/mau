@@ -1,6 +1,16 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Workspaces": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пространства"
+          }
+        }
+      }
+    },
     "The question has changed.": {
       "localizations": {
         "ru": {
@@ -161,58 +171,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "В фоне: %lld"
-          }
-        }
-      }
-    },
-    "%lld more": {
-      "localizations": {
-        "en": {
-          "variations": {
-            "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%lld more"
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%lld more"
-                }
-              }
-            }
-          }
-        },
-        "ru": {
-          "variations": {
-            "plural": {
-              "few": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "Ещё %lld"
-                }
-              },
-              "many": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "Ещё %lld"
-                }
-              },
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "Ещё %lld"
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "Ещё %lld"
-                }
-              }
-            }
           }
         }
       }
@@ -563,16 +521,6 @@
         }
       }
     },
-    "Collapsed": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Свёрнут"
-          }
-        }
-      }
-    },
     "Compact": {
       "localizations": {
         "ru": {
@@ -799,16 +747,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Движок"
-          }
-        }
-      }
-    },
-    "Expanded": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Развёрнут"
           }
         }
       }
@@ -1132,16 +1070,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Новая сессия"
-          }
-        }
-      }
-    },
-    "New session here": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Новая сессия здесь"
           }
         }
       }
@@ -2874,16 +2802,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Новое пространство"
-          }
-        }
-      }
-    },
-    "Inactive": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Неактивные"
           }
         }
       }
