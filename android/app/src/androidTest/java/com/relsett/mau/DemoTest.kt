@@ -27,9 +27,9 @@ class DemoTest {
             compose.waitForText(Ui.string(R.string.waiting_answer))
             compose.tag("tab-herdr").performClick()
             // Herdr's spaces in its order (under the sessions that need you); titles without the agent's glyph.
-            compose.onNode(hasTestTag("sessions")).performScrollToNode(hasTestTag("project") and hasText("Notes", substring = true))
-            val mau = compose.onNode(hasTestTag("project") and hasText("Mau", substring = true)).fetchSemanticsNode().boundsInRoot
-            val notes = compose.onNode(hasTestTag("project") and hasText("Notes", substring = true)).fetchSemanticsNode().boundsInRoot
+            compose.onNode(hasTestTag("sessions")).performScrollToNode(hasTestTag("workspace") and hasText("Notes", substring = true))
+            val mau = compose.onNode(hasTestTag("workspace") and hasText("Mau", substring = true)).fetchSemanticsNode().boundsInRoot
+            val notes = compose.onNode(hasTestTag("workspace") and hasText("Notes", substring = true)).fetchSemanticsNode().boundsInRoot
             assertTrue("Notes before Mau", mau.top < notes.top)
             compose.onAllNodes(hasText("✳", substring = true), useUnmergedTree = true).assertCountEquals(0)
             // Online is not said.

@@ -317,14 +317,16 @@ class PhoneTour {
             Thread.sleep(800)
             shot("holder-$holder")
         } else note("no holder tabs")
-        if (has("project")) {
-            tag("project").performClick(); Thread.sleep(600); shot("project-folded")
-            tag("project").performClick(); Thread.sleep(600); shot("project-unfolded")
-        } else note("no group headers")
-        if (has("more-sessions")) { tag("more-sessions").performClick(); Thread.sleep(600); shot("more-sessions") }
-        tag("session-row").performTouchInput { longClick() }
-        if (wait("menu-rename", ms = 3_000)) shot("row-menu") else note("no menu on a long press")
-        back()
+        // A workspace opened (its sessions, only read) and back.
+        if (has("workspace")) {
+            tag("workspace").performClick(); Thread.sleep(800); shot("workspace")
+            if (wait("session-row", ms = 5_000)) {
+                tag("session-row").performTouchInput { longClick() }
+                if (wait("menu-rename", ms = 3_000)) shot("row-menu") else note("no menu on a long press")
+                back()
+            } else note("an empty workspace")
+            tag("back").performClick(); Thread.sleep(600)
+        } else note("no workspace rows")
         tag("tab-recent").performClick()
         // Settings: voice, relays, computers, licenses, statistics toggle.
         tag("menu").performClick()
