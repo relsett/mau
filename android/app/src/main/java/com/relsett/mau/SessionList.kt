@@ -238,7 +238,7 @@ class SessionList(
                 // Groups are each computer's own: "w1" or ~ on two of them are two groups.
                 val host = HostID.host(s.id)?.let { "$it/" } ?: ""
                 val cwd = if (s.cwd.length > 1 && s.cwd.endsWith("/")) s.cwd.dropLast(1) else s.cwd
-                // A Herdr space by its id: two spaces may share a name, and folded ones stay folded.
+                // A Herdr space by its id: two spaces may share a name, and a workspace's screen keeps it.
                 val spacePrefix = if (s.backend == "herdr") "space:" else "${s.backend}:space:"
                 val own = s.space?.let { spacePrefix + it } ?: s.holderGroup?.let { "${s.backend}:$it" }
                 val key = host + (own ?: "folder:$cwd")
@@ -270,9 +270,6 @@ class SessionList(
         private fun fold(s: String): String =
             java.text.Normalizer.normalize(s.lowercase(), java.text.Normalizer.Form.NFD).replace(Regex("\\p{Mn}+"), "")
 
-        /** No activity for three days. A new session with no transcript yet is not old. */
-        fun isOld(s: SessionInfo, now: Long): Boolean = s.activityMs > 0 && now - s.activityMs > 3 * 86_400_000L
-
         /**
          * A message in the last 24 hours (the time on its card), or a question or a turn still
          * open. Not the pane's output: a status line redrawn keeps that fresh in a quiet session.
@@ -287,17 +284,14 @@ class SessionList(
             /** Quiet, with a reply you have not read. */
             val unread: List<SessionInfo>,
             val working: List<SessionInfo>,
-            /** The rest, all together in Recent, grouped in the holder's tab. */
+            /** The rest: in Recent and in a search; a holder's tab has its workspaces instead. */
             val others: List<SessionInfo>,
-            val groups: List<Group>,
-            /** Untouched for days: folded at the bottom (none while searching). */
-            val inactive: List<SessionInfo>,
         )
 
         /**
          * Keep the list's newest-first order within each section. Read the status once
          * per row so a turn settling during the pass cannot put its session in two sections.
-         * A search includes every age, including sessions folded into Inactive.
+         * A search includes every age.
          */
         fun sections(
             shown: List<SessionInfo>, searching: Boolean, status: (SessionInfo) -> Status,
@@ -307,7 +301,6 @@ class SessionList(
             val replies = mutableListOf<SessionInfo>()
             val working = mutableListOf<SessionInfo>()
             val read = mutableListOf<SessionInfo>()
-            val inactive = mutableListOf<SessionInfo>()
             for (s in shown) {
                 val state = status(s)
                 if (recent && !searching && !isRecent(s, state, now)) continue
@@ -315,16 +308,10 @@ class SessionList(
                     state == Status.BLOCKED -> waiting.add(s)
                     state == Status.WORKING -> working.add(s)
                     unread(s) -> replies.add(s)
-                    !recent && !searching && isOld(s, now) -> inactive.add(s)
                     else -> read.add(s)
                 }
             }
-            return Sections(
-                waiting, replies, working,
-                others = if (recent) read else emptyList(),
-                groups = if (recent) emptyList() else groups(read),
-                inactive = inactive,
-            )
+            return Sections(waiting, replies, working, read)
         }
     }
 }
