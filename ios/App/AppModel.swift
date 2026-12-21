@@ -234,6 +234,8 @@ final class AppModel {
             for s in self?.list.loadedStores ?? [] where s.fresh && HostID.split(s.id).host == nil { s.fresh = false }
         }
         list.extraStorages = { [weak self] in self?.extras.map(\.storage) ?? [] }
+        list.keepsSeen = { Catalog.shared.keepsSeen(on: HostID.split($0).host) }
+        list.tellSeen = { [backend] id, ms, instance in (try? await backend.seen(id, upTo: ms, instance: instance)) != nil }
         // The host moved to another relay: the next launch looks for it there.
         connection.onTicket = { [weak self] t in
             // While another host is not yet in, the kept ticket is the old one's (`admission`
@@ -934,6 +936,8 @@ final class AppModel {
 
     func wake() {
         Self.trace("wake")
+        list.inFront = true
+        if let visible { list.markSeen(visible) }
         Telemetry.shared.trackActiveDay()
         for h in extras where h.connection.wake() {
             extraAwoke[h.host] = watched.filter { HostID.split($0).host == h.host }
@@ -950,6 +954,7 @@ final class AppModel {
 
     func didEnterBackground() {
         Self.trace("background")
+        list.inFront = false
         connection.didEnterBackground()
         for h in extras { h.connection.didEnterBackground() }
         list.saveAll()

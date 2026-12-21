@@ -112,6 +112,10 @@ class AppModel(
         connection.onUsage = { list.usage.value = it }
         // What you have read of other computers' sessions is kept with them.
         list.extraStorages = { _extras.value.mapNotNull { it.storage } }
+        list.keepsSeen = { Catalog.shared.keepsSeen(HostID.host(it)) }
+        list.tellSeen = { id, ms, instance ->
+            scope.launch { if (runCatching { backend.seen(id, ms, instance) }.isFailure) list.untold(id, ms) }
+        }
         connection.onState = { state ->
             admission(state)
             pairOutcome(state)
