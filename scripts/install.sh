@@ -47,6 +47,16 @@ verify() {
   ssh-keygen -Y verify -f "$TMP/allowed_signers" -I mau-host -n mau-host -s "$1.sig" < "$1" > "$TMP/verify.log" 2>&1
 }
 
+# Where the program $1 is: on PATH, or in Homebrew's folder (/opt/homebrew on Apple silicon,
+# /usr/local on Intel), which a fresh shell may lack. Nothing when it is in neither.
+homebrew() {
+  command -v "$1" 2>/dev/null && return
+  for dir in /opt/homebrew/bin /usr/local/bin; do
+    if [ -x "$dir/$1" ]; then echo "$dir/$1"; return; fi
+  done
+  return 0
+}
+
 main() {
   # MAU_RELEASES: another place laid out like GitHub's releases (HTTPS only, as fetch takes no
   # other), for tests: <it>/download/<tag>/<file>, <it>/latest/download/<file>.
@@ -59,13 +69,14 @@ main() {
 
   case "$(uname -s)" in
   Darwin)
-    [ "$(uname -m)" = arm64 ] || { echo "Mau needs an Apple-silicon Mac."; exit 1; }
+    # One universal binary, for Apple silicon and Intel; built for macOS 11 and newer.
+    [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 11 ] || { echo "Mau needs macOS 11 or newer."; exit 1; }
     # Agents run in tmux or Herdr; with neither, tmux comes from Homebrew.
-    if ! command -v tmux >/dev/null 2>&1 && [ ! -x /opt/homebrew/bin/tmux ] \
-      && ! command -v herdr >/dev/null 2>&1 && [ ! -x "$BIN/herdr" ] && [ ! -x /opt/homebrew/bin/herdr ]; then
-      if command -v brew >/dev/null 2>&1 || [ -x /opt/homebrew/bin/brew ]; then
+    if [ -z "$(homebrew tmux)" ] && [ -z "$(homebrew herdr)" ] && [ ! -x "$BIN/herdr" ]; then
+      brew=$(homebrew brew)
+      if [ -n "$brew" ]; then
         echo "Installing tmux…"
-        "$(command -v brew || echo /opt/homebrew/bin/brew)" install tmux
+        "$brew" install tmux
       else
         echo "Mau sees agents in tmux or Herdr. Install one (tmux through Homebrew: https://brew.sh), then run this again."
         exit 1
