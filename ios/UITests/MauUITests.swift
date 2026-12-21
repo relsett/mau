@@ -970,10 +970,22 @@ final class MauUITests: XCTestCase {
             let button = element(tab)
             XCTAssertTrue(button.waitForExistence(timeout: long), "no \(tab)")
             button.tap()
+            // A holder's tab keeps a quiet session in its workspace: open it from there, and
+            // come back to the tab, where the working one shows on top.
+            let workspace = element("workspace")
+            let inWorkspace = tab != "tab-recent"
+            if inWorkspace {
+                XCTAssertTrue(workspace.waitForExistence(timeout: long), "no workspace in \(tab)")
+                workspace.tap()
+            }
             openFakeSession()
             send("work 4")
             XCTAssertTrue(element("working").waitForExistence(timeout: long))
             app.navigationBars.buttons.element(boundBy: 0).tap()
+            if inWorkspace {
+                app.navigationBars.buttons.element(boundBy: 0).tap()
+                XCTAssertTrue(button.waitForExistence(timeout: 10), "not back on \(tab)")
+            }
             if away {
                 sleep(1)
                 XCUIDevice.shared.press(.home)
