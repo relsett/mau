@@ -298,13 +298,6 @@ step passed in the run before.
 Listed in the `regression` skill: the first fails on old commits too, the second is flaky
 when the Mac is busy (run it alone before calling it a failure).
 
-### `test37_dozingCatMovesInRecent` fails in its tmux round
-"no row titled Fake session": after the two rounds in Recent, the tmux tab shows no row for the
-fake session (a holder's tab keeps quiet sessions a screen deeper, in their workspace). Fails
-alone as well, so it is the test or the tab, not an earlier test.
-- Seen: simulator, 2026-12-21.
-- Code: `ios/UITests/MauUITests.swift` (`test37_dozingCatMovesInRecent`).
-
 ### `e2e_tmux_fake_agent` can time out on "new session ready"
 Run with the other e2e tests (`cargo test -p mau-host e2e`), the session it starts once did not
 show "FAKE READY" within 20 s; run again alone, it passed.
