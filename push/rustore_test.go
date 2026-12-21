@@ -27,6 +27,7 @@ type fakeRuStore struct {
 	auths    int
 	asks     int
 	down     bool
+	bare404  bool
 	// The token it hands out, and whether it takes it (false: it ended early).
 	token      string
 	tokenTaken bool
@@ -78,6 +79,11 @@ func (f *fakeRuStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if f.down {
 		w.WriteHeader(http.StatusBadGateway)
+		return
+	}
+	if f.bare404 && r.Method == http.MethodGet {
+		w.WriteHeader(http.StatusNotFound)
+		w.Write([]byte("<html>Not Found</html>"))
 		return
 	}
 	if r.URL.Path == "/public/auth/" && r.Method == http.MethodPost {
@@ -187,18 +193,16 @@ func TestRuStoreRefusesWrongPurchases(t *testing.T) {
 	f.put("2", false, other)
 	f.put("3", false, product)
 	f.put("4", false, invoice("4", "CANCELLED"))
-	f.put("5", false, invoice("5", "PAID"))
+	f.put("5", false, invoice("5", "REJECTED"))
 	f.put("6", false, invoice("6", "REFUNDED"))
 	f.put("7", true, invoice("7", "CONFIRMED"))
 	f.put("8", false, invoice("8", "CONFIRMED"))
 	for name, req := range map[string]map[string]any{
-		"unknown invoice":     rustoreBody("1", fakeInvoicePurchase, false),
 		"another app":         rustoreBody("2", fakeInvoicePurchase, false),
 		"another product":     rustoreBody("3", fakeInvoicePurchase, false),
 		"not paid":            rustoreBody("4", fakeInvoicePurchase, false),
-		"held, not confirmed": rustoreBody("5", fakeInvoicePurchase, false),
+		"rejected":            rustoreBody("5", fakeInvoicePurchase, false),
 		"refunded":            rustoreBody("6", fakeInvoicePurchase, false),
-		"sandbox as real":     rustoreBody("7", fakeInvoicePurchase, false),
 		"another purchase id": rustoreBody("8", "00000000-0000-0000-0000-000000000000", false),
 		"not a number":        rustoreBody("../auth", fakeInvoicePurchase, false),
 		"no purchase id":      rustoreBody("8", "", false),
@@ -210,6 +214,28 @@ func TestRuStoreRefusesWrongPurchases(t *testing.T) {
 	}
 	if len(s.state.data.Licenses) != 0 {
 		t.Fatalf("licenses kept: %v", s.state.data.Licenses)
+	}
+	// Not known yet, or still being paid (a sandbox one asked as real is not known either):
+	// neither taken nor refused, so the phone sends it again.
+	f.put("11", false, invoice("11", "PROCESSING"))
+	f.put("12", false, invoice("12", "PAID"))
+	for name, req := range map[string]map[string]any{
+		"unknown invoice": rustoreBody("1", fakeInvoicePurchase, false),
+		"sandbox as real": rustoreBody("7", fakeInvoicePurchase, false),
+		"being paid":      rustoreBody("11", fakeInvoicePurchase, false),
+		"held":            rustoreBody("12", fakeInvoicePurchase, false),
+	} {
+		w := postAs(s, newMac(t), licensePath, req)
+		if r := licenseOf(t, w); w.Code != http.StatusOK || r.Licensed || r.Reason != "StoreUnreachable" {
+			t.Fatalf("%s: %d %s", name, w.Code, w.Body)
+		}
+	}
+	// A bare 404 from something in front of RuStore is no answer either.
+	f.mu.Lock()
+	f.bare404 = true
+	f.mu.Unlock()
+	if w := postAs(s, newMac(t), licensePath, rustoreBody("8", fakeInvoicePurchase, false)); w.Code != http.StatusOK || licenseOf(t, w).Reason != "StoreUnreachable" {
+		t.Fatalf("bare 404: %d %s", w.Code, w.Body)
 	}
 }
 
@@ -267,6 +293,10 @@ func TestRuStoreSandboxPurchasesLastAMonth(t *testing.T) {
 	if s.state.licenseOf(phone.hex()) != "" {
 		t.Fatal("a sandbox purchase lasted past its month")
 	}
+	// Sent after that, it is refused, not answered as if it were still being checked.
+	if w := postAs(s, phone, licensePath, rustoreBody("77", fakeInvoicePurchase, true)); w.Code != http.StatusBadRequest {
+		t.Fatalf("an ended sandbox purchase: %d %s", w.Code, w.Body)
+	}
 	// A real purchase with the same invoice number is a license of its own, for good.
 	f.put("77", false, invoice("77", "CONFIRMED"))
 	buyer := newMac(t)
@@ -320,7 +350,7 @@ func TestARuStoreRefundEndsTheLicense(t *testing.T) {
 	if _, again := f.counts(); again != asks {
 		t.Fatal("RuStore asked about a refund it told of already")
 	}
-	// Sent by a phone while being refunded: it ends then too.
+	// Sent by a phone while being refunded: it ends then too (REVERSED would as well).
 	f.put("56", false, invoice("56", "REFUNDING"))
 	c.noteChecked("rustore-56", "", false)
 	if w := postAs(s, other, licensePath, rustoreBody("56", fakeInvoicePurchase, false)); w.Code != http.StatusBadRequest || s.state.licenseOf(other.hex()) != "" {

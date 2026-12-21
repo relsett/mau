@@ -180,24 +180,11 @@ private fun MauRelaySection(model: AppModel) {
     val price by model.licensePrice.collectAsState()
     val busy by model.purchaseBusy.collectAsState()
     val dark = isSystemInDarkTheme()
-    val scope = rememberCoroutineScope()
     var failure by remember { mutableStateOf<Int?>(null) }
     var nothingToRestore by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         model.refreshLicense()
         model.loadLicensePrice()
-    }
-    fun run(failed: Int, action: suspend () -> Unit) {
-        if (busy) return
-        scope.launch {
-            try {
-                action()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                failure = failed
-            }
-        }
     }
     if (failure != null) {
         AlertDialog(
@@ -228,11 +215,11 @@ private fun MauRelaySection(model: AppModel) {
         if (phase != RelayStanding.Licensed && price != null) {
             Divider()
             SettingRow(stringResource(R.string.relay_buy), Modifier.testTag("relay-buy"), value = price, color = LocalPalette.current.accent, onClick = {
-                run(R.string.cant_buy) { model.buyLicense(dark) }
+                if (!busy) model.buyLicense(dark) { r -> if (r.isFailure) failure = R.string.cant_buy }
             })
             Divider()
             SettingRow(stringResource(R.string.relay_restore), Modifier.testTag("relay-restore"), color = LocalPalette.current.accent, onClick = {
-                run(R.string.cant_restore) { if (!model.restoreLicense()) nothingToRestore = true }
+                if (!busy) model.restoreLicense { r -> r.onSuccess { if (!it) nothingToRestore = true }.onFailure { failure = R.string.cant_restore } }
             })
         }
         if (phase == RelayStanding.Over) {

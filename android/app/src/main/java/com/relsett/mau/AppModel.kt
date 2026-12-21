@@ -662,8 +662,9 @@ class AppModel(
             when {
                 // Refused for good (not paid, refunded): not sent again; Restore can bring it back.
                 !answer.licensed && answer.reason == REFUSED -> prefs.rustorePurchase = ""
-                // Not checked yet (RuStore out of the server's reach, a server from before): it goes again.
-                !answer.licensed && (answer.reason == null || answer.reason == NOT_CHECKED) -> return answer
+                // Not checked yet (RuStore out of the server's reach, the payment not through): it goes again.
+                !answer.licensed && answer.reason == NOT_CHECKED -> return answer
+                // A server from before reads no purchase: kept, sent again, but no longer shown as bought.
             }
             prefs.rustorePurchaseUnsent = false
             _purchaseUnsent.value = false
@@ -684,6 +685,28 @@ class AppModel(
                 null
             }
         }
+    }
+
+    /**
+     * Buys the license in the store and hands it to the server, in the model's scope: a screen
+     * that goes meanwhile (turned, left) must not lose a paid purchase. `done` gets true when
+     * bought, false when the payment was closed, or the failure.
+     */
+    fun buyLicense(dark: Boolean, done: (Result<Boolean>) -> Unit) {
+        scope.launch { done(runCatchingOf { buyLicense(dark) }) }
+    }
+
+    /** `restoreLicense` in the model's scope; `done` gets false when there was nothing to restore. */
+    fun restoreLicense(done: (Result<Boolean>) -> Unit) {
+        scope.launch { done(runCatchingOf { restoreLicense() }) }
+    }
+
+    private suspend fun runCatchingOf(block: suspend () -> Boolean): Result<Boolean> = try {
+        Result.success(block())
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
     }
 
     /**

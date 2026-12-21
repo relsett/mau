@@ -609,6 +609,14 @@ func (st *store) hasLicense(id string) bool {
 	return st.data.Licenses[id] != nil
 }
 
+// holds: whether license id is there and has not ended.
+func (st *store) holds(id string) bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	lic := st.data.Licenses[id]
+	return lic != nil && (lic.Until == 0 || now().Unix() < lic.Until)
+}
+
 // addLicense keeps a verified purchase (once; later ones of the same purchase change nothing).
 // One from a sandbox (Apple's, RuStore's) lasts `sandbox` from its purchase.
 func (st *store) addLicense(id string, tx *storeTransaction, sandbox time.Duration) {

@@ -111,9 +111,17 @@ type rustoreInvoice struct {
 	} `json:"order"`
 }
 
+// refunded: the money went back (or is going back): the license ends. REVERSED is a hold
+// released, which a one-step purchase never is; taken as a refund all the same.
 func (inv *rustoreInvoice) refunded() bool {
 	s := strings.ToUpper(inv.Status)
-	return s == "REFUNDED" || s == "REFUNDING"
+	return s == "REFUNDED" || s == "REFUNDING" || s == "REVERSED"
+}
+
+// failed: never paid and never will be (cancelled, refused by the bank, timed out).
+func (inv *rustoreInvoice) failed() bool {
+	s := strings.ToUpper(inv.Status)
+	return s == "CANCELLED" || s == "REJECTED" || s == "EXPIRED"
 }
 
 // paid: when it was paid (unix), or when the invoice was made if RuStore does not say.
@@ -265,7 +273,8 @@ func (r *rustoreClient) invoice(id string, sandbox bool) (*rustoreInvoice, error
 		resp.Body.Close()
 		code := strings.ToUpper(a.Code)
 		switch {
-		case resp.StatusCode == http.StatusNotFound || code == "NOT_FOUND":
+		case code == "NOT_FOUND":
+			// RuStore's own word (a bare 404 from something in front of it is no answer).
 			return nil, nil
 		case (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) && try == 0:
 			// The token may have ended early: once more with a new one.
@@ -329,6 +338,9 @@ func (s *server) takeRuStore(p *rustorePurchase, who caller) (string, error) {
 			return "", errors.New("purchase refunded")
 		}
 		if s.state.hasLicense(id) {
+			if !s.state.holds(id) {
+				return "", errors.New("purchase ended")
+			}
 			return id, nil
 		}
 	}
@@ -341,7 +353,9 @@ func (s *server) takeRuStore(p *rustorePurchase, who caller) (string, error) {
 	}
 	switch {
 	case inv == nil:
-		return "", errors.New("no such invoice")
+		// Right after the payment RuStore's API may not know the invoice yet: asked again
+		// later, not refused (a made-up number only costs its sender's asks).
+		return "", fmt.Errorf("%w: invoice not found (yet)", errStoreUnreachable)
 	case inv.AppID.String() != s.rustore.app:
 		return "", fmt.Errorf("invoice of app %s", inv.AppID)
 	case !strings.EqualFold(inv.PurchaseID, p.Purchase):
@@ -354,8 +368,11 @@ func (s *server) takeRuStore(p *rustorePurchase, who caller) (string, error) {
 			log.Printf("license …%s refunded: %d device(s) left it", last4(id), n)
 		}
 		return "", errors.New("purchase refunded")
-	case !strings.EqualFold(inv.Status, "CONFIRMED"):
+	case inv.failed():
 		return "", fmt.Errorf("invoice %s", inv.Status)
+	case !strings.EqualFold(inv.Status, "CONFIRMED"):
+		// Still being paid (created, processing, held): asked again later.
+		return "", fmt.Errorf("%w: invoice %s", errStoreUnreachable, inv.Status)
 	}
 	// RuStore says it is paid now: a refund noted before did not go through.
 	if s.state.revoked(id) != 0 {
@@ -368,6 +385,10 @@ func (s *server) takeRuStore(p *rustorePurchase, who caller) (string, error) {
 	}
 	s.state.addLicense(id, &storeTransaction{ProductID: s.product, Environment: env, PurchaseDate: inv.paid() * 1000}, sandboxLicense)
 	s.rustore.noteChecked(id, p.Purchase, false)
+	if !s.state.holds(id) {
+		// A sandbox purchase past its month.
+		return "", errors.New("purchase ended")
+	}
 	return id, nil
 }
 
