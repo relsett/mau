@@ -1114,8 +1114,10 @@ final class RecentOrderTests: XCTestCase {
     func testSeenKeptByTheComputer() async {
         let list = SessionList()
         list.keepsSeen = { _ in true }
-        var told: [(String, Int64)] = []
-        list.tellSeen = { id, ms in told.append((id, ms)); return true }
+        @MainActor final class Computer { var told: [Int64] = []; var hears = true }
+        let computer = Computer()
+        list.tellSeen = { _, ms, _ in computer.told.append(ms); return computer.hears }
+        func settle() async { for _ in 0..<20 { await Task.yield() } }
         func reply(_ id: String, _ ms: Int64, seen: Int64 = 0) -> SessionInfo {
             var s = at(id, ms, .idle)
             s.lastReplyMs = ms
@@ -1125,13 +1127,31 @@ final class RecentOrderTests: XCTestCase {
         list.set([reply("new", 100), reply("elsewhere", 100, seen: 100)], visible: nil)
         XCTAssertTrue(list.isUnread(list.info("new")!), "nobody has read it")
         XCTAssertFalse(list.isUnread(list.info("elsewhere")!), "read on another phone or the Mac")
+        // Read here: at once, before the computer says so, and the computer hears it once.
         list.markSeen("new")
-        XCTAssertFalse(list.isUnread(list.info("new")!), "read here before the computer says so")
         list.markSeen("new")
-        list.set([reply("new", 100, seen: 100)], visible: "new")
-        for _ in 0..<20 where told.isEmpty { await Task.yield() }
-        XCTAssertEqual(told.map(\.0), ["new"])
-        XCTAssertEqual(told.first?.1, 100)
+        XCTAssertFalse(list.isUnread(list.info("new")!))
+        await settle()
+        XCTAssertEqual(computer.told, [100])
+        // Not heard (the link was down): told again with the next list, the chat closed or not.
+        computer.hears = false
+        list.set([reply("new", 200)], visible: "new")
+        await settle()
+        computer.hears = true
+        list.set([reply("new", 200)], visible: nil)
+        await settle()
+        XCTAssertEqual(computer.told, [100, 200, 200])
+        // Heard: nothing more to tell.
+        list.set([reply("new", 200, seen: 200)], visible: nil)
+        list.set([reply("new", 200, seen: 200)], visible: nil)
+        await settle()
+        XCTAssertEqual(computer.told.count, 3)
+        // A chat left open on a locked phone is not being read.
+        list.inFront = false
+        list.set([reply("new", 300, seen: 200)], visible: "new")
+        await settle()
+        XCTAssertTrue(list.isUnread(list.info("new")!))
+        XCTAssertEqual(computer.told.count, 3)
         // A computer from before keeps nothing: the phone's own marks, as they were.
         let old = SessionList()
         old.set([reply("first", 100)], visible: nil)

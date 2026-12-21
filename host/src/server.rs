@@ -583,8 +583,8 @@ async fn one_reply(server: &Server, phone: &str, req: Request, recv: &mut RecvSt
             to_reply(answer_form(server, &id, &answers, request_id.as_deref()).await)
         }
         Request::Rename { id, title } => to_reply(rename(server, &id, &title).await),
-        Request::Seen { id, ms } => {
-            server.reg.seen_on_phone(&id, ms);
+        Request::Seen { id, ms, instance } => {
+            server.reg.seen_on_phone(&id, ms, instance.as_deref());
             Reply::Ok
         }
         Request::Close { id } => to_reply(async { server.reg.backends.close(&session(server, &id)?).await }.await),
