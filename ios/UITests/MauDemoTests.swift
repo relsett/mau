@@ -112,9 +112,9 @@ final class MauDemoTests: XCTestCase {
         let row = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier == 'session-row' AND label CONTAINS 'Release notes'"))
             .firstMatch
-        XCTAssertTrue(app.buttons["tab-herdr"].waitForExistence(timeout: 10))
-        app.buttons["tab-herdr"].tap()
-        // Further down the list, in its space.
+        // Further down Recent, whichever tab the last run left picked.
+        XCTAssertTrue(app.buttons["tab-recent"].waitForExistence(timeout: 10))
+        app.buttons["tab-recent"].tap()
         for _ in 0..<4 where !row.isHittable { app.swipeUp() }
         XCTAssertTrue(row.waitForExistence(timeout: 5))
         row.tap()
@@ -158,8 +158,8 @@ final class MauDemoTests: XCTestCase {
         let row = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier == 'session-row' AND label CONTAINS 'Release notes'"))
             .firstMatch
-        XCTAssertTrue(app.buttons["tab-herdr"].waitForExistence(timeout: 10))
-        app.buttons["tab-herdr"].tap()
+        XCTAssertTrue(app.buttons["tab-recent"].waitForExistence(timeout: 10))
+        app.buttons["tab-recent"].tap()
         for _ in 0..<4 where !row.isHittable { app.swipeUp() }
         XCTAssertTrue(row.waitForExistence(timeout: 5))
         row.tap()
@@ -217,8 +217,8 @@ final class MauDemoTests: XCTestCase {
         let row = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier == 'session-row' AND label CONTAINS 'Release notes'"))
             .firstMatch
-        XCTAssertTrue(app.buttons["tab-herdr"].waitForExistence(timeout: 10))
-        app.buttons["tab-herdr"].tap()
+        XCTAssertTrue(app.buttons["tab-recent"].waitForExistence(timeout: 10))
+        app.buttons["tab-recent"].tap()
         for _ in 0..<4 where !row.isHittable { app.swipeUp() }
         XCTAssertTrue(row.waitForExistence(timeout: 5))
         row.tap()
@@ -430,9 +430,9 @@ final class MauDemoTests: XCTestCase {
         for _ in 0..<3 where !tmux.isHittable { strip.swipeLeft() }
         XCTAssertTrue(tmux.isHittable, "tmux tab never scrolled into reach")
         tmux.tap()
-        let disk = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "identifier == 'session-row' AND label CONTAINS 'Disk usage'")).firstMatch
-        XCTAssertTrue(disk.waitForExistence(timeout: 5), "tmux tab did not open")
+        let ops = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == 'workspace' AND label CONTAINS 'ops'")).firstMatch
+        XCTAssertTrue(ops.waitForExistence(timeout: 5), "tmux tab did not open")
         keep("many-tabs-tmux")
 
         let recent = app.buttons["tab-recent"]
@@ -834,6 +834,10 @@ final class MauDemoTests: XCTestCase {
         let labels = app.descendants(matching: .any).matching(identifier: "session-row").allElementsBoundByIndex.map(\.label)
         XCTAssertTrue(created.waitForExistence(timeout: 5), "the new session is not listed: \(labels)")
         app.buttons["tab-codex-app"].tap()
+        // Its workspace, then the session in it.
+        let workspace = app.descendants(matching: .any).matching(identifier: "workspace").firstMatch
+        XCTAssertTrue(workspace.waitForExistence(timeout: 5), "no workspace under the Codex app holder")
+        workspace.tap()
         let holderRow = app.descendants(matching: .any).matching(identifier: "session-row").firstMatch
         XCTAssertTrue(holderRow.waitForExistence(timeout: 5), "the new session is not under the Codex app holder")
         XCTAssertTrue(holderRow.label.contains("Codex"), "wrong holder row: \(holderRow.label)")
