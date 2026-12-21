@@ -298,12 +298,12 @@ step passed in the run before.
 Listed in the `regression` skill: the first fails on old commits too, the second is flaky
 when the Mac is busy (run it alone before calling it a failure).
 
-### `test23_newsAtTheEndFollows` fails in the whole `MauUITests` run
-"news 1 did not come into view (to-bottom shown: false)": the chat does not follow the first new
-message when the suite runs from the start. Alone, or after `test22` only, it passes. Fails on
-develop as well (bf72b9d), so a test before it leaves the chat in a state it does not expect.
+### `test37_dozingCatMovesInRecent` fails in its tmux round
+"no row titled Fake session": after the two rounds in Recent, the tmux tab shows no row for the
+fake session (a holder's tab keeps quiet sessions a screen deeper, in their workspace). Fails
+alone as well, so it is the test or the tab, not an earlier test.
 - Seen: simulator, 2026-12-21.
-- Code: `ios/UITests/MauUITests.swift` (`test23_newsAtTheEndFollows`).
+- Code: `ios/UITests/MauUITests.swift` (`test37_dozingCatMovesInRecent`).
 
 ### `e2e_tmux_fake_agent` can time out on "new session ready"
 Run with the other e2e tests (`cargo test -p mau-host e2e`), the session it starts once did not
