@@ -403,11 +403,20 @@ impl Registry {
             let map = keys.iter().map(|(k, pid)| (k.clone(), (*pid, links.remove(k)))).collect();
             ids.daemon_links = (generation, map);
         }
-        for (i, _) in &clients {
+        for (i, pid) in &clients {
             let s = &mut found[*i].0;
             match ids.daemon_links.1.get(&s.info.id).and_then(|(_, t)| t.clone()) {
                 Some(t) => s.transcript = Some((t.path, Kind::Codex)),
                 None => {
+                    // Resumed, but not among the server's threads: its rollout by the id its
+                    // command line names (`codex_daemon::unlisted_resume`).
+                    let args: Vec<&str> = procs.iter().find(|p| p.pid == *pid).map(|p| p.args.split_whitespace().collect()).unwrap_or_default();
+                    if let Some(id) = crate::codex_daemon::unlisted_resume(&args, &threads)
+                        && let Some(path) = ids.codex_file(&id).await
+                    {
+                        s.transcript = Some((path, Kind::Codex));
+                        continue;
+                    }
                     if ids.said.insert(format!("unlinked:{}", s.info.id)) {
                         eprintln!("codex: no thread of Codex's shared server matches {} yet", s.info.id);
                     }
