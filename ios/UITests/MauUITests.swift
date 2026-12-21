@@ -421,7 +421,8 @@ final class MauUITests: XCTestCase {
     func test18_recap() {
         openFakeSession()
         send("recap")
-        let card = element("recap")
+        // The card, not your message "recap": a query by identifier also matches a label.
+        let card = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'recap'")).firstMatch
         XCTAssertTrue(card.waitForExistence(timeout: long), "no recap card")
         let filled = expectation(for: NSPredicate(format: "label CONTAINS %@", "the login test is fixed"), evaluatedWith: card)
         XCTAssertEqual(XCTWaiter.wait(for: [filled], timeout: 5), .completed, "recap: \(card.label)")
@@ -536,6 +537,9 @@ final class MauUITests: XCTestCase {
     /// Resting at the end: each new message comes into view by itself.
     func test23_newsAtTheEndFollows() {
         openFakeSession()
+        // A message the chat never showed stays under everything newer, and with the keyboard
+        // up it leaves the news little room: none may be left by a test before.
+        XCTAssertFalse(element("outbox-failed").exists, "an unsent message from an earlier test at the chat's end")
         let tag = "end-" + String(UUID().uuidString.prefix(6)).lowercased()
         send("drip 4 \(tag)")
         for i in 1...4 {
@@ -966,10 +970,25 @@ final class MauUITests: XCTestCase {
             let button = element(tab)
             XCTAssertTrue(button.waitForExistence(timeout: long), "no \(tab)")
             button.tap()
+            // A holder's tab keeps a quiet session in its workspace: open it from there, and
+            // come back to the tab, where the working one shows on top.
+            // The fake session's own: tmux's session "fake" (scripts/test-ios), maybe below the fold.
+            let workspace = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier == 'workspace' AND label CONTAINS 'fake'")).firstMatch
+            let inWorkspace = tab != "tab-recent"
+            if inWorkspace {
+                for _ in 0..<5 where !(workspace.exists && workspace.isHittable) { app.swipeUp() }
+                XCTAssertTrue(workspace.waitForExistence(timeout: long), "no workspace \"fake\" in \(tab)")
+                workspace.tap()
+            }
             openFakeSession()
             send("work 4")
             XCTAssertTrue(element("working").waitForExistence(timeout: long))
             app.navigationBars.buttons.element(boundBy: 0).tap()
+            if inWorkspace {
+                app.navigationBars.buttons.element(boundBy: 0).tap()
+                XCTAssertTrue(button.waitForExistence(timeout: 10), "not back on \(tab)")
+            }
             if away {
                 sleep(1)
                 XCUIDevice.shared.press(.home)
