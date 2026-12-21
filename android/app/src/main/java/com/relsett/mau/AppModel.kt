@@ -659,6 +659,12 @@ class AppModel(
         }
         _license.value = answer
         if (purchase != null && KeptPurchase.decode(prefs.rustorePurchase) == purchase) {
+            when {
+                // Refused for good (not paid, refunded): not sent again; Restore can bring it back.
+                !answer.licensed && answer.reason == REFUSED -> prefs.rustorePurchase = ""
+                // Not checked yet (RuStore out of the server's reach, a server from before): it goes again.
+                !answer.licensed && (answer.reason == null || answer.reason == NOT_CHECKED) -> return answer
+            }
             prefs.rustorePurchaseUnsent = false
             _purchaseUnsent.value = false
         }
@@ -718,7 +724,7 @@ class AppModel(
         }
         val answer = askLicense(p) ?: return
         licenseAsked = System.currentTimeMillis()
-        if (!answer.licensed) throw PurchaseRefused()
+        if (!answer.licensed && answer.reason != null && answer.reason != NOT_CHECKED) throw PurchaseRefused()
     }
 
     /**
@@ -1365,6 +1371,9 @@ class AppModel(
 
         /** How often the phone asks where it stands with our relays. */
         const val LICENSE_EVERY_MS = 3_600_000L
+        /** The server's reasons for a purchase (push/license.go, push/rustore.go): refused, or not checked yet. */
+        private const val REFUSED = "BadTransaction"
+        private const val NOT_CHECKED = "StoreUnreachable"
 
         /** The demo's second computer (MAU_DEMO_HOSTS): a code nobody has. */
         const val DEMO_HOST_TICKET = "mau1:5e7e5e7e5e7e5e7e" + "000000000000000000000000000000000000000000000000"

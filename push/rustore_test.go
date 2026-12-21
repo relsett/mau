@@ -219,7 +219,8 @@ func TestRuStoreUnreachableIsNotARefusal(t *testing.T) {
 	s, _, _ := setup(t)
 	phone := newMac(t)
 	req := rustoreBody("9", fakeInvoicePurchase, false)
-	if w := postAs(s, phone, licensePath, req); w.Code != http.StatusServiceUnavailable || licenseOf(t, w).Reason != "StoreUnreachable" {
+	// The rest of the request is answered all the same: where the phone stands.
+	if w := postAs(s, phone, licensePath, req); w.Code != http.StatusOK || licenseOf(t, w).Reason != "StoreUnreachable" || licenseOf(t, w).Licensed {
 		t.Fatalf("no key: %d %s", w.Code, w.Body)
 	}
 	f, c := newFakeRuStore(t)
@@ -228,7 +229,7 @@ func TestRuStoreUnreachableIsNotARefusal(t *testing.T) {
 	f.mu.Lock()
 	f.down = true
 	f.mu.Unlock()
-	if w := postAs(s, phone, licensePath, req); w.Code != http.StatusServiceUnavailable {
+	if w := postAs(s, phone, licensePath, req); w.Code != http.StatusOK || licenseOf(t, w).Reason != "StoreUnreachable" {
 		t.Fatalf("RuStore down: %d %s", w.Code, w.Body)
 	}
 	f.mu.Lock()
@@ -265,6 +266,20 @@ func TestRuStoreSandboxPurchasesLastAMonth(t *testing.T) {
 	now = func() time.Time { return paid.Add(sandboxLicense + time.Hour) }
 	if s.state.licenseOf(phone.hex()) != "" {
 		t.Fatal("a sandbox purchase lasted past its month")
+	}
+	// A real purchase with the same invoice number is a license of its own, for good.
+	f.put("77", false, invoice("77", "CONFIRMED"))
+	buyer := newMac(t)
+	if r := licenseOf(t, postAs(s, buyer, licensePath, rustoreBody("77", fakeInvoicePurchase, false))); !r.Licensed || r.Until != 0 {
+		t.Fatalf("the real purchase after a test one: %+v", r)
+	}
+	if s.state.licenseOf(buyer.hex()) != "rustore-77" || s.state.data.Licenses["rustore-sandbox-77"] == nil {
+		t.Fatalf("licenses: %v", s.state.data.Licenses)
+	}
+	// The daily check asks each where it was bought.
+	f.put("77", true, invoice("77", "REFUNDED"))
+	if n := s.recheckRuStore(0); n != 1 || s.state.licenseOf(buyer.hex()) == "" {
+		t.Fatalf("the test purchase's refund: %d ended, buyer under %q", n, s.state.licenseOf(buyer.hex()))
 	}
 }
 

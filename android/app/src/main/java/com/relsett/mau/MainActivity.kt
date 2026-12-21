@@ -34,7 +34,7 @@ class MainActivity : ComponentActivity() {
         }
         if (savedInstanceState == null) {
             openFromNotification(intent)
-            RuStore.proceed(this, intent, dark())
+            RuStore.proceed(intent, dark())
         }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -51,7 +51,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         // Not kept as the activity's intent: a screen made again later is the one launched, not the notification's.
         openFromNotification(intent)
-        RuStore.proceed(this, intent, dark())
+        RuStore.proceed(intent, dark())
     }
 
     private fun dark() = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES

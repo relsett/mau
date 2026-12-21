@@ -44,6 +44,8 @@ const (
 	// A license bought in RuStore is kept under its invoice id with this before it, so it never
 	// meets an App Store transaction id or a grant.
 	rustorePrefix = "rustore-"
+	// …and this after it for a sandbox (test) purchase.
+	rustoreSandboxMark = "sandbox-"
 	// Its env: lifetime like the App Store's "Production"; a sandbox one lasts sandboxLicense.
 	rustoreEnv        = "RuStore"
 	rustoreSandboxEnv = "RuStoreSandbox"
@@ -57,7 +59,7 @@ const (
 )
 
 // errStoreUnreachable: RuStore did not answer (or not as it should): the purchase is neither
-// taken nor refused, and the phone tries again later.
+// taken nor refused (the answer says "StoreUnreachable"), and the phone sends it again later.
 var errStoreUnreachable = errors.New("RuStore unreachable")
 
 // rustorePurchase is what the phone sends of a RuStore purchase (ProductPurchaseResult).
@@ -84,7 +86,14 @@ func (p *rustorePurchase) valid() bool {
 	return true
 }
 
-func (p *rustorePurchase) license() string { return rustorePrefix + p.Invoice }
+// license: the id it is kept under. Sandbox invoices are numbered apart from real ones, so
+// theirs is marked: a real purchase never meets a test one with the same number.
+func (p *rustorePurchase) license() string {
+	if p.Sandbox {
+		return rustorePrefix + rustoreSandboxMark + p.Invoice
+	}
+	return rustorePrefix + p.Invoice
+}
 
 // rustoreInvoice is what we read of RuStore's answer about an invoice.
 type rustoreInvoice struct {
@@ -362,12 +371,14 @@ func (s *server) takeRuStore(p *rustorePurchase, who caller) (string, error) {
 	return id, nil
 }
 
-// rustoreLoop asks RuStore about every license bought there once a day, so a refund ends its
-// license even if no phone sends the purchase again.
+// rustoreLoop asks RuStore about every license bought there soon after the start and then once
+// a day, so a refund ends its license even if no phone sends the purchase again (and a server
+// restarted more often than daily still checks).
 func (s *server) rustoreLoop() {
+	time.Sleep(5 * time.Minute)
 	for {
-		time.Sleep(rustoreRecheck)
 		s.recheckRuStore(time.Second)
+		time.Sleep(rustoreRecheck)
 	}
 }
 
@@ -379,7 +390,8 @@ func (s *server) recheckRuStore(pause time.Duration) int {
 		if !ok {
 			continue
 		}
-		inv, err := s.rustore.invoice(invoice, lic.Env == rustoreSandboxEnv)
+		invoice, sandbox := strings.CutPrefix(invoice, rustoreSandboxMark)
+		inv, err := s.rustore.invoice(invoice, sandbox)
 		if err != nil {
 			log.Printf("license …%s: %v", last4(lic.ID), err)
 		} else if inv != nil && inv.refunded() {
