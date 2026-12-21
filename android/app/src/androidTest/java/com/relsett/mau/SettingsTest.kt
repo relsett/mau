@@ -15,6 +15,7 @@ import androidx.test.rule.GrantPermissionRule
 import com.relsett.mau.Ui.tag
 import com.relsett.mau.Ui.waitFor
 import com.relsett.mau.Ui.waitForText
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -24,6 +25,8 @@ import org.junit.runner.RunWith
 class SettingsTest {
     @get:Rule val compose = createEmptyComposeRule()
     @get:Rule val camera: GrantPermissionRule = GrantPermissionRule.grant(Manifest.permission.CAMERA)
+
+    @Before fun fresh() = Ui.freshList()
 
     private fun openSettings() {
         compose.waitFor("menu")

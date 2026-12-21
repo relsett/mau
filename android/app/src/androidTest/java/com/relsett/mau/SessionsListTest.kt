@@ -32,7 +32,6 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.relsett.mau.Ui.tag
 import com.relsett.mau.Ui.waitFor
 import com.relsett.mau.Ui.waitForText
-import com.relsett.mau.ui.ListPrefs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -52,7 +51,7 @@ class SessionsListTest {
 
     /** Every test starts on Recent, every computer. */
     @Before fun fresh() {
-        Ui.context.getSharedPreferences(ListPrefs.DEMO_FILE, 0).edit().clear().commit()
+        Ui.freshList()
     }
 
     private fun rows() = compose.onAllNodes(hasTestTag("session-row"), useUnmergedTree = true).fetchSemanticsNodes().size
@@ -231,6 +230,23 @@ class SessionsListTest {
             scrollTo(row("Pairing QR one-time secret"))
             compose.tag("back").performClick()
             compose.waitFor("workspace", "Mau")
+        }
+    }
+
+    /** A workspace whose last session closes elsewhere closes too, back to the holder's tab. */
+    @Test fun workspaceGoneGoesBack() {
+        Ui.launch("MAU_DEMO" to "1").use {
+            compose.waitFor("tab-herdr")
+            compose.tag("tab-herdr").performClick()
+            val notes = hasTestTag("workspace") and says("Notes")
+            scrollTo(notes)
+            compose.onNode(notes, useUnmergedTree = true).performClick()
+            compose.waitFor("session-row", "Trip packing list")
+            Ui.model("MAU_DEMO" to "1") { m ->
+                m.list.sessions.value.filter { it.cwd == "/Users/me/notes" }.forEach { m.list.remove(it.id) }
+            }
+            compose.waitFor("tab-herdr")
+            compose.onAllNodes(hasTestTag("workspace") and says("Notes"), useUnmergedTree = true).assertCountEquals(0)
         }
     }
 
