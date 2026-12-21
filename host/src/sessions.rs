@@ -403,16 +403,22 @@ impl Registry {
             let map = keys.iter().map(|(k, pid)| (k.clone(), (*pid, links.remove(k)))).collect();
             ids.daemon_links = (generation, map);
         }
+        // Threads of the server that no pane holds: a pane that moved on in its TUI (/new) has
+        // one, and then the thread its command line resumes is no longer what it shows.
+        let held: HashSet<String> = ids.daemon_links.1.values().filter_map(|(_, t)| t.as_ref().map(|t| t.id.clone())).collect();
+        let free_cwds: HashSet<String> = threads.iter().filter(|t| !held.contains(&t.id)).map(|t| t.cwd.clone()).collect();
         for (i, pid) in &clients {
             let s = &mut found[*i].0;
             match ids.daemon_links.1.get(&s.info.id).and_then(|(_, t)| t.clone()) {
                 Some(t) => s.transcript = Some((t.path, Kind::Codex)),
                 None => {
                     // Resumed, but not among the server's threads: its rollout by the id its
-                    // command line names (`codex_daemon::unlisted_resume`).
+                    // command line names (`codex_daemon::unlisted_resume`), unless the server has
+                    // a thread in its folder that no pane holds (it may have moved on to that).
                     let args: Vec<&str> = procs.iter().find(|p| p.pid == *pid).map(|p| p.args.split_whitespace().collect()).unwrap_or_default();
-                    if let Some(id) = crate::codex_daemon::unlisted_resume(&args, &threads)
-                        && let Some(path) = ids.codex_file(&id).await
+                    if !free_cwds.contains(&s.info.cwd)
+                        && let Some(id) = crate::codex_daemon::unlisted_resume(&args, &threads)
+                        && let Some(path) = ids.resumed_codex_file(&id).await
                     {
                         s.transcript = Some((path, Kind::Codex));
                         continue;
@@ -1200,9 +1206,14 @@ impl IdCache {
     }
 
     async fn cached(&mut self, key: String, find: impl FnOnce() -> Option<PathBuf> + Send + 'static) -> Option<PathBuf> {
+        // A new session's transcript appears with its first entry: look again soon.
+        self.cached_for(key, Duration::from_secs(2), find).await
+    }
+
+    /// `cached`, a miss kept for `miss`.
+    async fn cached_for(&mut self, key: String, miss: Duration, find: impl FnOnce() -> Option<PathBuf> + Send + 'static) -> Option<PathBuf> {
         if let Some((p, t)) = self.files.get(&key)
-            // A new session's transcript appears with its first entry: look again soon.
-            && (p.is_some() || t.elapsed() < Duration::from_secs(2))
+            && (p.is_some() || t.elapsed() < miss)
         {
             return p.clone();
         }
@@ -1219,6 +1230,13 @@ impl IdCache {
     async fn codex_file(&mut self, thread: &str) -> Option<PathBuf> {
         let thread = thread.to_string();
         self.cached(format!("x:{thread}"), move || transcript::find_codex(&thread)).await
+    }
+
+    /// The rollout of a thread a pane resumes: an old one is on disk already, so a miss (an
+    /// archived or mistyped id) is looked for again only after a minute, not every scan.
+    async fn resumed_codex_file(&mut self, thread: &str) -> Option<PathBuf> {
+        let thread = thread.to_string();
+        self.cached_for(format!("x:{thread}"), Duration::from_secs(60), move || transcript::find_codex(&thread)).await
     }
 }
 
