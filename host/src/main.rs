@@ -417,12 +417,13 @@ impl Host {
     }
 
     pub async fn shutdown(&self) -> Result<()> {
+        // First: what was seen in the last seconds must not come back unread.
+        self.reg.save_seen();
         self.stopped.store(true, std::sync::atomic::Ordering::Relaxed);
         self.router.lock().await.shutdown().await?;
         if let Some(app) = &self.codex_app {
             app.detach();
         }
-        self.reg.save_seen();
         Ok(())
     }
 }
@@ -888,7 +889,12 @@ async fn serve() -> Result<()> {
         show_qr(&mau_core::ticket(endpoint.id(), &pairing::Pairing::new(dir.clone()).renew()?, relay::load(&dir).as_ref()))?;
     }
     eprintln!("serving; Ctrl-C to stop");
-    tokio::signal::ctrl_c().await?;
+    // launchd and systemd stop it with SIGTERM.
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    tokio::select! {
+        r = tokio::signal::ctrl_c() => r?,
+        _ = term.recv() => {}
+    }
     host.shutdown().await?;
     Ok(())
 }

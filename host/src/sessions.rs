@@ -1571,6 +1571,78 @@ mod tests {
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
+    /// A session in Herdr pane `pane` with Claude's `transcript`.
+    fn herdr_claude(pane: &str, transcript: &Path) -> Session {
+        Session {
+            info: SessionInfo {
+                id: format!("herdr:{pane}"),
+                backend: "herdr".into(),
+                agent: "claude".into(),
+                title: String::new(),
+                cwd: "/x".into(),
+                status: Status::Idle,
+                activity_ms: 0,
+                has_chat: true,
+                last_message_ms: 0,
+                last_reply_ms: 0,
+                seen_ms: 0,
+                group: String::new(),
+                space: None,
+                space_order: 0,
+                instance: None,
+                holder_group: None,
+            },
+            backend: Backend::Herdr,
+            pane: pane.into(),
+            tab: String::new(),
+            transcript: Some((transcript.to_path_buf(), Kind::Claude)),
+            question: None,
+            choices: vec![],
+            form: None,
+            activity: None,
+            in_front: false,
+            working_since: 0,
+            reads_screen: false,
+            root_pid: None,
+        }
+    }
+
+    /// A Claude transcript whose one reply is at `at` (RFC 3339).
+    fn claude_transcript(dir: &Path, id: &str, at: &str) -> PathBuf {
+        std::fs::create_dir_all(dir).unwrap();
+        let path = dir.join(format!("{id}.jsonl"));
+        let reply = serde_json::json!({"type":"assistant","timestamp":at,"message":{"content":[{"type":"text","text":"Done."}]}});
+        std::fs::write(&path, format!("{reply}\n")).unwrap();
+        path
+    }
+
+    #[tokio::test]
+    async fn a_mark_follows_the_conversation_not_the_pane() {
+        let dir = std::env::temp_dir().join(format!("mau-seen-pane-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let first = claude_transcript(&dir, "5e55a0e0-0000-4000-8000-00000000000a", "2026-12-01T10:00:00.000Z");
+        let second = claude_transcript(&dir, "5e55a0e0-0000-4000-8000-00000000000b", "2026-12-01T11:00:00.000Z");
+        let reg = Registry::new(Backends { tmux: Tmux { socket: None }, herdr: None, herdr_gui: None, codex_app: None });
+        let scan = |s: Session, looking: bool| {
+            let reg = reg.clone();
+            async move {
+                let mut list = [s];
+                reg.add_transcripts(&mut list, &[looking]).await;
+                let [s] = list;
+                (s.info.last_reply_ms, s.info.seen_ms)
+            }
+        };
+        let (reply, seen) = scan(herdr_claude("w1:p1", &first), true).await;
+        assert!(reply > 0 && seen == reply, "looked at");
+        // Herdr gave the pane to another conversation: its reply is not seen.
+        let (reply2, seen2) = scan(herdr_claude("w1:p1", &second), false).await;
+        assert!(reply2 > reply);
+        assert_eq!(seen2, 0);
+        // The first conversation in another pane (a restarted Herdr) keeps its mark.
+        assert_eq!(scan(herdr_claude("w2:p5", &first), false).await, (reply, reply));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn seen_marks_are_written_at_most_every_few_seconds() {
         let path = seen_file("debounce");
