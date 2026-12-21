@@ -166,19 +166,15 @@ final class MauPhoneTour: XCTestCase {
         shot("list")
         let list = app.collectionViews.firstMatch
         for i in 1...3 { list.swipeUp(); shot("list-down-\(i)") }
-        let older = element("older")
-        if older.exists { older.tap(); sleep(1); shot("older-open"); older.tap(); sleep(1) }
-        let more = element("more-sessions")
-        if more.exists { more.tap(); sleep(1); shot("more-sessions") }
         for _ in 1...5 { list.swipeDown() }
         sleep(1)
 
-        let project = element("project")
-        if project.exists {
-            project.tap(); sleep(1); shot("project-folded")
-            project.tap(); sleep(1); shot("project-unfolded")
-            project.press(forDuration: 1.0); sleep(1); shot("project-menu"); tapOutside()
-        } else { note("no project headers") }
+        // A holder's tab: its workspaces, one opened and back.
+        let workspace = element("workspace")
+        if workspace.exists {
+            workspace.tap(); sleep(1); shot("workspace")
+            app.navigationBars.buttons.element(boundBy: 0).tap(); sleep(1)
+        } else { note("no workspace rows") }
 
         let first = rows.firstMatch
         first.swipeLeft(); sleep(1); shot("row-swiped")
