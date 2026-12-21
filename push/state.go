@@ -41,7 +41,8 @@ type stateFile struct {
 	Channels map[string]*channelInfo `json:"channels"`
 	// Devices that connected to our relay, by hex endpoint id (license.go).
 	Endpoints map[string]*endpointInfo `json:"endpoints,omitempty"`
-	// Lifetime licenses by the App Store's original transaction id.
+	// Lifetime licenses by the App Store's original transaction id, RuStore's invoice id after
+	// rustorePrefix, or a grant's id.
 	Licenses map[string]*licenseInfo `json:"licenses,omitempty"`
 	// Refunded purchases (original transaction id → unix time of the refund), kept for good:
 	// the purchase's transaction from before the refund, sent again, must not bring the license
@@ -60,7 +61,8 @@ type endpointInfo struct {
 
 type licenseInfo struct {
 	Product string `json:"product"`
-	// The App Store's "Production" or "Sandbox", or grantEnv for one the owner gave.
+	// The App Store's "Production" or "Sandbox", rustoreEnv or rustoreSandboxEnv, or grantEnv
+	// for one the owner gave.
 	Env       string   `json:"env"`
 	Purchased int64    `json:"purchased"` // unix
 	Endpoints []string `json:"endpoints"`
@@ -600,8 +602,15 @@ func (st *store) licenseOf(id string) string {
 	return ""
 }
 
+// hasLicense: whether the store has license id (a purchase, a grant), held or ended.
+func (st *store) hasLicense(id string) bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.data.Licenses[id] != nil
+}
+
 // addLicense keeps a verified purchase (once; later ones of the same purchase change nothing).
-// One from Apple's sandbox lasts `sandbox` from its purchase.
+// One from a sandbox (Apple's, RuStore's) lasts `sandbox` from its purchase.
 func (st *store) addLicense(id string, tx *storeTransaction, sandbox time.Duration) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
@@ -609,7 +618,7 @@ func (st *store) addLicense(id string, tx *storeTransaction, sandbox time.Durati
 		return
 	}
 	lic := &licenseInfo{Product: tx.ProductID, Env: tx.Environment, Purchased: tx.PurchaseDate / 1000, Endpoints: []string{}}
-	if tx.Environment != "Production" {
+	if tx.Environment != "Production" && tx.Environment != rustoreEnv {
 		lic.Until = lic.Purchased + int64(sandbox/time.Second)
 	}
 	st.data.Licenses[id] = lic
