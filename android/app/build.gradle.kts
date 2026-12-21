@@ -104,6 +104,8 @@ dependencies {
     implementation("${libs.jna.get()}@aar")
     // Push: FCM. Without google-services.json it is never started (Push.start).
     implementation(libs.firebase.messaging)
+    // The relay license's purchase: RuStore's Pay SDK, started only when it is needed (RuStore).
+    implementation(libs.rustore.pay)
 
     testImplementation(libs.junit)
     testImplementation(libs.coroutines.test)

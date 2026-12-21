@@ -46,6 +46,12 @@ Copyright Google LLC
 Licensed under the Apache License, Version 2.0
 https://github.com/firebase/firebase-android-sdk
 
+RuStore Pay SDK and what it uses (RuStore SDK core, analytics, metrics, user profile, install
+identifier, imaging, reactive; OK Tracer crash reports), for the relay license's purchase
+Copyright VK / RuStore
+Used under RuStore's terms for developers
+https://www.rustore.ru/help/sdk/pay
+
 Google Play services client libraries (Base, Basement, Tasks, Cloud Messaging, Stats), which
 Firebase Cloud Messaging uses
 Copyright Google LLC

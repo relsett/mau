@@ -15,6 +15,7 @@ zxing = "3.5.3"
 junit = "4.13.2"
 json = "20240303"
 firebaseMessaging = "26.0.2"
+rustorePay = "11.3.0"
 
 [libraries]
 compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "composeBom" }
@@ -36,6 +37,7 @@ coroutines-test = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-
 json = { group = "org.json", name = "json", version.ref = "json" }
 jna = { group = "net.java.dev.jna", name = "jna", version.ref = "jna" }
 firebase-messaging = { group = "com.google.firebase", name = "firebase-messaging", version.ref = "firebaseMessaging" }
+rustore-pay = { group = "ru.rustore.sdk", name = "pay", version.ref = "rustorePay" }
 compose-ui-test-junit4 = { group = "androidx.compose.ui", name = "ui-test-junit4" }
 compose-ui-test-manifest = { group = "androidx.compose.ui", name = "ui-test-manifest" }
 androidx-test-ext-junit = { group = "androidx.test.ext", name = "junit", version.ref = "androidxTestExt" }

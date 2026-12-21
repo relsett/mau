@@ -156,11 +156,15 @@ func TestRuStorePurchaseLicensesThePhoneAndItsHosts(t *testing.T) {
 	if auths, asks := f.counts(); auths != 1 || asks != 1 {
 		t.Fatalf("RuStore asked %d times, %d tokens", asks, auths)
 	}
+	// Someone who knows only the invoice number gets nothing, even while it is kept.
+	if w := postAs(s, newMac(t), licensePath, rustoreBody("123456789", "00000000-0000-0000-0000-000000000000", false)); w.Code != http.StatusBadRequest || licenseOf(t, w).Licensed {
+		t.Fatalf("a guessed invoice: %d %s", w.Code, w.Body)
+	}
 	// A day later it asks again, with the token it has while it lasts, and a new one after.
 	t0 := time.Now()
 	now = func() time.Time { return t0.Add(rustoreRecheck + time.Minute) }
 	postAs(s, phone2, licensePath, rustoreBody("123456789", fakeInvoicePurchase, false))
-	if auths, asks := f.counts(); auths != 2 || asks != 2 {
+	if auths, asks := f.counts(); auths != 2 || asks != 3 {
 		t.Fatalf("after a day: RuStore asked %d times, %d tokens", asks, auths)
 	}
 	// A token RuStore stops taking early is asked for again, once.
@@ -291,18 +295,27 @@ func TestARuStoreRefundEndsTheLicense(t *testing.T) {
 	if s.state.revoked("rustore-55") != 1797836400 {
 		t.Fatalf("refunded at %d", s.state.revoked("rustore-55"))
 	}
-	// Sent again, it brings nothing back.
-	if w := postAs(s, phone, licensePath, rustoreBody("55", fakeInvoicePurchase, false)); w.Code != http.StatusBadRequest || licenseOf(t, w).Licensed {
-		t.Fatalf("the refunded purchase again: %d %s", w.Code, w.Body)
+	// Sent again, it brings nothing back; sent once more, RuStore is not asked again.
+	for i := 0; i < 2; i++ {
+		if w := postAs(s, phone, licensePath, rustoreBody("55", fakeInvoicePurchase, false)); w.Code != http.StatusBadRequest || licenseOf(t, w).Licensed {
+			t.Fatalf("the refunded purchase again: %d %s", w.Code, w.Body)
+		}
+	}
+	_, asks := f.counts()
+	if _, again := f.counts(); again != asks {
+		t.Fatal("RuStore asked about a refund it told of already")
 	}
 	// Sent by a phone while being refunded: it ends then too.
 	f.put("56", false, invoice("56", "REFUNDING"))
-	c.noteChecked("rustore-56", false)
+	c.noteChecked("rustore-56", "", false)
 	if w := postAs(s, other, licensePath, rustoreBody("56", fakeInvoicePurchase, false)); w.Code != http.StatusBadRequest || s.state.licenseOf(other.hex()) != "" {
 		t.Fatalf("refunding: %d %s", w.Code, w.Body)
 	}
-	// A refund that did not go through: RuStore says paid again, and it licenses again.
+	// A refund that did not go through: RuStore says paid again, and once its word on the
+	// refund is a day old, it licenses again.
 	f.put("56", false, invoice("56", "CONFIRMED"))
+	t0 := time.Now()
+	now = func() time.Time { return t0.Add(rustoreRecheck + time.Minute) }
 	if w := postAs(s, other, licensePath, rustoreBody("56", fakeInvoicePurchase, false)); w.Code != http.StatusOK || !licenseOf(t, w).Licensed {
 		t.Fatalf("after the refund failed: %d %s", w.Code, w.Body)
 	}

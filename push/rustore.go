@@ -142,9 +142,9 @@ type rustoreClient struct {
 	mu      sync.Mutex
 	token   string
 	expires time.Time
-	// When each purchase (by its license id) was last confirmed by RuStore; lost on a restart,
-	// which only means asking once more.
-	checked map[string]time.Time
+	// What RuStore last said of each purchase (by its license id); lost on a restart, which only
+	// means asking once more.
+	checked map[string]rustoreCheck
 }
 
 type rustoreKeyFile struct {
@@ -185,7 +185,7 @@ func parseRuStore(data []byte, app string, client *http.Client) (*rustoreClient,
 	if app == "" {
 		return nil, errors.New("RuStore: no app id")
 	}
-	return &rustoreClient{keyID: kf.KeyID, key: key, app: app, base: rustoreBase, client: client, checked: map[string]time.Time{}}, nil
+	return &rustoreClient{keyID: kf.KeyID, key: key, app: app, base: rustoreBase, client: client, checked: map[string]rustoreCheck{}}, nil
 }
 
 // rustoreAnswer is how RuStore's API wraps every answer.
@@ -275,21 +275,32 @@ func (r *rustoreClient) invoice(id string, sandbox bool) (*rustoreInvoice, error
 	}
 }
 
-func (r *rustoreClient) recentlyChecked(license string) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	t, ok := r.checked[license]
-	return ok && now().Sub(t) < rustoreRecheck
+// rustoreCheck: RuStore's word on a purchase, with the purchase id it was asked with (the
+// invoice id alone is a plain number anyone can send).
+type rustoreCheck struct {
+	at       time.Time
+	purchase string
+	refunded bool
 }
 
-func (r *rustoreClient) noteChecked(license string, ok bool) {
+// recent: what RuStore said of the purchase within rustoreRecheck, if it was asked with the
+// same purchase id.
+func (r *rustoreClient) recent(license, purchase string) (rustoreCheck, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if ok {
-		r.checked[license] = now()
-	} else {
+	c, ok := r.checked[license]
+	return c, ok && now().Sub(c.at) < rustoreRecheck && strings.EqualFold(c.purchase, purchase)
+}
+
+// noteChecked keeps what RuStore said; with purchase "" it forgets it, so RuStore is asked again.
+func (r *rustoreClient) noteChecked(license, purchase string, refunded bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if purchase == "" {
 		delete(r.checked, license)
+		return
 	}
+	r.checked[license] = rustoreCheck{at: now(), purchase: purchase, refunded: refunded}
 }
 
 // takeRuStore checks the phone's RuStore purchase and keeps it as a license; returns the
@@ -302,9 +313,15 @@ func (s *server) takeRuStore(p *rustorePurchase, who caller) (string, error) {
 		return "", errors.New("not a RuStore purchase")
 	}
 	id := p.license()
-	// Taken before and confirmed lately (and not refunded since): no need to ask.
-	if s.state.hasLicense(id) && s.rustore.recentlyChecked(id) {
-		return id, nil
+	// RuStore asked lately about this purchase, with this purchase id: no need to ask again. A
+	// refunded one is not asked about every time its phone sends it.
+	if c, ok := s.rustore.recent(id, p.Purchase); ok {
+		if c.refunded {
+			return "", errors.New("purchase refunded")
+		}
+		if s.state.hasLicense(id) {
+			return id, nil
+		}
 	}
 	if !s.limit.allow(append(who.perAddress("rustore-ip", 3*rustoreAsksHour, time.Hour), limit{"rustore:" + who.mac, rustoreAsksHour, time.Hour})...) {
 		return "", fmt.Errorf("%w: asked too often", errStoreUnreachable)
@@ -323,7 +340,7 @@ func (s *server) takeRuStore(p *rustorePurchase, who caller) (string, error) {
 	case inv.Order == nil || inv.Order.ItemCode != s.product:
 		return "", errors.New("invoice for another product")
 	case inv.refunded():
-		s.rustore.noteChecked(id, false)
+		s.rustore.noteChecked(id, p.Purchase, true)
 		if n := s.state.revoke(id, inv.refundedAt()); n > 0 {
 			log.Printf("license …%s refunded: %d device(s) left it", last4(id), n)
 		}
@@ -341,7 +358,7 @@ func (s *server) takeRuStore(p *rustorePurchase, who caller) (string, error) {
 		env = rustoreSandboxEnv
 	}
 	s.state.addLicense(id, &storeTransaction{ProductID: s.product, Environment: env, PurchaseDate: inv.paid() * 1000}, sandboxLicense)
-	s.rustore.noteChecked(id, true)
+	s.rustore.noteChecked(id, p.Purchase, false)
 	return id, nil
 }
 
@@ -366,7 +383,7 @@ func (s *server) recheckRuStore(pause time.Duration) int {
 		if err != nil {
 			log.Printf("license …%s: %v", last4(lic.ID), err)
 		} else if inv != nil && inv.refunded() {
-			s.rustore.noteChecked(lic.ID, false)
+			s.rustore.noteChecked(lic.ID, "", false)
 			if n := s.state.revoke(lic.ID, inv.refundedAt()); n > 0 {
 				log.Printf("license …%s refunded: %d device(s) left it", last4(lic.ID), n)
 			}
