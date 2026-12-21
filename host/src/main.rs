@@ -407,6 +407,7 @@ pub struct Host {
     router: std::sync::Arc<tokio::sync::Mutex<Router>>,
     stopped: std::sync::Arc<std::sync::atomic::AtomicBool>,
     codex_app: Option<std::sync::Arc<codex_app::CodexApp>>,
+    reg: std::sync::Arc<sessions::Registry>,
 }
 
 impl Host {
@@ -421,6 +422,7 @@ impl Host {
         if let Some(app) = &self.codex_app {
             app.detach();
         }
+        self.reg.save_seen();
         Ok(())
     }
 }
@@ -595,7 +597,7 @@ pub async fn start_on(secret: SecretKey, bind: BindIp, backends: sessions::Backe
     // The host's key also signs what it asks of the push server.
     let push_key = secret.clone();
     let codex_app = backends.codex_app.clone();
-    let reg = sessions::Registry::new(backends);
+    let reg = sessions::Registry::keeping_seen(backends, &config);
     let push = push::Push::load(push_file, pairing.clone(), reg.transcripts.clone(), Some(push_key));
     // On our relays, the server hears of its phones: a license of the host's reaches them. Not
     // from tests, whose hosts on "ours" are local relays.
@@ -728,7 +730,7 @@ pub async fn start_on(secret: SecretKey, bind: BindIp, backends: sessions::Backe
             }
         });
     }
-    Ok(Host { router, stopped, codex_app })
+    Ok(Host { router, stopped, codex_app, reg })
 }
 
 /// Watches the address the host binds: on another network (the Mac moved from one Wi-Fi to

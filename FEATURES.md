@@ -79,10 +79,10 @@ Sessions in "Waiting for you", "New replies", "Working" and "Others", skipping e
 - Tests: unit `testRecentSections`; UI `MauDemoTests.testRecentAndWorkspaces`
 
 ### Unread
-A mark on sessions with agent replies newer than your last look, here or at the Mac.
-- Code: `ios/App/SessionList.swift`, `ios/App/SessionsView.swift` (`SessionCard`), `host/src/sessions.rs` (`seen_ms`)
+A mark on sessions with agent replies newer than your last look, here or at the Mac. What was seen at the Mac is kept per conversation (its transcript; pane ids are given out again) in the host's `seen.json`, so a restarted host does not turn read sessions unread; a mark never goes back, is written at most every 5 s and when the host stops, and is forgotten 30 days after its conversation was last listed (2000 at most).
+- Code: `ios/App/SessionList.swift`, `ios/App/SessionsView.swift` (`SessionCard`), `host/src/sessions.rs` (`seen_ms`, `SeenMarks`)
 - Protocol: `SessionInfo.last_reply_ms`, `seen_ms`
-- Tests: UI `test10_unreadMark`
+- Tests: sessions.rs `seen_marks_outlive_the_host_and_never_go_back`, `seen_marks_are_written_at_most_every_few_seconds`, `a_broken_seen_file_starts_empty`, `seen_marks_of_conversations_long_gone_are_forgotten`; UI `test10_unreadMark`
 
 ### Account limits line
 Subscription limits (5h/7d) at the top of the list once one passes 75%, in words: "Codex has used 88% of the weekly limit · resets Mon 9:02 PM" (`LimitName.phrase`).
@@ -394,8 +394,8 @@ mau-host on a Linux server (agents that keep running while the Mac sleeps): syst
 - Tests: service.rs `unit_runs_the_binary_with_the_agents_path`, `unit_paths_stay_one_value`; sessions.rs `codex_thread_is_its_oldest_open_rollout`; the host's unit tests pass on Linux too (`cargo test -p mau-host -- --skip e2e::` there)
 
 ### Config folder & privacy
-Everything under ~/.config/mau, 0700/0600, cross-process lock on phones.json.
-- Code: `host/src/paths.rs`, `host/src/pairing.rs`
+Everything under ~/.config/mau, 0700/0600, cross-process lock on phones.json. seen.json holds only conversation ids and times (see Unread).
+- Code: `host/src/paths.rs`, `host/src/pairing.rs`, `host/src/sessions.rs` (`SeenMarks`)
 - Flag: `MAU_CONFIG_DIR`
 - Tests: paths.rs `private_files_and_folders`; pairing.rs `another_process_waits_for_the_lock`; server.rs `the_first_frame_is_small`
 

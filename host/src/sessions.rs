@@ -180,6 +180,8 @@ pub struct Registry {
     herdr_gui_misses: AtomicU32,
     /// Herdr tabs a name failed to move to: not tried again every second.
     rename_failed: std::sync::Mutex<HashSet<String>>,
+    /// Up to when each conversation's replies were seen, kept across restarts.
+    seen: std::sync::Mutex<SeenMarks>,
 }
 
 fn names_file() -> PathBuf {
@@ -216,7 +218,17 @@ fn name_key(s: &Session) -> String {
 }
 
 impl Registry {
+    /// Seen marks live in memory only: for `mau list` and the like, which must not write them.
     pub fn new(backends: Backends) -> Arc<Self> {
+        Self::with_seen(backends, SeenMarks::load(None))
+    }
+
+    /// The host's own registry: what was seen is kept in `config`/seen.json.
+    pub fn keeping_seen(backends: Backends, config: &Path) -> Arc<Self> {
+        Self::with_seen(backends, SeenMarks::load(Some(config.join(SEEN_FILE))))
+    }
+
+    fn with_seen(backends: Backends, seen: SeenMarks) -> Arc<Self> {
         let names = std::fs::read(names_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         Arc::new(Registry {
             backends,
@@ -227,7 +239,13 @@ impl Registry {
             herdr_misses: AtomicU32::new(0),
             herdr_gui_misses: AtomicU32::new(0),
             rename_failed: Default::default(),
+            seen: std::sync::Mutex::new(seen),
         })
+    }
+
+    /// Writes the seen marks now if any moved (the host is stopping).
+    pub fn save_seen(&self) {
+        self.seen.lock().unwrap().save();
     }
 
     /// Your own name for a session; empty goes back to the agent's title.
@@ -306,6 +324,7 @@ impl Registry {
                 self.list.send_replace(new);
             }
             self.scanned.send_if_modified(|done| !std::mem::replace(done, true));
+            self.seen.lock().unwrap().save_due();
             tokio::time::sleep(Duration::from_millis(1000).saturating_sub(started.elapsed())).await;
         }
     }
@@ -335,7 +354,7 @@ impl Registry {
             );
         }
         let (mut out, looking): (Vec<Session>, Vec<bool>) = found.into_iter().unzip();
-        self.add_transcripts(&mut out, &looking, ids).await;
+        self.add_transcripts(&mut out, &looking).await;
         ids.prune(&out, &pids);
         out
     }
@@ -538,7 +557,7 @@ impl Registry {
     /// Claude waits on. The transcript is the authority on that form: the screen of a form of
     /// several questions reads as neither a prompt nor a question, and Herdr may call it
     /// working. The files are read in parallel, off the async runtime.
-    async fn add_transcripts(&self, out: &mut [Session], looking: &[bool], ids: &mut IdCache) {
+    async fn add_transcripts(&self, out: &mut [Session], looking: &[bool]) {
         let reads: Vec<_> = out
             .iter()
             .map(|s| {
@@ -592,12 +611,9 @@ impl Registry {
                 s.info.status = crate::hooks::herdr_status(s.info.status, crate::hooks::read(&id).as_ref(), interrupted, now_ms());
             }
             (s.info.last_message_ms, s.info.last_reply_ms) = (message, reply);
-            let seen = ids.seen(&s.info.id, *looking, reply);
-            s.info.seen_ms = if s.backend == Backend::CodexApp {
-                s.info.seen_ms.max(seen)
-            } else {
-                seen
-            };
+            // Codex Desktop says itself what you read in it.
+            let seen = self.seen.lock().unwrap().mark(&name_key(s), *looking, reply, now_ms());
+            s.info.seen_ms = s.info.seen_ms.max(seen);
             if s.info.agent == "agy" {
                 // Both the terminal and the transcript must agree. Old, interrupted
                 // transcripts can end on an unresolved call indefinitely.
@@ -1034,6 +1050,112 @@ fn agent_in(procs: &[Proc], root: u32) -> Option<(String, u32)> {
     None
 }
 
+const SEEN_FILE: &str = "seen.json";
+/// A conversation no scan has listed for this long is forgotten.
+const SEEN_KEPT_MS: i64 = 30 * 86_400_000;
+/// And the most kept, the latest listed first.
+const SEEN_MAX: usize = 2000;
+/// Marks are written at most this often (the scan runs every second).
+const SEEN_SAVE_EVERY: Duration = Duration::from_secs(5);
+const DAY_MS: i64 = 86_400_000;
+
+/// Up to when each conversation's replies were seen. A conversation is its transcript
+/// (`name_key`), not its pane: pane ids are given out again, after a restart of tmux or Herdr
+/// to other agents, so a mark by pane could land on another conversation. Kept in seen.json,
+/// private like the rest: conversation ids and times, nothing else. A mark never goes back.
+pub struct SeenMarks {
+    path: Option<PathBuf>,
+    /// Conversation → (seen up to, the day it was last listed), Unix ms.
+    marks: HashMap<String, (i64, i64)>,
+    dirty: bool,
+    saved: Option<Instant>,
+}
+
+impl SeenMarks {
+    /// What `path` keeps; a missing file is a first run, one that cannot be read starts
+    /// empty too (said once in the log).
+    pub fn load(path: Option<PathBuf>) -> Self {
+        let marks = match path.as_ref().map(std::fs::read) {
+            None => HashMap::new(),
+            Some(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => HashMap::new(),
+            Some(read) => match read.map_err(anyhow::Error::from).and_then(|b| Ok(serde_json::from_slice(&b)?)) {
+                Ok(marks) => marks,
+                Err(e) => {
+                    eprintln!("seen: {} unreadable, starting empty: {e:#}", path.as_ref().unwrap().display());
+                    HashMap::new()
+                }
+            },
+        };
+        let mut m = SeenMarks { path, marks, dirty: false, saved: None };
+        m.prune(now_ms());
+        m
+    }
+
+    /// Up to when `key`'s replies were seen; `looking`: its last reply so far is seen now. A
+    /// conversation that has one is listed today.
+    pub fn mark(&mut self, key: &str, looking: bool, last_reply: i64, now: i64) -> i64 {
+        if looking && last_reply > 0 {
+            self.advance(key, last_reply, now);
+        }
+        let Some((seen, listed)) = self.marks.get_mut(key) else { return 0 };
+        let today = now / DAY_MS * DAY_MS;
+        if *listed < today {
+            *listed = today;
+            self.dirty = true;
+        }
+        *seen
+    }
+
+    /// Moves `key`'s mark up to `ms`, never back.
+    pub fn advance(&mut self, key: &str, ms: i64, now: i64) {
+        let today = now / DAY_MS * DAY_MS;
+        let (seen, listed) = self.marks.entry(key.to_string()).or_insert((0, today));
+        if ms > *seen {
+            *seen = ms;
+            *listed = (*listed).max(today);
+            self.dirty = true;
+        }
+    }
+
+    /// Forgets what has not been listed for `SEEN_KEPT_MS`, and the oldest past `SEEN_MAX`.
+    fn prune(&mut self, now: i64) {
+        let before = self.marks.len();
+        self.marks.retain(|_, (_, listed)| *listed > now - SEEN_KEPT_MS);
+        if self.marks.len() > SEEN_MAX {
+            let mut by_age: Vec<(i64, i64, String)> = self.marks.drain().map(|(k, (s, l))| (l, s, k)).collect();
+            by_age.sort_unstable_by(|a, b| b.cmp(a));
+            self.marks = by_age.into_iter().take(SEEN_MAX).map(|(l, s, k)| (k, (s, l))).collect();
+        }
+        self.dirty |= self.marks.len() != before;
+    }
+
+    /// Writes the marks if any moved and the last write was `SEEN_SAVE_EVERY` ago.
+    pub fn save_due(&mut self) {
+        if self.dirty && self.saved.is_none_or(|t| t.elapsed() >= SEEN_SAVE_EVERY) {
+            self.save();
+        }
+    }
+
+    /// Writes the marks if any moved: whole, in place of the old file.
+    pub fn save(&mut self) {
+        if self.path.is_none() || !self.dirty {
+            return;
+        }
+        self.prune(now_ms());
+        let Some(path) = &self.path else { return };
+        self.saved = Some(Instant::now());
+        self.dirty = false;
+        match serde_json::to_vec(&self.marks) {
+            Ok(b) => {
+                if let Err(e) = crate::write_private(path, &b) {
+                    eprintln!("seen: {e:#}");
+                }
+            }
+            Err(e) => eprintln!("seen: {e:#}"),
+        }
+    }
+}
+
 /// pid → transcript, cached; Claude via `claude agents --json`, Codex via its open files.
 #[derive(Default)]
 pub struct IdCache {
@@ -1050,33 +1172,17 @@ pub struct IdCache {
     /// What the log has said once already.
     said: HashSet<String>,
     files: HashMap<String, (Option<PathBuf>, Instant)>,
-    /// Up to when each session's replies were seen on the Mac.
-    seen: HashMap<String, i64>,
 }
 
 impl IdCache {
     /// Forgets sessions, processes and transcripts no longer around.
     fn prune(&mut self, live: &[Session], pids: &[u32]) {
         let paths: std::collections::HashSet<&PathBuf> = live.iter().filter_map(|s| s.transcript.as_ref().map(|(p, _)| p)).collect();
-        // What you have seen survives a scan that missed a session; only a long list is cut.
-        if self.seen.len() > 200 {
-            self.seen.retain(|id, _| live.iter().any(|s| s.info.id == *id));
-        }
         // Herdr's agents are not among `pids`: their lookups go by age.
         self.codex_by_pid.retain(|pid, (_, t)| pids.contains(pid) || t.elapsed() < Duration::from_secs(30));
         self.herdr_shells.retain(|pane, _| live.iter().any(|s| s.backend == Backend::Herdr && s.pane == *pane));
         // Lookups stay a minute (a pane between two scans), the ones in use for good.
         self.files.retain(|_, (p, t)| p.as_ref().is_some_and(|p| paths.contains(p)) || t.elapsed() < Duration::from_secs(60));
-    }
-
-    /// Records that the session is in front of you now (its replies so far are seen) and
-    /// returns up to when its replies were seen.
-    fn seen(&mut self, id: &str, in_front: bool, last_reply: i64) -> i64 {
-        let e = self.seen.entry(id.to_string()).or_insert(0);
-        if in_front {
-            *e = (*e).max(last_reply);
-        }
-        *e
     }
 
     async fn transcript_for_pid(&mut self, agent: &str, pid: u32, cwd: &str, title: &str, procs: &[Proc]) -> Option<(PathBuf, Kind)> {
@@ -1433,6 +1539,98 @@ mod tests {
     }
 
     use super::*;
+
+    fn seen_file(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("mau-seen-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir.join(SEEN_FILE)
+    }
+
+    #[test]
+    fn seen_marks_outlive_the_host_and_never_go_back() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = seen_file("restart");
+        let now = now_ms();
+        let mut m = SeenMarks::load(Some(path.clone()));
+        assert_eq!(m.mark("read", true, 1_000, now), 1_000, "looked at");
+        assert_eq!(m.mark("unread", false, 2_000, now), 0, "never looked at");
+        m.save();
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        let kept = String::from_utf8(std::fs::read(&path).unwrap()).unwrap();
+        assert!(!kept.contains("unread"), "only conversations with a mark: {kept}");
+
+        // The next host: a reply newer than the mark is unread, older ones stay read.
+        let mut m = SeenMarks::load(Some(path.clone()));
+        assert_eq!(m.mark("read", false, 3_000, now), 1_000);
+        // Never back: not by an older reply, a phone's older mark, or a reload.
+        m.advance("read", 500, now);
+        assert_eq!(m.mark("read", true, 800, now), 1_000);
+        m.advance("read", 3_000, now);
+        m.save();
+        assert_eq!(SeenMarks::load(Some(path.clone())).mark("read", false, 3_000, now), 3_000);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn seen_marks_are_written_at_most_every_few_seconds() {
+        let path = seen_file("debounce");
+        let now = now_ms();
+        let mut m = SeenMarks::load(Some(path.clone()));
+        m.save_due();
+        assert!(!path.exists(), "nothing moved, nothing written");
+        m.mark("a", true, 1_000, now);
+        m.save_due();
+        assert_eq!(SeenMarks::load(Some(path.clone())).mark("a", false, 0, now), 1_000, "the first mark at once");
+        m.mark("a", true, 2_000, now);
+        m.save_due();
+        assert_eq!(SeenMarks::load(Some(path.clone())).mark("a", false, 0, now), 1_000, "the next one waits");
+        m.save();
+        assert_eq!(SeenMarks::load(Some(path.clone())).mark("a", false, 0, now), 2_000, "the host stopping writes it");
+        // Without a file (`mau list`), nothing is written.
+        let mut quiet = SeenMarks::load(None);
+        quiet.mark("a", true, 1_000, now);
+        quiet.save();
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_broken_seen_file_starts_empty() {
+        let path = seen_file("broken");
+        crate::write_private(&path, b"{not json").unwrap();
+        let now = now_ms();
+        let mut m = SeenMarks::load(Some(path.clone()));
+        assert_eq!(m.mark("a", false, 1_000, now), 0);
+        m.mark("a", true, 1_000, now);
+        m.save();
+        assert_eq!(SeenMarks::load(Some(path.clone())).mark("a", false, 0, now), 1_000, "written over");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn seen_marks_of_conversations_long_gone_are_forgotten() {
+        let path = seen_file("prune");
+        let now = now_ms();
+        let mut old: HashMap<String, (i64, i64)> = HashMap::new();
+        old.insert("gone".into(), (1_000, now - SEEN_KEPT_MS - DAY_MS));
+        old.insert("listed".into(), (1_000, now - SEEN_KEPT_MS + DAY_MS));
+        crate::write_private(&path, &serde_json::to_vec(&old).unwrap()).unwrap();
+        let mut m = SeenMarks::load(Some(path.clone()));
+        assert_eq!(m.mark("gone", false, 2_000, now), 0);
+        // Listed again today: kept for another 30 days, though its mark did not move.
+        assert_eq!(m.mark("listed", false, 2_000, now), 1_000);
+        m.save();
+        let kept: HashMap<String, (i64, i64)> = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(kept.keys().collect::<Vec<_>>(), ["listed"]);
+        assert_eq!(kept["listed"].1, now / DAY_MS * DAY_MS);
+        // Never more than SEEN_MAX: the ones listed longest ago go.
+        let mut many = SeenMarks::load(None);
+        for i in 0..SEEN_MAX + 10 {
+            many.advance(&format!("c{i}"), 1, now - (SEEN_MAX + 10 - i) as i64 * 60_000);
+        }
+        many.prune(now);
+        assert_eq!(many.marks.len(), SEEN_MAX);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
 
     #[test]
     fn codex_thread_is_its_oldest_open_rollout() {
