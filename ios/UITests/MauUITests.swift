@@ -421,7 +421,8 @@ final class MauUITests: XCTestCase {
     func test18_recap() {
         openFakeSession()
         send("recap")
-        let card = element("recap")
+        // The card, not your message "recap": a query by identifier also matches a label.
+        let card = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'recap'")).firstMatch
         XCTAssertTrue(card.waitForExistence(timeout: long), "no recap card")
         let filled = expectation(for: NSPredicate(format: "label CONTAINS %@", "the login test is fixed"), evaluatedWith: card)
         XCTAssertEqual(XCTWaiter.wait(for: [filled], timeout: 5), .completed, "recap: \(card.label)")
@@ -536,6 +537,9 @@ final class MauUITests: XCTestCase {
     /// Resting at the end: each new message comes into view by itself.
     func test23_newsAtTheEndFollows() {
         openFakeSession()
+        // A message the chat never showed stays under everything newer, and with the keyboard
+        // up it leaves the news little room: none may be left by a test before.
+        XCTAssertFalse(element("outbox-failed").exists, "an unsent message from an earlier test at the chat's end")
         let tag = "end-" + String(UUID().uuidString.prefix(6)).lowercased()
         send("drip 4 \(tag)")
         for i in 1...4 {

@@ -408,6 +408,10 @@ def main():
                 reply("STARTED")
                 write("STARTED\r\n")
             elif line == "bgdone":
+                # What you type goes into the transcript, as with any line in Claude Code; else
+                # the app is right to say the message never reached the chat, and that bubble
+                # stays at the chat's end through the later tests.
+                user(line)
                 log({"type": "queue-operation", "operation": "enqueue",
                      "content": f"<task-notification>\n<task-id>bfake1</task-id>\n<tool-use-id>{BG.get('tid', '')}</tool-use-id>\n<status>completed</status>\n</task-notification>"})
                 write("BGDONE\r\n")
@@ -435,6 +439,7 @@ def main():
                 reply(f"BUSY DONE{tag}")
                 write("BUSY DONE\r\n")
             elif line == "past":
+                user(line)
                 if transcript:
                     old = os.path.join(os.path.dirname(transcript), str(uuid.uuid4()) + ".jsonl")
                     with open(old, "w") as f:
@@ -451,6 +456,7 @@ def main():
                 reply("EDITED")
                 write("EDITED\r\n")
             elif line == "recap":
+                user(line)
                 log({"type": "system", "subtype": "away_summary",
                      "content": "RECAP: the login test is fixed; waiting for your review."})
                 write("RECAPPED\r\n")
