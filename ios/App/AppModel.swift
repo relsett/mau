@@ -1202,11 +1202,11 @@ final class AppModel {
         try await backend.rename(id, to: title)
     }
 
-    /// Its screen closes once the Mac has closed it, not before.
+    /// Its screen closes once the Mac has closed it, not before, back to where it was opened from.
     func close(_ id: String) async throws {
         try await backend.close(id)
         Telemetry.shared.track(.sessionClosed)
-        if path.contains(id) { path = [] }
+        if let at = path.firstIndex(of: id) { path.removeSubrange(at...) }
     }
 
     func registerLive(token: String, start: Bool) {
