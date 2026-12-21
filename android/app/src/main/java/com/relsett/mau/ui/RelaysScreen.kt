@@ -1,5 +1,6 @@
 package com.relsett.mau.ui
 
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -166,16 +167,42 @@ fun RelaysScreen(model: AppModel, back: () -> Unit) {
 }
 
 /**
- * Where the phone stands with our relay (RelayLicenseSection on iOS, without the purchase: Android
- * has none). Its trial, its license (a grant, or a computer's it is paired with), or the trial
- * over, with the free way on. Nothing until the server has answered.
+ * Where the phone stands with our relay (RelayLicenseSection on iOS): its trial, its license (a
+ * purchase, a grant, or a computer's it is paired with), or the trial over, with the free way on.
+ * The purchase and Restore only where RuStore can sell it on this phone. Nothing until the server
+ * has answered.
  */
 @Composable
 private fun MauRelaySection(model: AppModel) {
     val context = LocalContext.current
     val standing by model.license.collectAsState()
-    LaunchedEffect(Unit) { model.refreshLicense() }
-    val phase = RelayStanding.of(standing, System.currentTimeMillis() / 1000) ?: return
+    val unsent by model.purchaseUnsent.collectAsState()
+    val price by model.licensePrice.collectAsState()
+    val busy by model.purchaseBusy.collectAsState()
+    val dark = isSystemInDarkTheme()
+    var failure by remember { mutableStateOf<Int?>(null) }
+    var nothingToRestore by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        model.refreshLicense()
+        model.loadLicensePrice()
+    }
+    if (failure != null) {
+        AlertDialog(
+            onDismissRequest = { failure = null },
+            title = { Text(stringResource(failure!!)) },
+            confirmButton = { TextButton({ failure = null }) { Text(stringResource(R.string.relay_ok)) } },
+            modifier = Modifier.testTag("purchase-failed"),
+        )
+    }
+    if (nothingToRestore) {
+        AlertDialog(
+            onDismissRequest = { nothingToRestore = false },
+            title = { Text(stringResource(R.string.nothing_to_restore)) },
+            confirmButton = { TextButton({ nothingToRestore = false }, Modifier.testTag("nothing-to-restore-ok")) { Text(stringResource(R.string.relay_ok)) } },
+            modifier = Modifier.testTag("nothing-to-restore"),
+        )
+    }
+    val phase = RelayStanding.of(standing, System.currentTimeMillis() / 1000, unsent) ?: return
     val text = when (phase) {
         RelayStanding.Licensed -> stringResource(R.string.relay_licensed)
         RelayStanding.NotStarted -> stringResource(R.string.relay_not_started)
@@ -185,6 +212,16 @@ private fun MauRelaySection(model: AppModel) {
     }
     Section(stringResource(R.string.mau_relay)) {
         SettingRow(text, Modifier.testTag("relay-standing"))
+        if (phase != RelayStanding.Licensed && price != null) {
+            Divider()
+            SettingRow(stringResource(R.string.relay_buy), Modifier.testTag("relay-buy"), value = price, color = LocalPalette.current.accent, onClick = {
+                if (!busy) model.buyLicense(dark) { r -> if (r.isFailure) failure = R.string.cant_buy }
+            })
+            Divider()
+            SettingRow(stringResource(R.string.relay_restore), Modifier.testTag("relay-restore"), color = LocalPalette.current.accent, onClick = {
+                if (!busy) model.restoreLicense { r -> r.onSuccess { if (!it) nothingToRestore = true }.onFailure { failure = R.string.cant_restore } }
+            })
+        }
         if (phase == RelayStanding.Over) {
             Divider()
             SettingRow(stringResource(R.string.relay_own_free), Modifier.testTag("relay-own-guide"), color = LocalPalette.current.accent, onClick = {

@@ -331,11 +331,13 @@ send the relay token instead, and get small budgets), and rate-limits per host, 
 and client address. `push/deploy` builds it for linux/amd64, runs the tests, and installs
 it next to the relay. For Android it sends through Firebase Cloud Messaging (HTTP v1) as a
 Firebase service account (`MAU_FCM_KEY_FILE`, its JSON key); without one, Android phones get no
-alerts.
+alerts. Android's purchases of the relay license (RuStore) are checked with RuStore's API under
+its key (`MAU_RUSTORE_KEY_FILE`, `{"key_id":…,"private_key":…}`); without one, they wait.
 
 ```sh
 MAU_DEPLOY_HOST=user@your.server push/deploy AuthKey_XXXXXXXXXX.p8   # first time
 MAU_DEPLOY_HOST=user@your.server MAU_FCM_KEY=fcm-key.json push/deploy  # Android's key, once
+MAU_DEPLOY_HOST=user@your.server MAU_RUSTORE_KEY=rustore-key.json push/deploy  # RuStore's, once
 MAU_DEPLOY_HOST=user@your.server push/deploy                         # later updates
 ```
 
