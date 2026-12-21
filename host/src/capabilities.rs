@@ -98,7 +98,7 @@ fn build(models: Vec<mau_core::proto::AgentModel>, with_codex_app: bool, install
             ru.insert(key.to_string(), r.to_string());
         }
     }
-    Capabilities { agents, holders, words: HashMap::from([("en".to_string(), en), ("ru".to_string(), ru)]) }
+    Capabilities { agents, holders, words: HashMap::from([("en".to_string(), en), ("ru".to_string(), ru)]), keeps_seen: true }
 }
 
 /// The agents of `STARTS` this computer has, as the user's login shell finds them (the
