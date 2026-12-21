@@ -20,6 +20,7 @@ import com.relsett.mau.Ui.waitFor
 import com.relsett.mau.Ui.waitForText
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -31,6 +32,8 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class SessionTest {
     @get:Rule val compose = createEmptyComposeRule()
+
+    @Before fun fresh() = Ui.freshList()
 
     private fun gone(tag: String, ms: Long = 10_000) = compose.waitUntil(ms) {
         compose.onAllNodes(hasTestTag(tag), useUnmergedTree = true).fetchSemanticsNodes().isEmpty()

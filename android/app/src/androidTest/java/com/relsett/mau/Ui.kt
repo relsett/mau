@@ -17,6 +17,11 @@ import androidx.test.platform.app.InstrumentationRegistry
 object Ui {
     val context: Context get() = ApplicationProvider.getApplicationContext()
 
+    /** The demo's list as on a first launch: Recent, every computer (a holder's tab hides quiet rows in workspaces). */
+    fun freshList() {
+        context.getSharedPreferences(com.relsett.mau.ui.ListPrefs.DEMO_FILE, 0).edit().clear().commit()
+    }
+
     fun string(id: Int, vararg args: Any): String = context.getString(id, *args)
 
     /** The app started with `extras` (MAU_DEMO=1, …): a model of its own, nothing of the owner's touched. */

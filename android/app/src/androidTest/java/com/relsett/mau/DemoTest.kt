@@ -11,6 +11,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.relsett.mau.Ui.tag
 import com.relsett.mau.Ui.waitFor
 import com.relsett.mau.Ui.waitForText
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -20,6 +21,8 @@ import org.junit.runner.RunWith
 class DemoTest {
     @get:Rule val compose = createEmptyComposeRule()
 
+    @Before fun fresh() = Ui.freshList()
+
     @Test fun sessionsInTheirSpaces() {
         Ui.launch("MAU_DEMO" to "1").use {
             compose.waitFor("session-row")
@@ -27,9 +30,9 @@ class DemoTest {
             compose.waitForText(Ui.string(R.string.waiting_answer))
             compose.tag("tab-herdr").performClick()
             // Herdr's spaces in its order (under the sessions that need you); titles without the agent's glyph.
-            compose.onNode(hasTestTag("sessions")).performScrollToNode(hasTestTag("project") and hasText("Notes", substring = true))
-            val mau = compose.onNode(hasTestTag("project") and hasText("Mau", substring = true)).fetchSemanticsNode().boundsInRoot
-            val notes = compose.onNode(hasTestTag("project") and hasText("Notes", substring = true)).fetchSemanticsNode().boundsInRoot
+            compose.onNode(hasTestTag("sessions")).performScrollToNode(hasTestTag("workspace") and hasText("Notes", substring = true))
+            val mau = compose.onNode(hasTestTag("workspace") and hasText("Mau", substring = true)).fetchSemanticsNode().boundsInRoot
+            val notes = compose.onNode(hasTestTag("workspace") and hasText("Notes", substring = true)).fetchSemanticsNode().boundsInRoot
             assertTrue("Notes before Mau", mau.top < notes.top)
             compose.onAllNodes(hasText("✳", substring = true), useUnmergedTree = true).assertCountEquals(0)
             // Online is not said.
