@@ -972,10 +972,13 @@ final class MauUITests: XCTestCase {
             button.tap()
             // A holder's tab keeps a quiet session in its workspace: open it from there, and
             // come back to the tab, where the working one shows on top.
-            let workspace = element("workspace")
+            // The fake session's own: tmux's session "fake" (scripts/test-ios), maybe below the fold.
+            let workspace = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier == 'workspace' AND label CONTAINS 'fake'")).firstMatch
             let inWorkspace = tab != "tab-recent"
             if inWorkspace {
-                XCTAssertTrue(workspace.waitForExistence(timeout: long), "no workspace in \(tab)")
+                for _ in 0..<5 where !(workspace.exists && workspace.isHittable) { app.swipeUp() }
+                XCTAssertTrue(workspace.waitForExistence(timeout: long), "no workspace \"fake\" in \(tab)")
                 workspace.tap()
             }
             openFakeSession()
