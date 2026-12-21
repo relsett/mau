@@ -234,6 +234,8 @@ final class AppModel {
             for s in self?.list.loadedStores ?? [] where s.fresh && HostID.split(s.id).host == nil { s.fresh = false }
         }
         list.extraStorages = { [weak self] in self?.extras.map(\.storage) ?? [] }
+        list.keepsSeen = { Catalog.shared.keepsSeen(on: HostID.split($0).host) }
+        list.tellSeen = { [backend] id, ms in (try? await backend.seen(id, upTo: ms)) != nil }
         // The host moved to another relay: the next launch looks for it there.
         connection.onTicket = { [weak self] t in
             // While another host is not yet in, the kept ticket is the old one's (`admission`

@@ -52,8 +52,9 @@ pub struct SessionInfo {
     /// Unix ms of the agent's last message: newer than your last look means unread.
     #[serde(default)]
     pub last_reply_ms: i64,
-    /// The agent's messages up to this time (unix ms) were seen on the Mac: its pane was in
-    /// front while you were at the computer, or Herdr marked it seen.
+    /// The agent's messages up to this time (unix ms) were seen: on the Mac (its pane was in
+    /// front while you were at the computer, or Herdr marked it seen) or, from hosts that keep
+    /// it (`Capabilities::keeps_seen`), on any phone (`Request::Seen`).
     #[serde(default)]
     pub seen_ms: i64,
     /// What the session belongs to in the list: its Herdr space (workspace) name, or for
@@ -255,6 +256,12 @@ pub struct Capabilities {
     /// them in its own language, else in English, else the key as it is.
     #[serde(default)]
     pub words: HashMap<String, HashMap<String, String>>,
+    /// The host keeps what the phones have seen (`Request::Seen`) and counts it in
+    /// `SessionInfo::seen_ms`: that is what is read, on every phone. Hosts before it leave it
+    /// out; then each phone keeps its own.
+    #[serde(default)]
+    #[uniffi(default = false)]
+    pub keeps_seen: bool,
 }
 
 /// An id and its name, a key into `Capabilities::words`.
@@ -555,6 +562,9 @@ pub enum Request {
     },
     /// Your own name for a session, shown instead of the agent's title ("" = back to it).
     Rename { id: String, title: String },
+    /// The session's replies up to `ms` (its `last_reply_ms` as the phone has it) were seen on
+    /// this phone: `Reply::Ok`. Hosts before it fail to read the request and drop the stream.
+    Seen { id: String, ms: i64 },
     /// Closes the session's pane, ending the agent.
     Close { id: String },
     /// A picture on the Mac the agent mentioned (an absolute path): `Reply::Ok`, then its bytes.
@@ -809,6 +819,7 @@ mod tests {
         let c: Capabilities = serde_json::from_str(r#"{"agents":[{"id":"x","name":"agent.x","later":1}],"more":true}"#).unwrap();
         assert_eq!(c.agents[0].id, "x");
         assert!(c.agents[0].models.is_empty() && c.agents[0].switch_model.is_none() && c.holders.is_empty());
+        assert!(!c.keeps_seen, "a host from before keeps no phone's marks");
         let json = capabilities_to_json(c.clone());
         assert_eq!(capabilities_from_json(json), Some(c));
         assert_eq!(capabilities_from_json("not json".into()), None);
