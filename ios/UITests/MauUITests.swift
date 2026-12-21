@@ -25,8 +25,6 @@ final class MauUITests: XCTestCase {
             app.launchEnvironment["MAU_TICKET2_NAME"] = env["MAU_TICKET2_NAME"] ?? "UITestServer"
         }
         if env["MAU_TRACE"] == "1" { app.launchEnvironment["MAU_TRACE"] = "1" }
-        // These tests read the sessions by space; Recent opens first (for this launch only).
-        app.launchArguments += ["-sessionsTab2", "spaces"]
         // Every holder shown, whatever a demo test left hidden.
         app.launchArguments += ["-hiddenHolders", ""]
         // System alerts (local network, notifications) would block taps.
@@ -38,6 +36,11 @@ final class MauUITests: XCTestCase {
             return false
         }
         app.launch()
+        // These tests find their sessions on Recent, whatever tab a test before left: a holder's
+        // tab holds its quiet ones a screen deeper, in their workspace. Tapped, not a launch
+        // argument, which would hold the tab there for the whole test.
+        let recent = app.buttons["tab-recent"]
+        if recent.waitForExistence(timeout: 10) { recent.tap() }
     }
 
     // MARK: Helpers
@@ -850,8 +853,13 @@ final class MauUITests: XCTestCase {
 
     /// A holder's tab lists its workspaces; a tap opens one's sessions, Back returns to the list.
     func test31_workspaceOpens() {
+        let holder = app.buttons["tab-tmux"]
+        XCTAssertTrue(holder.waitForExistence(timeout: long), "no tmux tab")
+        holder.tap()
+        // Below the sessions waiting, unread or working.
         let workspace = element("workspace")
-        XCTAssertTrue(workspace.waitForExistence(timeout: long), "no workspace row")
+        for _ in 0..<5 where !(workspace.exists && workspace.isHittable) { app.swipeUp() }
+        XCTAssertTrue(workspace.waitForExistence(timeout: 5), "no workspace row")
         workspace.tap()
         let rows = app.descendants(matching: .any).matching(identifier: "session-row")
         XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 5), "the workspace has no sessions")

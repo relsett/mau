@@ -95,7 +95,8 @@ struct SessionsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .modifier(SessionsSearchable(query: $query))
             .modifier(LinkWatch(connection: activeConnection, shown: $link))
-            .modifier(LinkSubtitle(state: showsOfflineCard ? .fine : link))
+            // The card says it on the list; a workspace's screen has no card.
+            .modifier(LinkSubtitle(state: workspace == nil && showsOfflineCard ? .fine : link))
             .toolbar {
                 if workspace == nil {
                     ToolbarItem(placement: .topBarLeading) {
@@ -107,13 +108,16 @@ struct SessionsView: View {
                         .accessibilityIdentifier("menu")
                     }
                 }
-                ToolbarItem(placement: .primaryAction) {
-                    Button { creating = newSessionPreset } label: {
-                        Image(systemName: "plus")
-                            .frame(minWidth: 44, minHeight: 44)
+                // A workspace's screen starts one in it, which only Herdr's spaces can be asked for.
+                if workspace.map({ openGroup($0)?.space != nil }) ?? true {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button { creating = newSessionPreset } label: {
+                            Image(systemName: "plus")
+                                .frame(minWidth: 44, minHeight: 44)
+                        }
+                        .accessibilityLabel("New session")
+                        .accessibilityIdentifier("new-session")
                     }
-                    .accessibilityLabel("New session")
-                    .accessibilityIdentifier("new-session")
                 }
             }
             .confirmationDialog("Forget this computer?", isPresented: $confirmForget, titleVisibility: .visible) {
@@ -484,40 +488,38 @@ extension SessionsView {
             : g.sessions.contains(where: model.isUnread) ? "Unread" : nil
         let top = first ? Radius.card : 0, bottom = last ? Radius.card : 0
         let shape = UnevenRoundedRectangle(cornerRadii: .init(topLeading: top, bottomLeading: bottom, bottomTrailing: bottom, topTrailing: top), style: .continuous)
-        return HStack(spacing: 10) {
-            Text(verbatim: g.name)
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-            Spacer(minLength: 8)
-            if let sign {
-                Circle()
-                    .fill(statuses.contains(.blocked) ? Palette.attention : Palette.accent)
-                    .frame(width: 8, height: 8)
-                    .accessibilityLabel(Text(sign))
+        return Button { model.path.append(id) } label: {
+            HStack(spacing: 10) {
+                Text(verbatim: g.name)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                if let sign {
+                    Circle()
+                        .fill(statuses.contains(.blocked) ? Palette.attention : Palette.accent)
+                        .frame(width: 8, height: 8)
+                        .accessibilityLabel(Text(sign))
+                }
+                Text(verbatim: "\(g.sessions.count)")
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
             }
-            Text(verbatim: "\(g.sessions.count)")
-                .font(.footnote.monospacedDigit())
-                .foregroundStyle(.secondary)
-            Image(systemName: "chevron.right")
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(.tertiary)
-                .accessibilityHidden(true)
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+            .background(Palette.surface, in: shape)
+            .overlay(alignment: .top) {
+                if !first { Divider().padding(.leading, 16) }
+            }
+            .contentShape(shape)
         }
-        .padding(.horizontal, 16)
-        .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
-        .background(Palette.surface, in: shape)
-        .overlay(alignment: .top) {
-            if !first { Divider().padding(.leading, 16) }
-        }
-        .contentShape(shape)
-        // A link drawn under the row: a visible one would add List's own chevron.
-        .overlay { NavigationLink(value: id) { EmptyView() }.opacity(0).accessibilityHidden(true) }
+        .buttonStyle(.plain)
         .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
         .listRowSeparator(.hidden)
         .listRowBackground(Color.clear)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityAction { model.path.append(id) }
         .accessibilityIdentifier("workspace")
         .sessionAnchor(.group(g.key))
     }
@@ -550,7 +552,7 @@ extension SessionsView {
         .modifier(KeepSessionPosition(page: SessionPositions.Page(tab: id, host: "", searching: searching),
                                       rows: shown.map { SessionPositions.Row($0, in: id) }))
         // Its last session closed: the workspace is gone, back to the list.
-        .onChange(of: group == nil) { _, gone in
+        .onChange(of: group == nil, initial: true) { _, gone in
             if gone { model.path.removeAll { $0 == id } }
         }
     }
@@ -613,9 +615,11 @@ extension SessionsView {
         .accessibilityIdentifier("host-chip")
     }
 
-    /// The connection the list's status and retry controls operate on.
+    /// The connection the list's status and retry controls operate on: a workspace's screen,
+    /// its own computer's.
     fileprivate var activeConnection: Connection {
-        if chosenHost != "", chosenHost != "mac", let extra = model.extras.first(where: { $0.host == chosenHost }) {
+        let host = workspace.flatMap { openGroup($0)?.sessions.first.map { HostID.split($0.id).host ?? "mac" } } ?? chosenHost
+        if host != "", host != "mac", let extra = model.extras.first(where: { $0.host == host }) {
             return extra.connection
         }
         if model.ticket == nil, let first = model.extras.first { return first.connection }

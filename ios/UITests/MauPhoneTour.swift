@@ -20,12 +20,14 @@ final class MauPhoneTour: XCTestCase {
         }
         app = XCUIApplication()
         app.launchEnvironment["MAU_TRACE"] = "1"
-        // The tour reads the sessions by space; Recent opens first (for this launch only).
-        let tab = env["SANDBOX_HOLDER"] ?? "spaces"
-        app.launchArguments += ["-sessionsTab2", tab]
         // Every holder shown, whatever a demo test left hidden; pin to the Mac when asked.
         app.launchArguments += ["-hiddenHolders", "", "-hostFilter", env["SANDBOX_HOST"] ?? ""]
         app.launch()
+        // The tour finds its sessions on Recent, whatever tab was left: a holder's tab holds its
+        // quiet ones a screen deeper, in their workspace. `find` goes to the holder's tab itself.
+        // Tapped, not a launch argument, which would hold the tab there for the whole run.
+        let recent = app.buttons["tab-recent"]
+        if recent.waitForExistence(timeout: 30) { recent.tap() }
         XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 30), "no sessions")
         sleep(2)
     }
@@ -169,17 +171,25 @@ final class MauPhoneTour: XCTestCase {
         for _ in 1...5 { list.swipeDown() }
         sleep(1)
 
-        // A holder's tab: its workspaces, one opened and back.
-        let workspace = element("workspace")
-        if workspace.exists {
-            workspace.tap(); sleep(1); shot("workspace")
-            app.navigationBars.buttons.element(boundBy: 0).tap(); sleep(1)
-        } else { note("no workspace rows") }
-
         let first = rows.firstMatch
         first.swipeLeft(); sleep(1); shot("row-swiped")
         first.swipeRight(); sleep(1)
         first.press(forDuration: 1.0); sleep(1); shot("row-menu"); tapOutside()
+
+        // A holder's tab: its workspaces, one opened and back, then Recent again.
+        let holder = app.buttons[defaultTab()]
+        if wait(holder, 5) {
+            holder.tap(); sleep(1); shot("workspaces")
+            let workspace = element("workspace")
+            for _ in 0..<4 where !(workspace.exists && workspace.isHittable) { list.swipeUp() }
+            if workspace.exists {
+                workspace.tap(); sleep(1); shot("workspace")
+                if !rows.firstMatch.waitForExistence(timeout: 5) { note("an empty workspace") }
+                app.navigationBars.buttons.element(boundBy: 0).tap(); sleep(1)
+            } else { note("no workspace rows") }
+            let recent = element("tab-recent")
+            if wait(recent, 5) { recent.tap(); sleep(1) }
+        } else { note("no holder's tab") }
 
         let menu = element("menu")
         if wait(menu, 5) {
