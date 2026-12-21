@@ -268,7 +268,7 @@ func fromEnv() (*server, error) {
 	}
 	// Android's purchases: RuStore's API key. Without one, they wait on the phones.
 	if path := os.Getenv("MAU_RUSTORE_KEY_FILE"); path != "" {
-		if s.rustore, err = loadRuStore(path, get("MAU_RUSTORE_APP_ID", defaultRuStoreApp), &http.Client{Timeout: 15 * time.Second}); err != nil {
+		if s.rustore, err = loadRuStore(path, get("MAU_RUSTORE_APP_ID", defaultRuStoreApp), rustoreHTTP(15*time.Second)); err != nil {
 			log.Printf("rustore off: %v", err)
 		}
 	}

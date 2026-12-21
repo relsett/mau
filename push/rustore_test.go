@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -120,7 +121,8 @@ func (f *fakeRuStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.asks++
 	body, ok := f.invoices[where]
 	if !ok {
-		answer(http.StatusOK, "NOT_FOUND", nil)
+		// What RuStore answers for an unknown invoice (seen live, 2026-12-22).
+		answer(http.StatusNotFound, "ERROR", nil)
 		return
 	}
 	answer(http.StatusOK, "OK", body)
@@ -404,5 +406,21 @@ func TestRuStoreKeyFile(t *testing.T) {
 		if _, err := parseRuStore([]byte(file), defaultRuStoreApp, http.DefaultClient); err == nil {
 			t.Fatalf("%s: read", name)
 		}
+	}
+}
+
+func TestRuStoreClientTrustsTheRussianRoot(t *testing.T) {
+	c := rustoreHTTP(time.Second)
+	pool := c.Transport.(*http.Transport).TLSClientConfig.RootCAs
+	block, _ := pem.Decode(russianRootPEM)
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cert.Subject.CommonName != "Russian Trusted Root CA" {
+		t.Fatalf("root: %q", cert.Subject.CommonName)
+	}
+	if _, err := cert.Verify(x509.VerifyOptions{Roots: pool}); err != nil {
+		t.Fatalf("the pool does not hold the root: %v", err)
 	}
 }
