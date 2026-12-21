@@ -9,19 +9,12 @@
     <string name="list_new_replies">New replies</string>
     <string name="list_working">Working</string>
     <string name="list_others">Others</string>
-    <string name="list_inactive">Inactive</string>
-    <plurals name="list_more">
-        <item quantity="one">%d more</item>
-        <item quantity="other">%d more</item>
-    </plurals>
-    <string name="list_collapsed">Collapsed</string>
-    <string name="list_expanded">Expanded</string>
+    <string name="list_workspaces">Workspaces</string>
     <string name="list_nothing_recent">Nothing in the last 24 hours</string>
     <string name="list_all_computers">All computers</string>
     <string name="list_no_agents_on">No agents on %1$s yet</string>
     <string name="list_start_agent">Start agent</string>
     <string name="list_new_session">New session</string>
-    <string name="list_new_session_here">New session here</string>
     <string name="list_unread">Unread</string>
     <string name="list_finished">Finished</string>
     <!-- What you do to a session -->
