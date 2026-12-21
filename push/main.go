@@ -201,7 +201,12 @@ func main() {
 	if s.fcm != nil {
 		fcm = s.fcm.project
 	}
-	log.Printf("listening on %s (relay access on %s, for other relays %v, enforced %v), topic %s, key %s, fcm %s, state %s", hs.Addr, as.Addr, s.accessSecret != "", s.enforce, s.topic, s.signer.keyID, fcm, s.state.path)
+	rustore := "off"
+	if s.rustore != nil {
+		rustore = s.rustore.app
+		go s.rustoreLoop()
+	}
+	log.Printf("listening on %s (relay access on %s, for other relays %v, enforced %v), topic %s, key %s, fcm %s, rustore %s, state %s", hs.Addr, as.Addr, s.accessSecret != "", s.enforce, s.topic, s.signer.keyID, fcm, rustore, s.state.path)
 	log.Fatal(hs.ListenAndServe())
 }
 
@@ -259,6 +264,12 @@ func fromEnv() (*server, error) {
 		// A key it cannot use leaves Android without alerts, not the iPhones too.
 		if s.fcm, err = loadFCM(path, &http.Client{Timeout: 15 * time.Second}); err != nil {
 			log.Printf("fcm off: %v", err)
+		}
+	}
+	// Android's purchases: RuStore's API key. Without one, they wait on the phones.
+	if path := os.Getenv("MAU_RUSTORE_KEY_FILE"); path != "" {
+		if s.rustore, err = loadRuStore(path, get("MAU_RUSTORE_APP_ID", defaultRuStoreApp), &http.Client{Timeout: 15 * time.Second}); err != nil {
+			log.Printf("rustore off: %v", err)
 		}
 	}
 	if s.state, err = loadState(filepath.Join(dir, "state.json")); err != nil {
@@ -424,9 +435,11 @@ type server struct {
 	client *http.Client
 	hosts  map[string]string // env → APNs base URL; tests point both at a fake
 	fcm    *fcmSender        // Android's "fcm" env; nil without MAU_FCM_KEY_FILE
-	manage map[string]string // env → channel management base URL
-	limit  limiter
-	state  *store
+	// RuStore's API, for Android's purchases (rustore.go); nil without MAU_RUSTORE_KEY_FILE.
+	rustore *rustoreClient
+	manage  map[string]string // env → channel management base URL
+	limit   limiter
+	state   *store
 	// When the process started: nonces from before it are gone, so a request dated earlier
 	// could be a replay (zero in tests: no such check).
 	started time.Time
