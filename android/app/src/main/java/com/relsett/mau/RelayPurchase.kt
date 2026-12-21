@@ -118,10 +118,15 @@ class RuStore(context: Context) : LicenseStore {
 
         private fun theme(dark: Boolean) = if (dark) SdkTheme.DARK else SdkTheme.LIGHT
 
-        /** A bank app sent the person back to the payment: its link goes to the SDK, nothing else does. */
-        fun proceed(context: Context, intent: Intent?, dark: Boolean) {
+        /**
+         * A bank app sent the person back to the payment: its link goes to the SDK. Only when the
+         * SDK was started for a purchase: the link is open to any app or page, and must not start
+         * it.
+         */
+        fun proceed(intent: Intent?, dark: Boolean) {
             if (intent?.data?.scheme != SCHEME) return
-            runCatching { client(context).getIntentInteractor().proceedIntent(intent, theme(dark)) }
+            val client = started ?: return
+            runCatching { client.getIntentInteractor().proceedIntent(intent, theme(dark)) }
                 .onFailure { Trace.event("rustore intent: ${it.javaClass.simpleName}") }
         }
     }

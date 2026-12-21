@@ -151,7 +151,7 @@ mod tests {
     #[test]
     fn standings_in_words() {
         let now = 1_800_000_000;
-        let s = |licensed, trial_ends, enforced, until| Standing { licensed, trial_ends, enforced, until };
+        let s = |licensed, trial_ends, enforced, until| Standing { licensed, trial_ends, enforced, until, reason: None };
         assert_eq!(describe(&s(true, 0, true, 0), now), "licensed");
         // A grant through 2027-01-31 ends at the start of the next day.
         assert_eq!(describe(&s(true, 0, true, 1_801_440_000), now), "licensed until 2027-01-31");

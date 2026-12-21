@@ -38,10 +38,10 @@ sealed interface RelayStanding {
 
         /** MAU_DEMO_LICENSE=trial|lastday|over|licensed: a standing for the UI tests; nothing is asked. */
         fun pretend(name: String, nowSec: Long): Standing? = when (name) {
-            "trial" -> Standing(licensed = false, trialEnds = nowSec + 5 * DAY - 60, enforced = true, until = 0)
-            "lastday" -> Standing(licensed = false, trialEnds = nowSec + DAY / 2, enforced = true, until = 0)
-            "over" -> Standing(licensed = false, trialEnds = nowSec - DAY, enforced = true, until = 0)
-            "licensed" -> Standing(licensed = true, trialEnds = 0, enforced = true, until = 0)
+            "trial" -> Standing(licensed = false, trialEnds = nowSec + 5 * DAY - 60, enforced = true, until = 0, reason = null)
+            "lastday" -> Standing(licensed = false, trialEnds = nowSec + DAY / 2, enforced = true, until = 0, reason = null)
+            "over" -> Standing(licensed = false, trialEnds = nowSec - DAY, enforced = true, until = 0, reason = null)
+            "licensed" -> Standing(licensed = true, trialEnds = 0, enforced = true, until = 0, reason = null)
             else -> null
         }
 

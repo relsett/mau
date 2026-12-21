@@ -32,6 +32,11 @@ pub struct Standing {
     /// When its license ends (Unix seconds); 0: never, or no license.
     #[serde(default)]
     pub until: i64,
+    /// Why the request was not taken in full, the standing holding all the same: a refused
+    /// purchase ("BadTransaction"), a full license ("TooManyDevices", "SomeHostsLeftOut"), or a
+    /// RuStore purchase the server could not check yet ("StoreUnreachable": send it again).
+    #[serde(default)]
+    pub reason: Option<String>,
 }
 
 /// An Android phone's purchase of the license in RuStore, as its Pay SDK gives it: the server
@@ -50,11 +55,6 @@ pub struct RuStorePurchase {
 struct Answer {
     #[serde(flatten)]
     standing: Standing,
-    /// Why a request was not taken in full (a refused purchase, a full license); the standing
-    /// holds all the same.
-    #[serde(default)]
-    #[allow(dead_code)]
-    reason: Option<String>,
 }
 
 /// What is signed: the method, the path, the time, a nonce and the body's SHA-256
@@ -147,7 +147,8 @@ fn key_from_hex(key: &str) -> Result<SecretKey, MauError> {
 /// Each key in turn signs, naming the computers and the other keys: they join its license if it
 /// has one. A license may have come to any of them (the computer it is paired with named it), so
 /// the first key that is licensed answers; with none, the first key's standing does. A RuStore
-/// `purchase` goes with the first request that is answered.
+/// `purchase` goes with the first request that is answered; the answer's `reason` says whether
+/// the server took it.
 #[uniffi::export(async_runtime = "tokio")]
 pub async fn relay_license(keys: Vec<String>, hosts: Vec<String>, purchase: Option<RuStorePurchase>) -> Result<Standing, MauError> {
     let keys = keys.iter().map(|k| key_from_hex(k)).collect::<Result<Vec<_>, _>>()?;
@@ -160,8 +161,15 @@ pub async fn relay_license(keys: Vec<String>, hosts: Vec<String>, purchase: Opti
         let others = keys.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, k)| hex(k.public().as_bytes()));
         let named = named(hosts.iter().map(|h| h.to_lowercase()).chain(others));
         let Ok(s) = ask_with(&url(), key, &named, &[], purchase.as_ref()).await else { continue };
-        // Taken or refused, the server has had it: the other keys only ask.
-        purchase = None;
+        // Taken, refused or not checkable yet, the server has had it: the other keys only ask,
+        // and the answer that had it is the one that says what became of it.
+        if purchase.take().is_some() {
+            if s.licensed {
+                return Ok(s);
+            }
+            first = Some(s);
+            continue;
+        }
         if s.licensed {
             return Ok(s);
         }
@@ -215,9 +223,9 @@ mod tests {
     #[test]
     fn reads_the_servers_answer() {
         let a: Answer = serde_json::from_str(r#"{"ok":true,"licensed":true,"trial_ends":1795000000,"enforced":false,"until":1800000000}"#).unwrap();
-        assert_eq!(a.standing, Standing { licensed: true, trial_ends: 1795000000, enforced: false, until: 1800000000 });
+        assert_eq!(a.standing, Standing { licensed: true, trial_ends: 1795000000, enforced: false, until: 1800000000, reason: None });
         let b: Answer = serde_json::from_str(r#"{"ok":false,"reason":"BadTransaction","licensed":false,"trial_ends":0,"enforced":true}"#).unwrap();
-        assert_eq!((b.standing.until, b.reason.as_deref()), (0, Some("BadTransaction")));
+        assert_eq!((b.standing.until, b.standing.reason.as_deref()), (0, Some("BadTransaction")));
     }
 
     /// The purchase as push/rustore.go's rustorePurchase reads it.

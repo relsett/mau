@@ -49,6 +49,7 @@ package main
 // where an identifier (a public key) leaves the phone, and it says nothing about the person.
 
 import (
+	"cmp"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/sha256"
@@ -372,6 +373,8 @@ func (s *server) handleLicense(w http.ResponseWriter, body []byte, who caller) {
 		}
 	}
 	license := s.state.licenseOf(who.mac)
+	// Why the answer leaves out part of the request, when it still answers in full otherwise.
+	partly := ""
 	if req.Transaction != "" {
 		tx, err := verifyTransaction(req.Transaction, s.roots)
 		if err == nil && (tx.BundleID != s.topic || tx.ProductID != s.product) {
@@ -409,20 +412,21 @@ func (s *server) handleLicense(w http.ResponseWriter, body []byte, who caller) {
 		s.state.addLicense(license, tx, sandboxLicense)
 	} else if req.RuStore != nil {
 		id, err := s.takeRuStore(req.RuStore, who)
-		if errors.Is(err, errStoreUnreachable) {
-			// Neither taken nor refused: the phone keeps it and sends it again.
+		switch {
+		case errors.Is(err, errStoreUnreachable):
+			// Neither taken nor refused: the rest is answered as a plain question, and the
+			// phone keeps the purchase and sends it again.
 			if s.limit.allow(limit{"rustore-log", 1, time.Minute}) {
 				log.Printf("license from %s: RuStore purchase not checked: %v", who.short(), err)
 			}
-			answer(http.StatusServiceUnavailable, "StoreUnreachable")
-			return
-		}
-		if err != nil {
+			partly = "StoreUnreachable"
+		case err != nil:
 			log.Printf("license from %s refused: RuStore: %v", who.short(), err)
 			answer(http.StatusBadRequest, "BadTransaction")
 			return
+		default:
+			license = id
 		}
-		license = id
 	}
 	if license != "" {
 		// The phone first: hosts that don't fit don't keep it out.
@@ -436,11 +440,11 @@ func (s *server) handleLicense(w http.ResponseWriter, body []byte, who caller) {
 			log.Printf("license …%s: %d device(s) added by %s", last4(license), added+more, who.short())
 		}
 		if err != nil {
-			answer(http.StatusOK, "SomeHostsLeftOut")
+			answer(http.StatusOK, cmp.Or(partly, "SomeHostsLeftOut"))
 			return
 		}
 	}
-	answer(http.StatusOK, "")
+	answer(http.StatusOK, partly)
 }
 
 func last4(s string) string {

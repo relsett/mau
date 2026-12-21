@@ -10,7 +10,7 @@ import org.junit.Test
 class LicenseTest {
     private val now = 1_800_000_000L
     private val day = 24 * 3600L
-    private fun standing(licensed: Boolean = false, trialEnds: Long = 0, until: Long = 0) = Standing(licensed, trialEnds, true, until)
+    private fun standing(licensed: Boolean = false, trialEnds: Long = 0, until: Long = 0) = Standing(licensed, trialEnds, true, until, null)
 
     @Test fun phases() {
         assertNull(RelayStanding.of(null, now))
