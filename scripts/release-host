@@ -1,7 +1,8 @@
 #!/bin/bash -e
-# Builds mau-host, signs it with Developer ID, notarizes it and packs dist/ for scripts/install.sh,
-# with the Linux builds (x86_64 and arm64, cross-built with cargo-zigbuild) and the Android app
-# (mau.apk, signed with the release key) next to it.
+# Builds mau-host for the Mac as one universal binary (Apple silicon and Intel in the one
+# mau-host.tar.gz), signs it with Developer ID, notarizes it and packs dist/ for
+# scripts/install.sh, with the Linux builds (x86_64 and arm64, cross-built with cargo-zigbuild)
+# and the Android app (mau.apk, signed with the release key) next to it.
 #   scripts/release-host            build, sign, notarize → dist/ (nothing is published)
 #   UPLOAD=1 scripts/release-host   also publish dist/ as the GitHub release host-v<version>
 #                                   (`version` in host/Cargo.toml), marked latest
@@ -23,6 +24,11 @@ source "$HOME/.cargo/env"
 # which takes the pairing with it, would let it in): keep a backup of the keystore. Without it,
 # the Android SDK and NDK (cargo-ndk) or google-services.json, dist/ has no APK and UPLOAD=1 stops.
 # UPLOAD=1 also needs gh, signed in with the right to create releases in REPO (install.sh's).
+# The Intel half is cross-built here: rustup target add x86_64-apple-darwin.
+MACS=(aarch64-apple-darwin x86_64-apple-darwin)
+for t in "${MACS[@]}"; do
+  rustup target list --installed | grep -qx "$t" || { echo "No Rust target $t (rustup target add $t)" >&2; exit 1; }
+done
 need() { [[ -n ${!1} ]] || { echo "Set $1: $2" >&2; exit 1; }; }
 need MAU_SIGN_IDENTITY 'the codesigning identity, "Developer ID Application: Your Name (TEAMID)"'
 need MAU_ASC_KEY_ID 'the App Store Connect API key ID (for notarization)'
@@ -97,8 +103,11 @@ fi
 
 # whisper.cpp is built afresh for every target: its build does not notice host/ggml.cmake
 # (the CPU instructions it uses) or .cargo/config.toml changing.
-cargo clean -q -p whisper-rs-sys --release
-MAU_REQUIRE_RELAY_TOKEN=1 cargo build --release -p mau-host
+# On the Mac: Metal on Apple silicon, the CPU on Intel (host/Cargo.toml).
+for t in "${MACS[@]}"; do
+  cargo clean -q -p whisper-rs-sys --release --target "$t"
+  MAU_REQUIRE_RELAY_TOKEN=1 cargo build --release -p mau-host --target "$t"
+done
 rm -rf dist && mkdir dist
 # The Android app, for arm64 phones (first: a key or SDK problem shows before notarizing), with our relay's token and
 # Firebase's config (for push) as in a debug build, signed with the release key.
@@ -119,7 +128,8 @@ if [[ -z $NO_APK ]]; then
   (cd dist && shasum -a 256 mau.apk > mau.apk.sha256)
   ASSETS+=(mau.apk mau.apk.sha256)
 fi
-cp target/release/mau-host dist/
+lipo -create -output dist/mau-host target/aarch64-apple-darwin/release/mau-host target/x86_64-apple-darwin/release/mau-host
+[[ $(lipo -archs dist/mau-host) == "x86_64 arm64" ]] || { echo "dist/mau-host is not arm64 and x86_64: $(lipo -archs dist/mau-host)" >&2; exit 1; }
 codesign --force --options runtime --timestamp --sign "$IDENTITY" --identifier app.mau.host dist/mau-host
 ditto -c -k dist/mau-host dist/notarize.zip
 xcrun notarytool submit dist/notarize.zip "${ASC[@]}" --wait --timeout 30m | tee dist/notarize.log
@@ -152,13 +162,13 @@ echo "dist/ for $TAG ($COMMIT): ${ASSETS[*]}"
 ! tag_taken || { echo "$TAG was taken while building: not publishing" >&2; exit 1; }
 # gh creates it as a draft, uploads every file, then publishes it: nobody sees it half-uploaded.
 (cd dist && gh release create "$TAG" "${ASSETS[@]}" -R "$REPO" --target "$COMMIT" --latest \
-  --title "Mau host $VERSION" --notes "The Mau host for macOS (Apple silicon) and Linux (x86_64, arm64). To install or update it:
+  --title "Mau host $VERSION" --notes "The Mau host for the Mac and Linux (x86_64, arm64). To install or update it:
 
 \`\`\`sh
 curl --proto '=https' --tlsv1.2 -fsSL https://github.com/$REPO/releases/latest/download/install.sh | sh
 \`\`\`
 
-The Mac binary is signed with Developer ID and notarized; each Linux archive has an \`ssh-keygen\` signature (\`.sig\`, namespace \`mau-host\`) that install.sh checks.
+The Mac binary is universal (Apple silicon and Intel), signed with Developer ID and notarized; each Linux archive has an \`ssh-keygen\` signature (\`.sig\`, namespace \`mau-host\`) that install.sh checks.
 
 The Android app (arm64, Android 10 and later) is \`mau.apk\`, signed with the certificate whose SHA-256 is \`$APK_CERT\`.")
 [[ $(gh api "repos/$REPO/releases/latest" --jq .tag_name) == "$TAG" ]] || gh release edit "$TAG" -R "$REPO" --latest >/dev/null

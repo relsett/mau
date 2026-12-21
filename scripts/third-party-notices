@@ -5,7 +5,7 @@
     scripts/third-party-notices --check    fail if the committed file is out of date
 
 Covers every Rust crate in the iOS core (mau-core for aarch64-apple-ios) and the host
-(mau-host for aarch64-apple-darwin), normal dependencies only (build scripts and dev
+(mau-host for aarch64-apple-darwin and x86_64-apple-darwin), normal dependencies only (build scripts and dev
 dependencies do not ship), with the license files each crate publishes, read from
 ~/.cargo/registry or vendor/; the WhisperKit Swift package (its LICENSE and NOTICES, from
 Xcode's SourcePackages checkout of the version pinned in ios/project.yml); the Whisper model;
@@ -27,6 +27,7 @@ OUT = os.path.join(ROOT, "THIRD_PARTY_NOTICES")
 BUILDS = [  # (who ships it, package, target)
     ("iPhone app", "mau-core", "aarch64-apple-ios"),
     ("Mac host", "mau-host", "aarch64-apple-darwin"),
+    ("Mac host", "mau-host", "x86_64-apple-darwin"),
 ]
 WORKSPACE = {"mau-core", "mau-host"}
 LICENSE_FILE = re.compile(r"^(licen[cs]e|copying|notice|copyright|unlicense|authors-licen)", re.I)

@@ -1,5 +1,5 @@
 //! Dictation turned into text on the computer (`Request::Transcribe`): whisper.cpp inside the
-//! host, on the GPU (Metal) on a Mac and on the CPU on Linux, with Whisper large-v3 turbo,
+//! host, on the GPU (Metal) on an Apple-silicon Mac and on the CPU elsewhere (Intel Macs, Linux), with Whisper large-v3 turbo,
 //! which `models` downloads on first use. One take at a time, in the order they came; the
 //! model stays loaded for `IDLE` after the last one. A take lives only in memory and is never
 //! written down, nor is what was heard: neither reaches the log (whisper.cpp's own included).
@@ -269,7 +269,7 @@ mod whisper {
         // whisper.cpp's and ggml's log lines go nowhere: they could name the language heard.
         whisper_rs::install_logging_hooks();
         let mut params = WhisperContextParameters::default();
-        // The GPU where there is one (Metal, on the Mac); flash attention is faster on both.
+        // The GPU where there is one (Metal, on an Apple-silicon Mac); flash attention is faster on both.
         params.flash_attn(true);
         if !gpu {
             params.use_gpu(false);
@@ -586,7 +586,7 @@ mod tests {
         let cpu = std::env::var("MAU_WHISPER_CPU").is_ok_and(|v| !v.is_empty());
         let languages: Vec<String> = std::env::var("MAU_WHISPER_LANGUAGES").unwrap_or("ru,en".into()).split(',').map(String::from).collect();
         let mut m = whisper::load_on(&model, !cpu).unwrap();
-        println!("{} ({}, {} threads): loaded in {} ms", model.display(), if cpu || !cfg!(target_os = "macos") { "CPU" } else { "Metal" }, threads(), started.elapsed().as_millis());
+        println!("{} ({}, {} threads): loaded in {} ms", model.display(), if cpu || !cfg!(all(target_os = "macos", target_arch = "aarch64")) { "CPU" } else { "Metal" }, threads(), started.elapsed().as_millis());
         let mut names: Vec<_> = std::fs::read_dir(&clips).unwrap().filter_map(|e| e.ok()?.path().file_stem()?.to_str().map(String::from)).collect();
         names.sort();
         names.dedup();
