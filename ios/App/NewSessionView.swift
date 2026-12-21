@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct NewSessionView: View {
-    /// Where to start: a group's "New session here" fills it in.
+    /// Where to start: "+" over a workspace fills it in.
     struct Preset: Identifiable {
         let id = UUID()
         var folder: String?
