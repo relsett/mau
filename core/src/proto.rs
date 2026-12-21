@@ -563,8 +563,14 @@ pub enum Request {
     /// Your own name for a session, shown instead of the agent's title ("" = back to it).
     Rename { id: String, title: String },
     /// The session's replies up to `ms` (its `last_reply_ms` as the phone has it) were seen on
-    /// this phone: `Reply::Ok`. Hosts before it fail to read the request and drop the stream.
-    Seen { id: String, ms: i64 },
+    /// this phone: `Reply::Ok`. `instance`: the session's as the phone had it; another one under
+    /// the same id now is not marked. Hosts before it fail to read the request and drop the stream.
+    Seen {
+        id: String,
+        ms: i64,
+        #[serde(default)]
+        instance: Option<String>,
+    },
     /// Closes the session's pane, ending the agent.
     Close { id: String },
     /// A picture on the Mac the agent mentioned (an absolute path): `Reply::Ok`, then its bytes.

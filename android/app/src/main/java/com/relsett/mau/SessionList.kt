@@ -84,6 +84,8 @@ class SessionList(
 
     /** Newest message first. Bookkeeping (compaction, redraws) does not move a session. */
     fun set(list: List<SessionInfo>, visible: String? = this.visible, now: Long = System.currentTimeMillis()) {
+        // A chat left open while the phone is locked is not being read.
+        val visible = visible.takeIf { inFront }
         for (s in list) if (s.status == Status.WORKING || s.status == Status.BLOCKED) busyAt[s.id] = now
         _sessions.value = list.sortedByDescending { it.sortMs }
         _loaded.value = true
@@ -105,7 +107,10 @@ class SessionList(
             _lastSeen.value = seen
             saveSeen()
         }
-        list.firstOrNull { it.id == visible }?.let { tell(it) }
+        for (s in list) {
+            if (s.id == visible) look(s)
+            if (s.id in looked) tell(s)
+        }
     }
 
     // Held still while scrolled
@@ -165,16 +170,31 @@ class SessionList(
      * is read, and `lastSeen` only covers the moment before the computer has heard.
      */
     var keepsSeen: (String) -> Boolean = { false }
-    /** Tells the session's computer its replies up to a time were seen here (`untold` if not). */
-    var tellSeen: (String, Long) -> Unit = { _, _ -> }
-    /** What was told, so the same is not told again with every list. */
+    /** Tells the session's computer its replies up to a time were seen here, with its `instance` (`untold` if it did not hear). */
+    var tellSeen: (String, Long, String?) -> Unit = { _, _, _ -> }
+    /** Seen here, until the computer's list says it has heard. */
+    private val looked = mutableMapOf<String, Long>()
+    /** What was told (or is being told), so the same is not told again with every list. */
     private val told = mutableMapOf<String, Long>()
+    /** The app is in front: the open session counts as seen only then. */
+    var inFront = true
 
-    /** Its computer hears that its replies were seen here, once each, if it keeps that. */
+    /** Its replies so far were seen here: its computer is to hear it, if it keeps that. */
+    private fun look(s: SessionInfo) {
+        if (!keepsSeen(s.id) || s.lastReplyMs <= s.seenMs) return
+        looked[s.id] = maxOf(looked[s.id] ?: 0, s.lastReplyMs)
+    }
+
+    /** Tells the computer what was seen here until its list says it heard: once each, again after a failure with the next list. */
     private fun tell(s: SessionInfo) {
-        if (!keepsSeen(s.id) || s.lastReplyMs <= s.seenMs || told[s.id] == s.lastReplyMs) return
-        told[s.id] = s.lastReplyMs
-        tellSeen(s.id, s.lastReplyMs)
+        val at = looked[s.id] ?: return
+        if (s.seenMs >= at || !keepsSeen(s.id)) {
+            looked.remove(s.id)
+            return
+        }
+        if (told[s.id] == at) return
+        told[s.id] = at
+        tellSeen(s.id, at, s.instance)
     }
 
     /** The computer did not hear it: told again with the next list. */
@@ -185,6 +205,7 @@ class SessionList(
     /** You have seen the session's newest reply (it opened, or closed again). */
     fun markSeen(id: String) {
         val s = info(id) ?: return
+        look(s)
         tell(s)
         val at = maxOf(_lastSeen.value[id] ?: 0, s.lastReplyMs)
         if (_lastSeen.value[id] == at) return

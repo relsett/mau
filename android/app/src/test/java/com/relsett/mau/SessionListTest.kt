@@ -117,8 +117,8 @@ class SessionListTest {
     @Test fun aComputerThatKeepsWhatWasSeenIsTheTruth() {
         val list = SessionList()
         list.keepsSeen = { true }
-        val told = mutableListOf<Pair<String, Long>>()
-        list.tellSeen = { id, ms -> told += id to ms }
+        val told = mutableListOf<Long>()
+        list.tellSeen = { _, ms, _ -> told += ms }
         // Nobody has read "new", even on a phone that sees it for the first time; "elsewhere"
         // was read on another phone or at the computer.
         list.set(listOf(s("new", 100), s("elsewhere", 100, seenAtMac = 100)))
@@ -128,16 +128,24 @@ class SessionListTest {
         list.markSeen("new")
         list.markSeen("new")
         assertFalse(list.isUnread(list.info("new")!!))
+        assertEquals(listOf(100L), told)
+        // Not heard (the link was down): told again with the next list, the chat closed or not.
         list.visible = "new"
-        list.set(listOf(s("new", 100)))
-        assertEquals(listOf("new" to 100L), told)
-        // Not heard (the link was down): told again with the next list.
-        list.untold("new", 100)
-        list.set(listOf(s("new", 100)))
-        assertEquals(listOf("new" to 100L, "new" to 100L), told)
+        list.set(listOf(s("new", 200)))
+        list.untold("new", 200)
+        list.visible = null
+        list.set(listOf(s("new", 200)))
+        assertEquals(listOf(100L, 200L, 200L), told)
         // Heard: nothing more to tell.
-        list.set(listOf(s("new", 100, seenAtMac = 100)))
-        assertEquals(2, told.size)
+        list.set(listOf(s("new", 200, seenAtMac = 200)))
+        list.set(listOf(s("new", 200, seenAtMac = 200)))
+        assertEquals(3, told.size)
+        // A chat left open on a locked phone is not being read.
+        list.inFront = false
+        list.visible = "new"
+        list.set(listOf(s("new", 300, seenAtMac = 200)))
+        assertTrue(list.isUnread(list.info("new")!!))
+        assertEquals(3, told.size)
     }
 
     @Test fun seenStateLivesWithItsComputer() {

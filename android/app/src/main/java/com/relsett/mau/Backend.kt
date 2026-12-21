@@ -49,7 +49,7 @@ interface Backend {
     suspend fun rename(session: String, title: String)
     suspend fun close(session: String)
     /** The session's replies up to `ms` were seen here (computers that keep it, `Catalog.keepsSeen`). */
-    suspend fun seen(session: String, ms: Long) {}
+    suspend fun seen(session: String, ms: Long, instance: String?) {}
     suspend fun folders(): List<String>
     /** What `host`'s agents and holders are, their models and their words (null: the primary). */
     suspend fun capabilities(host: String?): Capabilities
@@ -156,9 +156,9 @@ class LiveBackend(private val connection: Connection) : Backend {
         mau.close(id)
     }
 
-    override suspend fun seen(session: String, ms: Long) {
+    override suspend fun seen(session: String, ms: Long, instance: String?) {
         val (mau, id) = route(session)
-        mau.seen(id, ms)
+        mau.seen(id, ms, instance)
     }
 
     override suspend fun folders(): List<String> = mau(newSessionHost).folders()

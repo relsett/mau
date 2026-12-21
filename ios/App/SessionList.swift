@@ -21,11 +21,15 @@ final class SessionList {
     /// Whether the session's computer keeps what the phones have seen: then its `seenMs` is
     /// what is read, and `lastSeen` only covers the moment before the computer has heard.
     @ObservationIgnored var keepsSeen: @MainActor (String) -> Bool = { _ in false }
-    /// Tells the session's computer its replies up to a time were seen here; false: it did
-    /// not hear (told again with the next list).
-    @ObservationIgnored var tellSeen: @MainActor (String, Int64) async -> Bool = { _, _ in true }
-    /// What was told, so the same is not told again with every list.
+    /// Tells the session's computer its replies up to a time were seen here (with the
+    /// session's `instance`); false: it did not hear.
+    @ObservationIgnored var tellSeen: @MainActor (String, Int64, String?) async -> Bool = { _, _, _ in true }
+    /// Seen here, until the computer's list says it has heard.
+    @ObservationIgnored private var looked: [String: Int64] = [:]
+    /// What was told (or is being told), so the same is not told again with every list.
     @ObservationIgnored private var told: [String: Int64] = [:]
+    /// The app is in front: the open session counts as seen only then.
+    @ObservationIgnored var inFront = true
 
     /// Where this Mac's data lives; nil in the demo (nothing is kept).
     @ObservationIgnored private(set) var storage: MacStorage?
@@ -127,6 +131,8 @@ final class SessionList {
 
     /// Newest message first. Bookkeeping (compaction, redraws) does not move a session.
     func set(_ list: [SessionInfo], visible: String?) {
+        // A chat left open while the phone is locked is not being read.
+        let visible = inFront ? visible : nil
         let now = Date()
         var quieted = false
         for s in list {
@@ -155,7 +161,10 @@ final class SessionList {
             if lastSeen[s.id] != seen { lastSeen[s.id] = seen; changed = true }
         }
         if changed { saveSeen() }
-        if let visible, let s = list.first(where: { $0.id == visible }) { tell(s) }
+        for s in list where s.id == visible || looked[s.id] != nil {
+            if s.id == visible { look(s) }
+            tell(s)
+        }
     }
 
     /// The status that decides a session's section: one that just stopped working stays with
@@ -196,6 +205,7 @@ final class SessionList {
 
     func markSeen(_ id: String) {
         guard let s = info(id) else { return }
+        look(s)
         tell(s)
         let seen = max(lastSeen[id] ?? 0, s.lastReplyMs)
         guard lastSeen[id] != seen else { return }
@@ -203,13 +213,25 @@ final class SessionList {
         saveSeen()
     }
 
-    /// Its computer hears that its replies were seen here, once each, if it keeps that.
+    /// Its replies so far were seen here: its computer is to hear it, if it keeps that.
+    private func look(_ s: SessionInfo) {
+        guard keepsSeen(s.id), s.lastReplyMs > s.seenMs else { return }
+        looked[s.id] = max(looked[s.id] ?? 0, s.lastReplyMs)
+    }
+
+    /// Tells the computer what was seen here until its list says it heard: once each, again
+    /// after a failure with the next list.
     private func tell(_ s: SessionInfo) {
-        guard keepsSeen(s.id), s.lastReplyMs > s.seenMs, told[s.id] != s.lastReplyMs else { return }
-        let (id, at) = (s.id, s.lastReplyMs)
+        guard let at = looked[s.id] else { return }
+        if s.seenMs >= at || !keepsSeen(s.id) {
+            looked[s.id] = nil
+            return
+        }
+        guard told[s.id] != at else { return }
+        let id = s.id
         told[id] = at
         Task {
-            if await !tellSeen(id, at), told[id] == at { told[id] = nil }
+            if await !tellSeen(id, at, s.instance), told[id] == at { told[id] = nil }
         }
     }
 

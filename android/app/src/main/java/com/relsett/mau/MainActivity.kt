@@ -69,6 +69,8 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         (application as MauApplication).inFront = true
+        model.list.inFront = true
+        model.list.visible?.let(model::markSeen)
         val voice = Voice.get(this)
         model.appeared(voice.settings.engine.value)
         model.wake()
@@ -78,6 +80,7 @@ class MainActivity : ComponentActivity() {
     override fun onPause() {
         super.onPause()
         (application as MauApplication).inFront = false
+        model.list.inFront = false
     }
 
     override fun onStop() {

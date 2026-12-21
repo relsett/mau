@@ -30,7 +30,7 @@ protocol Backend: AnyObject {
     func rename(_ session: String, to title: String) async throws
     func close(_ session: String) async throws
     /// The session's replies up to `ms` were seen here (computers that keep it, `keepsSeen`).
-    func seen(_ session: String, upTo ms: Int64) async throws
+    func seen(_ session: String, upTo ms: Int64, instance: String?) async throws
     func folders() async throws -> [String]
     /// What `host`'s agents and holders are, their models and their words (nil: the primary).
     func capabilities(on host: String?) async throws -> Capabilities
@@ -49,7 +49,7 @@ protocol Backend: AnyObject {
 }
 
 extension Backend {
-    func seen(_ session: String, upTo ms: Int64) async throws {}
+    func seen(_ session: String, upTo ms: Int64, instance: String?) async throws {}
 }
 
 /// The real computers, through each one's `Connection`: the primary's, and one per other
@@ -148,9 +148,9 @@ final class LiveBackend: Backend {
         let (mau, id) = try route(session)
         try await mau.close(id: id)
     }
-    func seen(_ session: String, upTo ms: Int64) async throws {
+    func seen(_ session: String, upTo ms: Int64, instance: String?) async throws {
         let (mau, id) = try route(session)
-        try await mau.seen(id: id, ms: ms)
+        try await mau.seen(id: id, ms: ms, instance: instance)
     }
     func folders() async throws -> [String] { try await mau(newSessionHost).folders() }
     func capabilities(on host: String?) async throws -> Capabilities { try await mau(host).capabilities() }

@@ -244,10 +244,13 @@ impl Registry {
     }
 
     /// A phone saw session `id`'s replies up to `ms`: every phone counts them seen from the
-    /// next scan. Never past the session's own last reply, so a pane id given to a newer
-    /// conversation since the phone looked marks none of its replies.
-    pub fn seen_on_phone(&self, id: &str, ms: i64) {
+    /// next scan. Not when the id is another session's now (`instance`), and never past the
+    /// session's own last reply.
+    pub fn seen_on_phone(&self, id: &str, ms: i64, instance: Option<&str>) {
         let Some(s) = self.get(id) else { return };
+        if instance.is_some() && s.info.instance.as_deref() != instance {
+            return;
+        }
         let ms = ms.min(s.info.last_reply_ms);
         if ms > 0 {
             self.seen.lock().unwrap().advance(&name_key(&s), ms, now_ms());
@@ -1674,20 +1677,26 @@ mod tests {
         let (reply, seen) = scan(herdr_claude("w1:p1", &first)).await;
         assert_eq!(seen, 0, "unread");
         // A phone saw it: the next scan says so to every phone.
-        reg.seen_on_phone("herdr:w1:p1", reply);
+        reg.seen_on_phone("herdr:w1:p1", reply, None);
         assert_eq!(scan(herdr_claude("w1:p1", &first)).await, (reply, reply));
         // Never back, never past the reply, nothing for a session not listed.
-        reg.seen_on_phone("herdr:w1:p1", reply - 1);
-        reg.seen_on_phone("herdr:w9:p9", reply + 1);
+        reg.seen_on_phone("herdr:w1:p1", reply - 1, None);
+        reg.seen_on_phone("herdr:w9:p9", reply + 1, None);
         assert_eq!(scan(herdr_claude("w1:p1", &first)).await, (reply, reply));
         // The pane went to a newer conversation before the phone's word came: none of its
         // replies is marked.
         let (reply2, _) = scan(herdr_claude("w1:p1", &second)).await;
-        reg.seen_on_phone("herdr:w1:p1", reply);
+        reg.seen_on_phone("herdr:w1:p1", reply, None);
         let (_, seen2) = scan(herdr_claude("w1:p1", &second)).await;
         assert!(seen2 < reply2);
-        reg.seen_on_phone("herdr:w1:p1", reply2 + 60_000);
-        assert_eq!(scan(herdr_claude("w1:p1", &second)).await, (reply2, reply2), "capped at its last reply");
+        // Another session under the id now (its instance tells): nothing is marked.
+        let mut other = herdr_claude("w1:p1", &second);
+        other.info.instance = Some("t2".into());
+        scan(other.clone()).await;
+        reg.seen_on_phone("herdr:w1:p1", reply2, Some("t1"));
+        assert!(scan(other.clone()).await.1 < reply2);
+        reg.seen_on_phone("herdr:w1:p1", reply2 + 60_000, Some("t2"));
+        assert_eq!(scan(other).await, (reply2, reply2), "capped at its last reply");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
