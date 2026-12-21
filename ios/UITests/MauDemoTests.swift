@@ -112,7 +112,9 @@ final class MauDemoTests: XCTestCase {
         let row = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier == 'session-row' AND label CONTAINS 'Release notes'"))
             .firstMatch
-        // Further down Recent.
+        // Further down Recent, whichever tab the last run left picked.
+        XCTAssertTrue(app.buttons["tab-recent"].waitForExistence(timeout: 10))
+        app.buttons["tab-recent"].tap()
         for _ in 0..<4 where !row.isHittable { app.swipeUp() }
         XCTAssertTrue(row.waitForExistence(timeout: 5))
         row.tap()
@@ -156,6 +158,8 @@ final class MauDemoTests: XCTestCase {
         let row = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier == 'session-row' AND label CONTAINS 'Release notes'"))
             .firstMatch
+        XCTAssertTrue(app.buttons["tab-recent"].waitForExistence(timeout: 10))
+        app.buttons["tab-recent"].tap()
         for _ in 0..<4 where !row.isHittable { app.swipeUp() }
         XCTAssertTrue(row.waitForExistence(timeout: 5))
         row.tap()
@@ -213,6 +217,8 @@ final class MauDemoTests: XCTestCase {
         let row = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier == 'session-row' AND label CONTAINS 'Release notes'"))
             .firstMatch
+        XCTAssertTrue(app.buttons["tab-recent"].waitForExistence(timeout: 10))
+        app.buttons["tab-recent"].tap()
         for _ in 0..<4 where !row.isHittable { app.swipeUp() }
         XCTAssertTrue(row.waitForExistence(timeout: 5))
         row.tap()
