@@ -4,7 +4,7 @@ import com.relsett.mau.core.Standing
 
 /**
  * Where this phone stands with our relays (ios/App/RelayLicense.swift's `Phase`), as our server
- * says (push/license.go). Android has no purchase: it gets in through its 14-day trial, a license
+ * says (push/license.go): its 14-day trial, a purchase in RuStore (`RelayPurchase.kt`), a license
  * the owner granted, or the license of a computer it is paired with (the computer names it).
  */
 sealed interface RelayStanding {
@@ -19,8 +19,12 @@ sealed interface RelayStanding {
     companion object {
         private const val DAY = 24 * 3600L
 
-        /** What the server's answer comes to at `nowSec` (Unix seconds); null before it answered. */
-        fun of(s: Standing?, nowSec: Long): RelayStanding? {
+        /**
+         * What the server's answer comes to at `nowSec` (Unix seconds); null before it answered.
+         * A purchase the server has not had yet (`unsent`) shows as bought, as on iOS.
+         */
+        fun of(s: Standing?, nowSec: Long, unsent: Boolean = false): RelayStanding? {
+            if (unsent) return Licensed
             if (s == null) return null
             if (s.licensed) return Licensed
             if (s.trialEnds == 0L) return NotStarted

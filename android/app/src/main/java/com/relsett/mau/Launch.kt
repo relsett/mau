@@ -45,6 +45,10 @@ data class Launch(
     val testPhoto: Boolean = false,
     /** MAU_DEMO_LICENSE=trial|lastday|over|licensed: where the phone stands with our relays (`RelayStanding.pretend`). */
     val demoLicense: String? = null,
+    /** MAU_DEMO_PRICE="1 000 ₽": the relay license is on sale at that price (`DemoStore`); without it a test has no store. */
+    val demoPrice: String? = null,
+    /** MAU_RUSTORE=1: a debug build asks RuStore all the same (it refuses a debug signature: to see how). */
+    val rustore: Boolean = false,
 ) {
     /** A test's launch: a model of its own, never the one kept. */
     val isTest: Boolean get() = this != Launch()
@@ -78,6 +82,8 @@ data class Launch(
                 open = intent.getStringExtra("MAU_DEMO_OPEN")?.split('/')?.filter { it.isNotEmpty() } ?: emptyList(),
                 testPhoto = on("MAU_TEST_PHOTO"),
                 demoLicense = intent.getStringExtra("MAU_DEMO_LICENSE"),
+                demoPrice = intent.getStringExtra("MAU_DEMO_PRICE"),
+                rustore = on("MAU_RUSTORE"),
             )
         }
     }

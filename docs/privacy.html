@@ -77,10 +77,10 @@ service logs, which can hold IP addresses, are kept for up to 14 days.</p>
 <p>Our relay is free for 14 days from a device’s first connection; after that, Mau connects
 through it only with the lifetime license (an in-app purchase). To know where each device stands, our server keeps its
 public key with the times of its first and last connection and, once you buy the license, the
-App Store’s transaction number and which of your devices (by public key) it covers. It never
-learns your name or Apple ID. A device without a license that hasn’t connected for 90 days is
+App Store’s transaction number (on Android, RuStore’s invoice number) and which of your devices
+(by public key) it covers. It never learns your name, your Apple ID or your RuStore account. A device without a license that hasn’t connected for 90 days is
 forgotten; a licensed one leaves its license after 365 days without a connection. If a purchase
-is refunded, its transaction number is kept, so that the refund holds. One license covers one
+is refunded, its transaction or invoice number is kept, so that the refund holds. One license covers one
 person's devices: your Mac tells our server which phones (by public key) are paired with it, so
 that they share its license, and a license we give by hand is kept the same way, with when it
 ends. Each of our relays asks our server about a device by its public key alone, and remembers
@@ -171,6 +171,14 @@ store it.</p>
 <p>Apple delivers notifications and Live Activity updates (APNs) and handles the App Store
 purchase. We receive no personal information about you from the purchase. Apple’s own privacy
 policy applies to those services.</p>
+
+<h2>RuStore (Android)</h2>
+<p>On Android the license is bought through RuStore. The app starts RuStore’s payment library
+only when you open Settings → Relays while using our relay, or come back to a payment from your
+bank’s app. RuStore handles the payment and, through that library, collects what its own privacy
+policy describes, including its analytics and crash reports. To check a purchase, our server asks
+RuStore about its invoice and learns whether it is paid or refunded, for which product, and when.
+Of that it keeps only the invoice number, as above.</p>
 
 <h2>Data on your devices</h2>
 <ul>
