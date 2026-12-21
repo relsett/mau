@@ -1107,6 +1107,36 @@ final class RecentOrderTests: XCTestCase {
         XCTAssertEqual(read.others.map(\.id), ["new", "read", "other"])
         XCTAssertEqual(sections(searching: true).unread.map(\.id), ["old"])
     }
+
+    /// A computer that keeps what was seen is the truth: what another phone read is read here,
+    /// what nobody read is unread even on a phone that sees the session for the first time,
+    /// and what is read here goes to the computer once.
+    func testSeenKeptByTheComputer() async {
+        let list = SessionList()
+        list.keepsSeen = { _ in true }
+        var told: [(String, Int64)] = []
+        list.tellSeen = { id, ms in told.append((id, ms)); return true }
+        func reply(_ id: String, _ ms: Int64, seen: Int64 = 0) -> SessionInfo {
+            var s = at(id, ms, .idle)
+            s.lastReplyMs = ms
+            s.seenMs = seen
+            return s
+        }
+        list.set([reply("new", 100), reply("elsewhere", 100, seen: 100)], visible: nil)
+        XCTAssertTrue(list.isUnread(list.info("new")!), "nobody has read it")
+        XCTAssertFalse(list.isUnread(list.info("elsewhere")!), "read on another phone or the Mac")
+        list.markSeen("new")
+        XCTAssertFalse(list.isUnread(list.info("new")!), "read here before the computer says so")
+        list.markSeen("new")
+        list.set([reply("new", 100, seen: 100)], visible: "new")
+        for _ in 0..<20 where told.isEmpty { await Task.yield() }
+        XCTAssertEqual(told.map(\.0), ["new"])
+        XCTAssertEqual(told.first?.1, 100)
+        // A computer from before keeps nothing: the phone's own marks, as they were.
+        let old = SessionList()
+        old.set([reply("first", 100)], visible: nil)
+        XCTAssertFalse(old.isUnread(old.info("first")!), "first seen starts read")
+    }
 }
 
 /// The holders' tabs: in the computer's order, one only where sessions are, Recent when the tab

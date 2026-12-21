@@ -89,11 +89,12 @@ class SessionList(
         _loaded.value = true
         // A session listed under an id is the one its unsent messages belong to (`SessionStore.belongs`).
         for (info in list) info.instance?.let { stores.peek(info.id)?.belongs(it) }
-        // Sessions seen for the first time start read; the open one stays read.
+        // Sessions seen for the first time start read, unless their computer keeps what was
+        // seen; the open one stays read.
         val seen = _lastSeen.value.toMutableMap()
         var changed = false
         for (s in list) {
-            if (seen[s.id] != null && s.id != visible) continue
+            if ((seen[s.id] != null || keepsSeen(s.id)) && s.id != visible) continue
             val at = maxOf(seen[s.id] ?: 0, s.lastReplyMs)
             if (seen[s.id] != at) {
                 seen[s.id] = at
@@ -104,6 +105,7 @@ class SessionList(
             _lastSeen.value = seen
             saveSeen()
         }
+        list.firstOrNull { it.id == visible }?.let { tell(it) }
     }
 
     // Held still while scrolled
@@ -153,12 +155,37 @@ class SessionList(
      * The agent's latest message is newer than anything you wrote since, and you have not seen it
      * here or at the computer.
      */
-    fun isUnread(s: SessionInfo, seen: Map<String, Long> = _lastSeen.value): Boolean =
-        s.lastReplyMs > 0 && s.lastReplyMs >= s.lastMessageMs && s.lastReplyMs > maxOf(seen[s.id] ?: Long.MAX_VALUE, s.seenMs)
+    fun isUnread(s: SessionInfo, seen: Map<String, Long> = _lastSeen.value): Boolean {
+        val mine = seen[s.id] ?: if (keepsSeen(s.id)) 0 else Long.MAX_VALUE
+        return s.lastReplyMs > 0 && s.lastReplyMs >= s.lastMessageMs && s.lastReplyMs > maxOf(mine, s.seenMs)
+    }
+
+    /**
+     * Whether the session's computer keeps what the phones have seen: then its `seenMs` is what
+     * is read, and `lastSeen` only covers the moment before the computer has heard.
+     */
+    var keepsSeen: (String) -> Boolean = { false }
+    /** Tells the session's computer its replies up to a time were seen here (`untold` if not). */
+    var tellSeen: (String, Long) -> Unit = { _, _ -> }
+    /** What was told, so the same is not told again with every list. */
+    private val told = mutableMapOf<String, Long>()
+
+    /** Its computer hears that its replies were seen here, once each, if it keeps that. */
+    private fun tell(s: SessionInfo) {
+        if (!keepsSeen(s.id) || s.lastReplyMs <= s.seenMs || told[s.id] == s.lastReplyMs) return
+        told[s.id] = s.lastReplyMs
+        tellSeen(s.id, s.lastReplyMs)
+    }
+
+    /** The computer did not hear it: told again with the next list. */
+    fun untold(id: String, at: Long) {
+        if (told[id] == at) told.remove(id)
+    }
 
     /** You have seen the session's newest reply (it opened, or closed again). */
     fun markSeen(id: String) {
         val s = info(id) ?: return
+        tell(s)
         val at = maxOf(_lastSeen.value[id] ?: 0, s.lastReplyMs)
         if (_lastSeen.value[id] == at) return
         _lastSeen.value = _lastSeen.value + (id to at)

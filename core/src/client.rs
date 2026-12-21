@@ -483,6 +483,12 @@ impl Mau {
         self.ask(Request::Rename { id, title }).await.map(|_| ())
     }
 
+    /// Tells the computer the session's replies up to `ms` were seen here
+    /// (`Capabilities::keeps_seen`).
+    pub async fn seen(&self, id: String, ms: i64) -> Result<()> {
+        self.ask(Request::Seen { id, ms }).await.map(|_| ())
+    }
+
     /// Closes the session's pane on the Mac.
     pub async fn close(&self, id: String) -> Result<()> {
         self.ask(Request::Close { id }).await.map(|_| ())

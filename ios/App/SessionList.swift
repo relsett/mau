@@ -18,6 +18,14 @@ final class SessionList {
     private(set) var settleTick = 0
     /// When you last saw each session's newest agent message (unix ms).
     private(set) var lastSeen: [String: Int64] = [:]
+    /// Whether the session's computer keeps what the phones have seen: then its `seenMs` is
+    /// what is read, and `lastSeen` only covers the moment before the computer has heard.
+    @ObservationIgnored var keepsSeen: @MainActor (String) -> Bool = { _ in false }
+    /// Tells the session's computer its replies up to a time were seen here; false: it did
+    /// not hear (told again with the next list).
+    @ObservationIgnored var tellSeen: @MainActor (String, Int64) async -> Bool = { _, _ in true }
+    /// What was told, so the same is not told again with every list.
+    @ObservationIgnored private var told: [String: Int64] = [:]
 
     /// Where this Mac's data lives; nil in the demo (nothing is kept).
     @ObservationIgnored private(set) var storage: MacStorage?
@@ -139,13 +147,15 @@ final class SessionList {
         for s in list {
             if let instance = s.instance { stores[s.id]?.belongs(to: instance) }
         }
-        // Sessions seen for the first time start read; the open one stays read.
+        // Sessions seen for the first time start read, unless their computer keeps what was
+        // seen; the open one stays read.
         var changed = false
-        for s in list where lastSeen[s.id] == nil || s.id == visible {
+        for s in list where (lastSeen[s.id] == nil && !keepsSeen(s.id)) || s.id == visible {
             let seen = max(lastSeen[s.id] ?? 0, s.lastReplyMs)
             if lastSeen[s.id] != seen { lastSeen[s.id] = seen; changed = true }
         }
         if changed { saveSeen() }
+        if let visible, let s = list.first(where: { $0.id == visible }) { tell(s) }
     }
 
     /// The status that decides a session's section: one that just stopped working stays with
@@ -180,15 +190,27 @@ final class SessionList {
     /// The agent's latest message is newer than anything you wrote since, and you have not
     /// seen it here or on the Mac.
     func isUnread(_ s: SessionInfo) -> Bool {
-        s.lastReplyMs > 0 && s.lastReplyMs >= s.lastMessageMs && s.lastReplyMs > max(lastSeen[s.id] ?? .max, s.seenMs)
+        let mine = lastSeen[s.id] ?? (keepsSeen(s.id) ? 0 : .max)
+        return s.lastReplyMs > 0 && s.lastReplyMs >= s.lastMessageMs && s.lastReplyMs > max(mine, s.seenMs)
     }
 
     func markSeen(_ id: String) {
         guard let s = info(id) else { return }
+        tell(s)
         let seen = max(lastSeen[id] ?? 0, s.lastReplyMs)
         guard lastSeen[id] != seen else { return }
         lastSeen[id] = seen
         saveSeen()
+    }
+
+    /// Its computer hears that its replies were seen here, once each, if it keeps that.
+    private func tell(_ s: SessionInfo) {
+        guard keepsSeen(s.id), s.lastReplyMs > s.seenMs, told[s.id] != s.lastReplyMs else { return }
+        let (id, at) = (s.id, s.lastReplyMs)
+        told[id] = at
+        Task {
+            if await !tellSeen(id, at), told[id] == at { told[id] = nil }
+        }
     }
 
     // MARK: Stores

@@ -243,6 +243,17 @@ impl Registry {
         })
     }
 
+    /// A phone saw session `id`'s replies up to `ms`: every phone counts them seen from the
+    /// next scan. Never past the session's own last reply, so a pane id given to a newer
+    /// conversation since the phone looked marks none of its replies.
+    pub fn seen_on_phone(&self, id: &str, ms: i64) {
+        let Some(s) = self.get(id) else { return };
+        let ms = ms.min(s.info.last_reply_ms);
+        if ms > 0 {
+            self.seen.lock().unwrap().advance(&name_key(&s), ms, now_ms());
+        }
+    }
+
     /// Writes the seen marks now if any moved (the host is stopping).
     pub fn save_seen(&self) {
         self.seen.lock().unwrap().save();
@@ -1640,6 +1651,43 @@ mod tests {
         assert_eq!(seen2, 0);
         // The first conversation in another pane (a restarted Herdr) keeps its mark.
         assert_eq!(scan(herdr_claude("w2:p5", &first), false).await, (reply, reply));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn what_one_phone_saw_counts_on_every_phone() {
+        let dir = std::env::temp_dir().join(format!("mau-seen-phone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let first = claude_transcript(&dir, "5e55a0e0-0000-4000-8000-00000000000c", "2026-12-01T10:00:00.000Z");
+        let second = claude_transcript(&dir, "5e55a0e0-0000-4000-8000-00000000000d", "2026-12-01T11:00:00.000Z");
+        let reg = Registry::new(Backends { tmux: Tmux { socket: None }, herdr: None, herdr_gui: None, codex_app: None });
+        let scan = |s: Session| {
+            let reg = reg.clone();
+            async move {
+                let mut list = [s];
+                reg.add_transcripts(&mut list, &[false]).await;
+                let [s] = list;
+                reg.list.send_replace(vec![s.clone()]);
+                (s.info.last_reply_ms, s.info.seen_ms)
+            }
+        };
+        let (reply, seen) = scan(herdr_claude("w1:p1", &first)).await;
+        assert_eq!(seen, 0, "unread");
+        // A phone saw it: the next scan says so to every phone.
+        reg.seen_on_phone("herdr:w1:p1", reply);
+        assert_eq!(scan(herdr_claude("w1:p1", &first)).await, (reply, reply));
+        // Never back, never past the reply, nothing for a session not listed.
+        reg.seen_on_phone("herdr:w1:p1", reply - 1);
+        reg.seen_on_phone("herdr:w9:p9", reply + 1);
+        assert_eq!(scan(herdr_claude("w1:p1", &first)).await, (reply, reply));
+        // The pane went to a newer conversation before the phone's word came: none of its
+        // replies is marked.
+        let (reply2, _) = scan(herdr_claude("w1:p1", &second)).await;
+        reg.seen_on_phone("herdr:w1:p1", reply);
+        let (_, seen2) = scan(herdr_claude("w1:p1", &second)).await;
+        assert!(seen2 < reply2);
+        reg.seen_on_phone("herdr:w1:p1", reply2 + 60_000);
+        assert_eq!(scan(herdr_claude("w1:p1", &second)).await, (reply2, reply2), "capped at its last reply");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

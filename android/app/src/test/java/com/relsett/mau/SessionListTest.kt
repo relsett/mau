@@ -114,6 +114,32 @@ class SessionListTest {
         assertFalse(list.isUnread(list.info("b")!!))
     }
 
+    @Test fun aComputerThatKeepsWhatWasSeenIsTheTruth() {
+        val list = SessionList()
+        list.keepsSeen = { true }
+        val told = mutableListOf<Pair<String, Long>>()
+        list.tellSeen = { id, ms -> told += id to ms }
+        // Nobody has read "new", even on a phone that sees it for the first time; "elsewhere"
+        // was read on another phone or at the computer.
+        list.set(listOf(s("new", 100), s("elsewhere", 100, seenAtMac = 100)))
+        assertTrue(list.isUnread(list.info("new")!!))
+        assertFalse(list.isUnread(list.info("elsewhere")!!))
+        // Read here: at once, before the computer says so, and the computer hears it once.
+        list.markSeen("new")
+        list.markSeen("new")
+        assertFalse(list.isUnread(list.info("new")!!))
+        list.visible = "new"
+        list.set(listOf(s("new", 100)))
+        assertEquals(listOf("new" to 100L), told)
+        // Not heard (the link was down): told again with the next list.
+        list.untold("new", 100)
+        list.set(listOf(s("new", 100)))
+        assertEquals(listOf("new" to 100L, "new" to 100L), told)
+        // Heard: nothing more to tell.
+        list.set(listOf(s("new", 100, seenAtMac = 100)))
+        assertEquals(2, told.size)
+    }
+
     @Test fun seenStateLivesWithItsComputer() {
         val root = Files.createTempDirectory("seen").toFile()
         val host = "0123456789abcdef"

@@ -32,6 +32,9 @@ final class Catalog {
         keepNames()
     }
 
+    /// The computer keeps what the phones have seen (`SessionInfo.seenMs` is what is read).
+    func keepsSeen(on host: String?) -> Bool { hosts[host ?? ""]?.keepsSeen ?? false }
+
     /// A computer that is gone: its words go too.
     func forget(host: String) {
         guard byHost.removeValue(forKey: host) != nil else { return }

@@ -583,6 +583,10 @@ async fn one_reply(server: &Server, phone: &str, req: Request, recv: &mut RecvSt
             to_reply(answer_form(server, &id, &answers, request_id.as_deref()).await)
         }
         Request::Rename { id, title } => to_reply(rename(server, &id, &title).await),
+        Request::Seen { id, ms } => {
+            server.reg.seen_on_phone(&id, ms);
+            Reply::Ok
+        }
         Request::Close { id } => to_reply(async { server.reg.backends.close(&session(server, &id)?).await }.await),
         Request::Upload { name, size } => reply_with(upload(&name, size, recv).await, |path| Reply::Uploaded { path }),
         Request::Dictation { id, at, text, engine, size } => to_reply(keep_dictation(&id, at, &text, &engine, size, recv).await),
