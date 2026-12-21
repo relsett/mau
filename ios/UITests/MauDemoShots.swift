@@ -40,25 +40,22 @@ final class MauDemoShots: XCTestCase {
         shot("close-dialog")
     }
 
-    func testOlder() throws {
+    /// A holder's tab with its workspaces, then one of them opened.
+    func testWorkspace() throws {
         guard let d = ProcessInfo.processInfo.environment["SHOT_DIR"] else { throw XCTSkip("TEST_RUNNER_SHOT_DIR not set") }
         dir = d
         app = XCUIApplication()
         app.launchEnvironment["MAU_DEMO"] = "1"
-        app.launchArguments += ["-sessionsTab2", "spaces"]
+        app.launchEnvironment["MAU_DEMO_TMUX"] = "1"
+        app.launchArguments += ["-sessionsTab2", "herdr"]
         app.launch()
-        sleep(2)
-        app.swipeUp()
-        app.swipeUp()
+        let workspace = app.descendants(matching: .any).matching(identifier: "workspace").firstMatch
+        XCTAssertTrue(workspace.waitForExistence(timeout: 10))
         sleep(1)
-        let older = app.descendants(matching: .any).matching(identifier: "older").firstMatch
-        XCTAssertTrue(older.waitForExistence(timeout: 5))
-        shot("older-folded")
-        older.tap()
+        shot("workspaces")
+        workspace.tap()
         sleep(1)
-        app.swipeUp()
-        sleep(1)
-        shot("older-open")
+        shot("workspace-open")
     }
 
     func testShots() throws {

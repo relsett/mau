@@ -232,8 +232,8 @@ final class MauDemoTests: XCTestCase {
         keep("files-kept-out")
     }
 
-    /// Recent on the left, then a tab for each holder; only a holder's tab has
-    /// workspace headers, and the tab you pick is the one the app opens with next time. (Recent being
+    /// Recent on the left, then a tab for each holder; only a holder's tab lists
+    /// its workspaces, and the tab you pick is the one the app opens with next time. (Recent being
     /// the first one shown is the default of `SessionsView.tab`: other tests here leave Herdr
     /// picked.)
     func testRecentAndWorkspaces() {
@@ -247,8 +247,8 @@ final class MauDemoTests: XCTestCase {
         XCTAssertLessThan(recent.frame.minX, spaces.frame.minX, "Recent is not on the left")
         // Herdr only: no tab for a holder with no sessions.
         XCTAssertFalse(app.buttons["tab-tmux"].exists, "a tab for tmux without its sessions")
-        // A space's header: only a holder's tab has them (below the sections on top: scroll to it).
-        let group = app.descendants(matching: .any).matching(identifier: "project").firstMatch
+        // A workspace's row: only a holder's tab has them (below the sections on top: scroll to it).
+        let group = app.descendants(matching: .any).matching(identifier: "workspace").firstMatch
         let row = app.descendants(matching: .any)["session-row"]
         func findGroup() -> Bool {
             for _ in 0..<4 where !group.waitForExistence(timeout: 2) { app.swipeUp() }
@@ -265,7 +265,7 @@ final class MauDemoTests: XCTestCase {
             if let previous, previous.exists { XCTAssertLessThan(previous.frame.minY, header.frame.minY) }
             previous = header
         }
-        XCTAssertFalse(findGroup(), "Recent has workspace headers")
+        XCTAssertFalse(findGroup(), "Recent lists workspaces")
         app.swipeDown(); app.swipeDown()
         spaces.tap()
         XCTAssertTrue(spaces.isSelected)
@@ -281,26 +281,31 @@ final class MauDemoTests: XCTestCase {
         XCTAssertTrue(recent.isSelected)
     }
 
+    /// A holder's tab lists its workspaces; one opens only its own sessions on a screen of its own,
+    /// which keeps the row you were at through a chat and back, and through going back to the list.
     func testKeepsPlaceInLongWorkspace() {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["MAU_DEMO"] = "1"
         app.launchEnvironment["MAU_DEMO_MANY"] = "1"
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launch()
         let recent = app.buttons["tab-recent"], herdr = app.buttons["tab-herdr"]
         XCTAssertTrue(herdr.waitForExistence(timeout: 10))
         herdr.tap()
-        let more = app.buttons["more-sessions"].firstMatch
         let rows = app.descendants(matching: .any).matching(identifier: "session-row")
         func row(_ title: String) -> XCUIElement {
             rows.matching(NSPredicate(format: "label CONTAINS %@", title)).firstMatch
         }
-        let first = row("Notes #1")
-        for _ in 0..<3 {
-            if more.exists && more.isHittable { more.tap(); break }
-            if first.exists && first.isHittable { break }
-            app.swipeUp()
-        }
+        let mau = app.descendants(matching: .any).matching(identifier: "workspace")
+            .matching(NSPredicate(format: "label BEGINSWITH 'Mau'")).firstMatch
+        for _ in 0..<4 where !(mau.exists && mau.isHittable) { app.swipeUp() }
+        XCTAssertTrue(mau.isHittable, "no Mau workspace")
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "workspace").count, 3)
+        mau.tap()
+        XCTAssertTrue(herdr.waitForNonExistence(timeout: 5), "the workspace did not open")
+        XCTAssertTrue(row("Fix flaky login").waitForExistence(timeout: 5))
+        XCTAssertFalse(row("Release notes").exists, "a session of Notes in Mau")
         let deep = row("Notes #20")
         let searchTop = app.searchFields.firstMatch.exists ? app.searchFields.firstMatch.frame.minY : app.frame.maxY
         for _ in 0..<8 where !deep.exists || !deep.isHittable || deep.frame.maxY > searchTop - 24 {
@@ -308,22 +313,23 @@ final class MauDemoTests: XCTestCase {
         }
         XCTAssertTrue(deep.isHittable)
         let y = deep.frame.minY
+        let back = app.navigationBars.buttons.element(boundBy: 0)
         deep.tap()
-        XCTAssertTrue(app.navigationBars.buttons.firstMatch.waitForExistence(timeout: 5))
-        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        back.tap()
         XCTAssertTrue(deep.waitForExistence(timeout: 5))
         XCTAssertEqual(deep.frame.minY, y, accuracy: 3)
-        // A pinned tab can report isHittable == false on return. Tap the visible
-        // centre without letting XCTest scroll the list to expose it.
-        func tapTab(_ tab: XCUIElement) {
-            tab.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-            XCTAssertTrue(tab.wait(for: \.isSelected, toEqual: true, timeout: 4))
-        }
-        tapTab(recent)
-        tapTab(herdr)
+        // Back to the list, and in again.
+        back.tap()
+        XCTAssertTrue(herdr.waitForExistence(timeout: 5))
+        XCTAssertTrue(mau.waitForExistence(timeout: 5))
+        mau.tap()
         XCTAssertTrue(deep.waitForExistence(timeout: 5))
         XCTAssertEqual(deep.frame.minY, y, accuracy: 3)
-        tapTab(recent)
+        back.tap()
+        XCTAssertTrue(recent.waitForExistence(timeout: 5))
+        recent.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(recent.wait(for: \.isSelected, toEqual: true, timeout: 4))
     }
 
     /// Sessions in Herdr and in tmux: a tab for each, each holding only its own sessions in its
@@ -355,9 +361,9 @@ final class MauDemoTests: XCTestCase {
             app.descendants(matching: .any)
                 .matching(NSPredicate(format: "identifier == 'session-row' AND label CONTAINS %@", title)).firstMatch
         }
-        func header(_ name: String) -> XCUIElement {
+        func workspace(_ name: String) -> XCUIElement {
             app.descendants(matching: .any)
-                .matching(NSPredicate(format: "identifier == 'project' AND label CONTAINS %@", name)).firstMatch
+                .matching(NSPredicate(format: "identifier == 'workspace' AND label CONTAINS %@", name)).firstMatch
         }
         // The quiet tmux card lives in Others, below the three sections on top.
         func recentHasTmux() -> Bool {
@@ -369,9 +375,13 @@ final class MauDemoTests: XCTestCase {
         XCTAssertTrue(recentHasTmux(), "Recent leaves tmux out")
         app.swipeDown()
         tmux.tap()
-        XCTAssertTrue(header("ops").waitForExistence(timeout: 10), "tmux's session is not a group")
-        XCTAssertTrue(row("Disk usage").exists, "tmux's tab is missing a session")
+        XCTAssertTrue(workspace("ops").waitForExistence(timeout: 10), "tmux's session is not a workspace")
         XCTAssertFalse(row("Fix flaky login").exists, "Herdr's session in tmux's tab")
+        workspace("ops").tap()
+        XCTAssertTrue(row("Disk usage").waitForExistence(timeout: 5), "tmux's workspace is missing a session")
+        XCTAssertFalse(row("Fix flaky login").exists, "Herdr's session in tmux's workspace")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(herdr.waitForExistence(timeout: 5))
         herdr.tap()
         XCTAssertTrue(row("Fix flaky login").waitForExistence(timeout: 10))
         XCTAssertFalse(row("Nightly backup").exists, "tmux's session in Herdr's tab")
@@ -465,7 +475,7 @@ final class MauDemoTests: XCTestCase {
         // Herdr GUI stays snug below the tab strip without extra section top padding.
         let gui = app.buttons["tab-herdr-gui"]
         gui.tap()
-        let group = app.descendants(matching: .any).matching(identifier: "project").firstMatch
+        let group = app.descendants(matching: .any).matching(identifier: "workspace").firstMatch
         XCTAssertTrue(group.waitForExistence(timeout: 5))
         let guiGroupY = group.frame.minY
         app.swipeUp()

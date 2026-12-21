@@ -25,8 +25,6 @@ final class MauUITests: XCTestCase {
             app.launchEnvironment["MAU_TICKET2_NAME"] = env["MAU_TICKET2_NAME"] ?? "UITestServer"
         }
         if env["MAU_TRACE"] == "1" { app.launchEnvironment["MAU_TRACE"] = "1" }
-        // These tests read the sessions by space; Recent opens first (for this launch only).
-        app.launchArguments += ["-sessionsTab2", "spaces"]
         // Every holder shown, whatever a demo test left hidden.
         app.launchArguments += ["-hiddenHolders", ""]
         // System alerts (local network, notifications) would block taps.
@@ -38,6 +36,11 @@ final class MauUITests: XCTestCase {
             return false
         }
         app.launch()
+        // These tests find their sessions on Recent, whatever tab a test before left: a holder's
+        // tab holds its quiet ones a screen deeper, in their workspace. Tapped, not a launch
+        // argument, which would hold the tab there for the whole test.
+        let recent = app.buttons["tab-recent"]
+        if recent.waitForExistence(timeout: 10) { recent.tap() }
     }
 
     // MARK: Helpers
@@ -848,19 +851,21 @@ final class MauUITests: XCTestCase {
         XCTAssertTrue(composer.waitForExistence(timeout: long), "the resumed session did not open")
     }
 
-    /// Sessions sit under their project; its header folds them away and back.
-    func test31_projectFolds() {
-        let header = element("project")
-        XCTAssertTrue(header.waitForExistence(timeout: long), "no project header")
+    /// A holder's tab lists its workspaces; a tap opens one's sessions, Back returns to the list.
+    func test31_workspaceOpens() {
+        let holder = app.buttons["tab-tmux"]
+        XCTAssertTrue(holder.waitForExistence(timeout: long), "no tmux tab")
+        holder.tap()
+        // Below the sessions waiting, unread or working.
+        let workspace = element("workspace")
+        for _ in 0..<5 where !(workspace.exists && workspace.isHittable) { app.swipeUp() }
+        XCTAssertTrue(workspace.waitForExistence(timeout: 5), "no workspace row")
+        workspace.tap()
         let rows = app.descendants(matching: .any).matching(identifier: "session-row")
-        let before = rows.count
-        header.tap()
-        let fewer = expectation(for: NSPredicate { _, _ in rows.count < before }, evaluatedWith: nil)
-        wait(for: [fewer], timeout: 5)
-        XCTAssertEqual(header.value as? String, "Collapsed")
-        header.tap()
-        let back = expectation(for: NSPredicate { _, _ in rows.count == before }, evaluatedWith: nil)
-        wait(for: [back], timeout: 5)
+        XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 5), "the workspace has no sessions")
+        XCTAssertFalse(element("workspace").exists, "workspace rows over a workspace")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(workspace.waitForExistence(timeout: 5), "Back did not return to the list")
     }
 
     /// Not a check: a long chat read down from far up, then the jump button (screen recording).
