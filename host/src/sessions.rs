@@ -1083,24 +1083,28 @@ pub struct SeenMarks {
     marks: HashMap<String, (i64, i64)>,
     dirty: bool,
     saved: Option<Instant>,
+    /// With no marks kept yet (a first run, or a file that could not be read), replies from
+    /// before this start count as seen: until then nothing kept what was read.
+    read_before: i64,
 }
 
 impl SeenMarks {
     /// What `path` keeps; a missing file is a first run, one that cannot be read starts
     /// empty too (said once in the log).
     pub fn load(path: Option<PathBuf>) -> Self {
-        let marks = match path.as_ref().map(std::fs::read) {
-            None => HashMap::new(),
-            Some(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => HashMap::new(),
+        let (marks, first) = match path.as_ref().map(std::fs::read) {
+            None => (HashMap::new(), false),
+            Some(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => (HashMap::new(), true),
             Some(read) => match read.map_err(anyhow::Error::from).and_then(|b| Ok(serde_json::from_slice(&b)?)) {
-                Ok(marks) => marks,
+                Ok(marks) => (marks, false),
                 Err(e) => {
                     eprintln!("seen: {} unreadable, starting empty: {e:#}", path.as_ref().unwrap().display());
-                    HashMap::new()
+                    (HashMap::new(), true)
                 }
             },
         };
-        let mut m = SeenMarks { path, marks, dirty: false, saved: None };
+        let read_before = if first { now_ms() } else { 0 };
+        let mut m = SeenMarks { path, marks, dirty: false, saved: None, read_before };
         m.prune(now_ms());
         m
     }
@@ -1108,7 +1112,7 @@ impl SeenMarks {
     /// Up to when `key`'s replies were seen; `looking`: its last reply so far is seen now. A
     /// conversation that has one is listed today.
     pub fn mark(&mut self, key: &str, looking: bool, last_reply: i64, now: i64) -> i64 {
-        if looking && last_reply > 0 {
+        if last_reply > 0 && (looking || (last_reply < self.read_before && !self.marks.contains_key(key))) {
             self.advance(key, last_reply, now);
         }
         let Some((seen, listed)) = self.marks.get_mut(key) else { return 0 };
@@ -1567,7 +1571,7 @@ mod tests {
         let now = now_ms();
         let mut m = SeenMarks::load(Some(path.clone()));
         assert_eq!(m.mark("read", true, 1_000, now), 1_000, "looked at");
-        assert_eq!(m.mark("unread", false, 2_000, now), 0, "never looked at");
+        assert_eq!(m.mark("unread", false, now + 2_000, now), 0, "never looked at");
         m.save();
         assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         let kept = String::from_utf8(std::fs::read(&path).unwrap()).unwrap();
@@ -1698,6 +1702,23 @@ mod tests {
         reg.seen_on_phone("herdr:w1:p1", reply2 + 60_000, Some("t2"));
         assert_eq!(scan(other).await, (reply2, reply2), "capped at its last reply");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_first_run_counts_older_replies_as_seen() {
+        let path = seen_file("first");
+        let now = now_ms();
+        let (old, new) = (now - 60_000, now + 60_000);
+        let mut m = SeenMarks::load(Some(path.clone()));
+        assert_eq!(m.mark("old", false, old, now), old, "replied before marks were kept");
+        assert_eq!(m.mark("new", false, new, now), 0, "replied since");
+        m.save();
+        let mut m = SeenMarks::load(Some(path.clone()));
+        assert_eq!(m.mark("other", false, old, now), 0, "with the file, only what was looked at");
+        std::fs::write(&path, b"{").unwrap();
+        assert_eq!(SeenMarks::load(Some(path.clone())).mark("other", false, old, now), old, "an unreadable file is a first run too");
+        assert_eq!(SeenMarks::load(None).mark("other", false, old, now), 0, "nothing kept, nothing assumed");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]
