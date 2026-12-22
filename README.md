@@ -1,66 +1,98 @@
 # Mau
 
-Claude wants to `rm -rf migrations/`. You're in line for coffee. Tap **No**.
+[Русский](README.ru.md)
 
-Mau puts the coding agents running on your computer on your iPhone, Apple Watch and Android
-phone. Same agents, same terminal panes. Answer them from anywhere, and when you sit back down, they're
-right where you left them.
+Mau controls the agents on your host from iPhone, Android, and Apple Watch. A single native app gives you Claude Code, Codex, Oh My Pi, and Antigravity CLI: read conversations, reply in them, approve edits, and start new ones.
 
-Free and open source. **[Get it on the App Store](https://apps.apple.com/app/id6839684029)**, and for
-Android **[in RuStore](https://www.rustore.ru/catalog/app/com.relsett.mau)** or as an [APK](https://github.com/relsett/mau/releases/latest/download/mau.apk).
+Your harnesses keep running where they already live: Herdr, tmux, or Codex Desktop. Step away from the host, continue on the phone, come back, and pick up in the same window.
 
-<img src="docs/img/00-hero.jpg" width="100%" alt="Herdr on a computer and Mau on an iPhone showing the same three agent sessions">
+**[App Store](https://apps.apple.com/app/id6839684029)** · **[RuStore](https://www.rustore.ru/catalog/app/com.relsett.mau)** · [APK for Android](https://github.com/relsett/mau/releases/latest/download/mau.apk)
 
-## Set up in a minute
+<img src="docs/img/00-hero.jpg" width="100%" alt="Herdr on the host and Mau on an iPhone showing the same three agent sessions">
 
-On a Mac or a Linux machine with Herdr or tmux, run:
+## What you need
+
+- A macOS or Linux host running agents in [Herdr](https://herdr.dev), tmux, or Codex Desktop.
+- An iPhone or Android phone, plus an Apple Watch if you wear one.
+
+If an agent runs in a plain terminal window, start it with `mau claude`, `mau codex`, or `mau agy`: the command wraps the process in tmux.
+
+## Setup
+
+Run on the host:
 
 ```sh
 curl --proto '=https' --tlsv1.2 -fsSL https://github.com/relsett/mau/releases/latest/download/install.sh | sh
 ```
 
-Scan the QR code it prints with Mau, and your agents show up on the phone. No account, no SSH,
-no VPN, no ports to open.
+The script installs `mau-host`, sets up launch at login, and prints a QR code. Scan it in the app, and both devices recognize each other by their keys.
 
-<img src="docs/img/01-zero-setup.jpg" width="100%" alt="Install the host, scan its QR code with Mau, and the agents appear on the phone">
+<img src="docs/img/01-zero-setup.jpg" width="100%" alt="Install mau-host, scan its QR code in Mau, and your agents appear on the phone">
 
-## What you get
+## What it does
 
-- **Questions turn into buttons.** "Allow this edit?" arrives as a card with Yes and No, and a
-  plan arrives as a checklist you can approve.
-- **You know when it's your turn.** A notification, a Live Activity on the lock screen, a tap
-  on the wrist.
-- **Talk back.** Dictate a reply. Whisper transcribes it on the iPhone, so your voice stays there.
-- **Start work from the couch.** Launch a new agent in any Herdr workspace or folder, and find
-  it running when you get to your desk.
-- **One list** for Claude Code, Codex, Oh My Pi and Antigravity CLI.
-- **Private.** End-to-end encrypted. Notifications are sealed on your computer, so our servers
-  and Apple only ever carry ciphertext.
+- Agent questions arrive as cards with buttons, and plans open as checklists you can approve with a tap.
+- Waiting agents trigger a push notification. On iPhone the status stays on the lock screen in a Live Activity, and an Apple Watch buzzes.
+- Voice replies run through Whisper on the iPhone or on the host, keeping recordings on your own devices.
+- New sessions start from the phone too: pick a folder or a Herdr workspace, and the agent launches on the host.
+- The host sends parsed messages and buttons while the phone caches history locally. Even on a weak connection, the whole thread opens and scrolls.
+- Transport over iroh is built into the app: traffic starts through a relay and moves to a direct path as soon as a route appears. The link survives network changes, leaving the phone's VPN slot free for your own profile.
+- Keys stay on your devices alone: the relay, push server, Apple, and Google forward encrypted packets.
+- Adding a new harness or holder takes a `mau-host` update, while the mobile app stays as it is.
 
 <img src="docs/img/03-keep-going-on-your-phone.jpg" width="100%" alt="Answering an agent's question from the phone">
-<img src="docs/img/04-reply-by-voice.jpg" width="100%" alt="Dictating a reply, transcribed on the iPhone">
+<img src="docs/img/04-reply-by-voice.jpg" width="100%" alt="Replying by voice, transcribed on the iPhone">
 <img src="docs/img/05-start-from-the-phone.jpg" width="100%" alt="Starting a new agent in a Herdr workspace from the phone">
 
-## Made for Herdr
+## Where the agents run
 
-Herdr keeps every agent in its own pane and knows which one needs you. Mau carries that picture
-to your phone: the same workspaces, in the same order, with the same state. An agent never
-leaves its pane, so nothing is lost on the way between your desk and your pocket.
+[Herdr](https://herdr.dev) puts each agent in its own pane and marks the ones waiting for input. Mau mirrors the workspace order and statuses across both the terminal and desktop apps.
 
-Plain tmux works too: Mau finds agents in any pane and groups them by folder.
+In tmux, `mau-host` finds agents in any pane and groups them by session. Codex Desktop works on macOS as well, sharing threads and approvals.
 
-Codex Desktop works on the Mac as well. Mau starts its bundled app-server and relaunches the
-app once; after that the same threads, messages and approvals stay in step on the desk and phone.
+You can pair several hosts at once, such as a Mac and a Linux server, and see every session in one list.
 
-<img src="docs/img/02-vibe-code-in-herdr.jpg" width="100%" alt="Claude Code, Codex and Oh My Pi side by side in Herdr workspaces">
-<img src="docs/img/06-back-at-the-laptop.jpg" width="100%" alt="Back in Herdr, the agent started from the phone is running in its workspace">
+<img src="docs/img/02-vibe-code-in-herdr.jpg" width="100%" alt="Claude Code, Codex, and Oh My Pi side by side in Herdr workspaces">
+<img src="docs/img/06-back-at-the-laptop.jpg" width="100%" alt="In Herdr, an agent started from the phone running in its workspace">
 
-## What it costs
+## How Mau compares
 
-The app is free, every feature of it, notifications included. Mau connects your phone and
-your computer through a relay. Ours is free for 14 days, then $9.99 once (1000 ₽ in RuStore), for up to
-20 of your devices. A relay of your own is free forever: see [Your own relay](#your-own-relay). The code
-is AGPL.
+Checked against each project's site on December 22, 2026. If something is off, please [open an issue](https://github.com/relsett/mau/issues).
+
+| Project | How agents run | Mobile and network | Price | License |
+|---|---|---|---|---|
+| **Mau** | As before: Herdr, tmux, Codex Desktop | Chat with buttons, voice, Apple Watch; iroh | Free. Our relay after 14 days: $9.99 once | AGPL |
+| [Moshi](https://getmoshi.app) | In a terminal over SSH or mosh | Terminal, chat in Pro, voice, Watch; Tailscale or tunnel | Free tier. Pro $14.99/mo or $199 once | Closed |
+| [Happy](https://happy.engineering) | In Happy's app or via `happy` | Chat, voice; E2E relay | Free. Voice paid after 20 min/mo | MIT |
+| [Paseo](https://paseo.sh) | Under Paseo's daemon, can import a terminal session | Chat, voice; E2E relay or Tailscale | Free | Apache 2.0 |
+
+Moshi is built around a mobile terminal over SSH or mosh, with a chat view in Pro. Happy and Paseo are open source too, and they start agents under their own wrappers. Mau attaches to the harnesses you already run.
+
+### When Claude or Codex is enough
+
+For a single agent, the built-in clients do the job. [Remote Control](https://code.claude.com/docs/en/remote-control) drives Claude Code under a Claude subscription, routing traffic through Anthropic's servers. [Mobile ChatGPT](https://learn.chatgpt.com/docs/remote-connections) shows Codex sessions from the desktop app via OpenAI's relay. Mau helps once you run several harnesses side by side and want them in one list.
+
+## Why
+
+My setup brings several harnesses together inside Herdr. I liked the native remote control in Codex and Claude, though each one lives in its own app. At the time, Moshi was the best fit for that workflow.
+
+Networking fell on me back then: Moshi added its own tunnel later, in version 4.8. Tailscale was out because it takes the phone's VPN slot, and I refused to keep switching profiles.
+
+To reach a home host behind NAT, I set up FRP: `frps` ran on a server with a public IP, `frpc` dialed out to it from the Mac, and the phone connected to the agents through that proxy.
+
+In practice, mosh lagged, and reading a long session over a weak link was rough: it syncs only the visible screen, so scrolling stalls on the round trip. Moshi has a chat view too, though I found its layout confusing and the buttons tiny.
+
+So I built Mau around my own setup. I use it every day on iPhone, Android, and Apple Watch, and put the code out in the open.
+
+## Pricing
+
+The app and notifications are free. Our relay includes a 14-day trial; after that, a one-time purchase of $9.99 on the App Store or 1000 ₽ in RuStore covers up to 20 devices. Hosting `iroh-relay` yourself leaves the server as the only cost (see [Your own relay](#your-own-relay)).
+
+## Open source
+
+The whole project lives in this repository under the [AGPL](LICENSE): the mobile apps, `mau-host`, relay configs, and the push server. You can read the source, build it yourself, and deploy it on your own infrastructure.
+
+Contributors and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for the details.
 
 ## How it works
 
@@ -83,83 +115,75 @@ is AGPL.
                                                  └──────────────────┘
 ```
 
-- **Pairing.** `mau pair` on the computer shows a QR code; the phone scans it once. The code
-  carries a one-time secret, good for 3 minutes, and from then on the computer knows the phone
-  by its key.
-  `mau pair` waits and says which phone paired; `mau phones` lists them, `mau forget` drops one.
-- **The link.** Phone and computer talk over [iroh](https://github.com/n0-computer/iroh):
-  QUIC, encrypted end to end between the two devices' keys. Every connection starts through an
-  iroh relay: the phone finds the computer there by its key, and Mau has no other way to find
-  it, even on the same network. Once they are connected, iroh looks for a direct path (same
-  network, or hole punching across networks) and moves the traffic there when it finds one;
-  otherwise it stays on the relay, which forwards encrypted packets it cannot read.
-  Ours is two relays in different datacenters, one to you: the computer listens on the first,
-  and on the second while it cannot reach the first; the phone looks for it on both.
-- **The computer.** `mau-host` finds the agents' panes in Herdr workspaces (and plain tmux),
-  reads their transcripts and Claude Code hooks to know what each one is doing, and types what
-  you send into the pane.
-- **Notifications.** When an agent finishes or asks something, the computer seals the alert with a
-  key only your phone holds (AES-256-GCM) and hands it to the push server, which passes it to
-  Apple's push service (APNs), or for an Android phone to Firebase Cloud Messaging. The phone's
-  notification extension (on Android, the app) opens it. The push server, Apple and Google see
-  only ciphertext.
-- **Dictation.** On the iPhone with Whisper (WhisperKit; the computer downloads the model
-  from Hugging Face and copies it to the phone over the Mau link); on the computer, where the
-  phone sends the recording over the Mau link and `mau-host` runs Whisper itself (whisper.cpp,
-  Metal on an Apple-silicon Mac, the CPU on an Intel Mac and on Linux); or through OpenRouter with your own API key. For the
-  computer's own Whisper the host downloads large-v3 turbo (one 874 MB file, pinned and checked
-  against its SHA-256) at the first dictation into `~/Library/Application Support/Mau/Models`
-  (Linux: `~/.local/share/mau/models`); it takes about 1 GB of memory while loaded and is let go
-  after 10 minutes without dictation. On an Intel Mac and on Linux it needs AVX2 (x86_64) or
-  ARMv8.2 with dot product (arm64).
+### Pairing
 
-| Directory | What |
+`mau pair` on the host prints a QR code that the phone scans once. That code carries a one-time secret valid for 3 minutes; after that, both sides know each other by their keys.
+
+`mau pair` waits and prints which phone connected. `mau phones` lists paired devices, and `mau forget` removes one.
+
+### The link
+
+Phone and host communicate over [iroh](https://github.com/n0-computer/iroh) using QUIC encrypted end to end between their keys. Every link starts through a relay, the only discovery path even on the same network.
+
+Once connected, iroh probes for a direct path on the local LAN or via hole punching and shifts traffic there when one works. Otherwise packets keep moving through the relay, which forwards ciphertext it cannot read.
+
+Our service runs two relays in different datacenters presented as one. The host listens on the first and moves to the second while the first is unreachable, while the phone checks both.
+
+### The host
+
+`mau-host` finds agents in Herdr (the terminal app and the desktop one), in plain tmux panes and in Codex Desktop threads. It reads their transcripts and the hooks of Claude Code and Codex to track state, and types messages you send straight into the pane.
+
+### Notifications
+
+When an agent finishes or asks a question, the host seals the alert with a key held only by your phone (AES-256-GCM) and sends it to the push server. That server forwards it to Apple's push service (APNs) or, on Android, to Firebase Cloud Messaging.
+
+The iOS notification extension or the Android app decrypts it on arrival. The push server, Apple, and Google see only ciphertext.
+
+### Dictation
+
+Speech recognition runs in three ways:
+
+- On the iPhone with WhisperKit (`mau-host` fetches the model from Hugging Face and streams it to the phone over the Mau link).
+- On the host with whisper.cpp, where the phone uploads audio over the Mau link and `mau-host` transcribes it using Metal on Apple silicon or the CPU on Intel Macs and Linux.
+- Through OpenRouter with your own API key.
+
+For host-side Whisper, `mau-host` downloads large-v3 turbo (a single 874 MB file, pinned and verified against its SHA-256) on the first dictation into `~/Library/Application Support/Mau/Models` on macOS or `~/.local/share/mau/models` on Linux. The model uses about 1 GB of memory while loaded and unloads after 10 minutes of idle time. On Intel Macs and Linux it requires AVX2 (x86_64) or ARMv8.2 with dot product (arm64).
+
+### Repository layout
+
+| Directory | Contents |
 |---|---|
-| `ios/` | The iPhone app, its notification and Live Activity extensions, the watch app (SwiftUI) |
-| `core/` | `mau-core`: the Rust protocol and iroh client, linked into the app through UniFFI |
-| `host/` | `mau-host`: the companion on the computer (Rust) |
-| `relay/` | Config and deploy script for the iroh relay |
-| `push/` | `mau-push`: the push server for APNs and FCM (Go) and its deploy script |
+| `ios/` | iPhone app, notification and Live Activity extensions, Apple Watch app (SwiftUI) |
+| `android/` | Android app (Kotlin, Compose) |
+| `core/` | `mau-core`: Rust protocol and iroh client, linked into the mobile apps via UniFFI |
+| `host/` | `mau-host`: companion daemon on the host (Rust) |
+| `relay/` | Configuration and deploy scripts for the iroh relay |
+| `push/` | `mau-push`: Go push server for APNs and FCM with its deploy script |
 | `vendor/` | Patched copies of `iroh` and `netdev` (see `MODIFIED.md` in each) |
-| `scripts/` | Build, release, test and notice-generation scripts |
-| `docs/` | The website (GitHub Pages): landing page, privacy policy, screenshots |
+| `scripts/` | Build, release, test, and notice-generation scripts |
+| `docs/` | GitHub Pages website: landing page, privacy policy, screenshots |
 
 ## Installing the host
 
-The host runs on a Mac with macOS 11 or newer, Apple silicon or Intel, or a Linux machine,
-x86_64 or arm64, with systemd (a server is fine, over ssh too), next to Herdr or tmux:
+`mau-host` runs on macOS 11 or newer (Apple silicon or Intel) and on x86_64 or arm64 Linux with systemd, including remote servers over ssh, alongside Herdr or tmux:
 
 ```sh
 curl --proto '=https' --tlsv1.2 -fsSL https://github.com/relsett/mau/releases/latest/download/install.sh | sh
 ```
 
-It installs `mau-host` in `~/.local/bin` (on the Mac signed and notarized, on Linux checked
-against our signature with `ssh-keygen`), starts it at login
-(launchd on the Mac, a systemd user unit on Linux, kept running after you log out), links
-`mau`, and shows the pairing QR code. Scan the code with the app, or copy the line under it and
-paste it. More computers are added in the app: Settings → Computers → Add computer, and
-`mau-host pair` on that computer.
+The installer places `mau-host` in `~/.local/bin` (signed and notarized on macOS, verified against our signature with `ssh-keygen` on Linux), links `mau`, sets up startup at login (launchd on macOS, a systemd user unit kept running after logout on Linux), and displays the pairing QR code. Scan the code in the app, or copy and paste the line underneath.
 
-Mau finds the agents already running in Herdr or in any tmux pane, so nothing changes in how
-you start them. Outside both, `mau claude`, `mau codex` or `mau agy` (Antigravity CLI)
-starts a new tmux session named after the folder. Pass the agent's usual arguments. Inside
-tmux or Herdr it just runs the agent.
+Add extra hosts from the app via Settings → Computers → Add computer, running `mau-host pair` on each machine. Set `MAU_LANG=ru` before `sh` for Russian host notifications. Binaries come from this repository's [releases](https://github.com/relsett/mau/releases), and rerunning the same line updates an existing install.
 
-`MAU_LANG=ru` before `sh` makes the host's notifications Russian. The host comes from this
-repository's [releases](https://github.com/relsett/mau/releases); the same line updates it.
+Mau picks up agents already running in Herdr or any tmux pane, leaving your workflow intact. Outside both holders, `mau claude`, `mau codex`, or `mau agy` (Antigravity CLI) opens a new tmux session named after the current folder and passes through the usual arguments. Inside tmux or Herdr those wrappers launch the agent directly.
 
-For the phone to open files the agents leave in Documents, Desktop or Downloads, give
-`mau-host` Full Disk Access (System Settings → Privacy & Security → Full Disk Access, add
-`~/.local/bin/mau-host` with +): macOS keeps a program launchd starts out of those folders,
-and it never asks.
+On macOS, grant `mau-host` Full Disk Access so the phone can open files agents leave in Documents, Desktop, or Downloads: open System Settings → Privacy & Security → Full Disk Access and add `~/.local/bin/mau-host` with `+`. Processes started by launchd are blocked from those folders silently by default.
 
 ### Your own relay
 
-Our relay is free for 14 days, then takes a one-time purchase; a relay of your own is free.
-The app and the host use our relay unless you pick your own: any `iroh-relay` 1.x server with a
-TLS certificate (it can get one itself through ACME), with or without an access token. In the
-app, Settings → Relays → Add relay (the phone checks it gets in), then pick it for a computer under
-Computers: the host checks it can reach it too, moves there and the phone follows. Or on the host:
+Our relay has a 14-day free trial followed by a one-time purchase, while running your own is free. The app and the host use our relay unless you pick your own. Any `iroh-relay` 1.x server with a TLS certificate (which it can obtain through ACME) works, with or without an access token.
+
+To switch from the app, open Settings → Relays → Add relay so the phone verifies access, then assign it to a host under Computers. The daemon verifies connectivity, moves there, and the phone follows. You can also manage relays from the host:
 
 ```sh
 mau relay                                   # which relay it listens on
@@ -167,64 +191,39 @@ mau relay set relay.example.com --token     # move there, asking for its token (
 mau relay reset                             # back to ours
 ```
 
-`--token -` reads the token from stdin and `MAU_RELAY_TOKEN_INPUT` passes it in the environment
-(for scripts); `--token T` works too, but puts the token where `ps` shows it.
+Passing `--token -` reads the secret from stdin, and `MAU_RELAY_TOKEN_INPUT` supplies it via the environment for scripts. Passing `--token T` works too, though it exposes the value in `ps`.
 
-A host on its own relay puts it in its pairing code, so a phone that scans it finds the host
-there. The phone uses that relay for that host only; add it under Relays to look for other hosts
-there or move them to it. Another phone paired with the same host finds it on a new relay if that
-relay is in its list;
-otherwise it needs the new code. You can take our relay out of the list in the app. Notifications
-still go through our push server, which sees only sealed alerts.
+A host on a custom relay embeds that address in its pairing code, so scanning points the phone there for that host alone. Add the address under Relays to discover other hosts on it or move them over. Another paired phone finds a moved host automatically once that relay sits in its list; otherwise scan the new code. You can remove our relay from the list in the app. Push alerts continue traveling through our push server as sealed ciphertext.
 
 ## Building from source
 
-You need an Apple-silicon Mac with:
+Building the full stack requires an Apple-silicon Mac with:
 
-- Xcode 26 or later;
-- Rust through [rustup](https://rustup.rs), with the iOS targets:
-  `rustup target add aarch64-apple-ios aarch64-apple-ios-sim`;
-- [XcodeGen](https://github.com/yonaskolb/XcodeGen), tmux and CMake (the host builds whisper.cpp):
-  `brew install xcodegen tmux cmake`;
-- Go, only for the push server.
+- Xcode 26 or later
+- Rust via [rustup](https://rustup.rs) with iOS targets: `rustup target add aarch64-apple-ios aarch64-apple-ios-sim`
+- [XcodeGen](https://github.com/yonaskolb/XcodeGen), tmux, and CMake (for building whisper.cpp in the host): `brew install xcodegen tmux cmake`
+- Go (required only for the push server)
 
 ### The relay
 
-Our relays let a device in during its free trial or under a license: they ask our push server
-about each one (see the relay license in [FEATURES.md](FEATURES.md)). Until that is switched on
-they take an access token instead, which is not in this repository: `core/build.rs` bakes it
-into the official builds from `MAU_RELAY_TOKEN` or `~/.config/mau/relay-token`. A build without
-it works the same, except that it cannot use our relay then: run a relay of your own (see below)
-and pick it on the host with `mau relay set`, or in the app (Settings → Relays), as in
-[Your own relay](#your-own-relay). A host built without the token says so when it starts on our
-relay.
+Our relays admit a device during its free trial or under a license by asking our push server about each endpoint (see the relay license in [FEATURES.md](FEATURES.md)). Until enforcement turns on, they accept an access token kept outside this repository. `core/build.rs` embeds it into official builds from `MAU_RELAY_TOKEN` or `~/.config/mau/relay-token`.
 
-For local testing, `MAU_RELAY_URL` replaces our relays at run time on both sides (for example,
-a relay started with `iroh-relay --dev`), and `MAU_RELAY_FALLBACK_URL` adds a second one after
-it (only with `MAU_RELAY_URL`); no list is fetched then.
+A build compiled without that token behaves identically except that our relay turns it away. Start your own server (see below) and select it with `mau relay set` or in the app under Settings → Relays, as described in [Your own relay](#your-own-relay). A host built without the token logs a notice when starting against ours.
 
-Ours are a list our servers hand out, so a relay is added, moved or taken out without a new
-app or host (`core/src/relays.rs`). Each of our relays serves it at `/mau-push/v1/relays` (the
-push server on the first, Caddy on the others), signed with a key kept off the repository
-(`push/relays`, its public half `LIST_KEY`); phones and hosts fetch it at start and every six
-hours (wall-clock time; sooner when a phone cannot find its host) from each of our relays in
-turn, through the same pinned addresses as the relays themselves, keep the newest good one, and fall back to the list built in:
-`relay.driftstatic.com` and `relay-ru.driftstatic.com` (`RELAY_URL`, `RELAY_FALLBACK_URL` in
-`core/src/lib.rs`), with the same token. A list with a bad signature, or no newer than the one
-in use, is ignored. To the person ours are one relay: a pairing code names none, and the app
-lists them as one, "Mau relay". The host listens on the first; when the relay it is on has kept
-it out for 30 s, a fresh look there finds no answer either and the next of ours lets it in, it
-moves there with the same identity; away from the first it looks at the first every minute and
-goes back once it answers twice in a row (`relay::Fallback` and `keep_on_ours` in
-`host/src/relay.rs` and `host/src/main.rs`). A relay that leaves the list is left for the first
-of the list that lets the host in. It never leaves a relay that turns it away (a wrong token,
-the relay license), nor a relay of your own. Phones look for a host on ours on all of them, two
-tries each, and keep looking first where they last found it. Apps from before look only on the
-first, so they reach a host only while it is there.
+For local testing, `MAU_RELAY_URL` overrides our relays at run time on both sides (for example, pointing to `iroh-relay --dev`), and `MAU_RELAY_FALLBACK_URL` appends a second endpoint when `MAU_RELAY_URL` is set. No remote list is fetched in that mode.
 
-To add a relay: run it (`relay/deploy`, or `relay/deploy-ru` on a shared server), give it a DNS
-name, add it to `relay/relays.json` (its address and pinned IPv4) and run `push/relays publish`
-(the `deploy` skill).
+#### Dynamic relay list and failover
+
+Our servers publish a signed relay list (`core/src/relays.rs`) so endpoints can be added, moved, or retired while existing apps and hosts stay unchanged:
+
+- Each of our relays serves the list at `/mau-push/v1/relays` (via the push server on the first, Caddy on the others), signed by an off-repo key (`push/relays`, public half `LIST_KEY`).
+- Phones and hosts fetch it at startup and every 6 hours of wall-clock time (sooner when a phone cannot reach its host) from each of our relays in turn through their pinned addresses, keeping the newest valid copy and falling back to the built-in list: `relay.driftstatic.com` and `relay-ru.driftstatic.com` (`RELAY_URL`, `RELAY_FALLBACK_URL` in `core/src/lib.rs`), with the same token. A list with an invalid signature, or no newer than the one in use, is ignored.
+- In the UI our relays appear as a single entry ("Mau relay"), and pairing codes omit them.
+- The host listens on the primary relay. After 30 s of being shut out, if a fresh check gets no response and the next entry admits it, the daemon moves there under the same identity (`relay::Fallback` and `keep_on_ours` in `host/src/relay.rs` and `host/src/main.rs`). While away, it pings the first one every minute and returns once it answers twice in a row.
+- If a relay drops off the list, the host moves to the first listed one that admits it. It stays put when turned away by a wrong token or relay license, and never leaves a user-configured relay.
+- Phones try every relay on our list once (twice behind a VPN), always starting where they last found the host. Older apps check only the first relay and reach a host only while it sits there.
+
+To add a relay: deploy it (`relay/deploy`, or `relay/deploy-ru` on a shared server), assign a DNS name, add its address and pinned IPv4 to `relay/relays.json`, and run `push/relays publish` (see the `deploy` skill).
 
 ### The Mac host
 
@@ -233,7 +232,7 @@ cargo build --release -p mau-host
 target/release/mau-host install   # run at login, link `mau`, show the pairing QR
 ```
 
-`target/release/mau-host` alone serves in the foreground and prints the QR in the terminal.
+Running `target/release/mau-host` on its own serves in the foreground and prints the QR code in the terminal.
 
 ### The iPhone app
 
@@ -243,20 +242,13 @@ cd ios && xcodegen generate       # ios/project.yml → Mau.xcodeproj
 open Mau.xcodeproj
 ```
 
-Before running it on a device, change the signing team (`DEVELOPMENT_TEAM`), the bundle
-identifiers, the app group and the keychain group in `ios/project.yml`, the entitlements files,
-and `ios/Crypt/PushKey.swift` to your own. Also change or remove the Aptabase App Key in
-`ios/App/Telemetry.swift`, so your build's statistics don't go to the official app's.
-Run `scripts/build-ios-core` again whenever `core/` changes (`PROFILE=dev` for a faster
-debug build).
+Before deploying to a physical device, replace the signing team (`DEVELOPMENT_TEAM`), bundle identifiers, app group, and keychain group in `ios/project.yml`, the entitlements files, and `ios/Crypt/PushKey.swift`. Change or strip the Aptabase App Key in `ios/App/Telemetry.swift` so your build's statistics stay separate from the official app.
 
-Without a push server of your own, everything works except notifications and Live Activity
-updates from the computer.
+Rerun `scripts/build-ios-core` after any edit in `core/` (pass `PROFILE=dev` for a faster debug build). Without your own push server, everything works except notifications and Live Activity updates from the host.
 
 ### The Android app
 
-It needs JDK 17 or later, the Android SDK with the NDK, `cargo install cargo-ndk` and
-`rustup target add aarch64-linux-android` (`x86_64-linux-android` too for the emulator).
+Android builds need JDK 17 or later, the Android SDK with the NDK, `cargo install cargo-ndk`, and `rustup target add aarch64-linux-android` (add `x86_64-linux-android` for the emulator). Notifications come through Firebase: the build reads `google-services.json` from `MAU_GOOGLE_SERVICES` or `~/.config/mau/google-services.json`, and builds an app with no notifications when the file is missing.
 
 ```sh
 scripts/build-android-core        # mau-core for Android → android/app/src/main/{jniLibs,generated}
@@ -265,12 +257,7 @@ cd android && ./gradlew installDebug
 ANDROID_SERIAL=<device> scripts/test-android                   # UI tests on a phone or emulator (ONLY=DemoTest)
 ```
 
-The published app is in [RuStore](https://www.rustore.ru/catalog/app/com.relsett.mau) and, as `mau.apk`, on the host's GitHub release
-(`https://github.com/relsett/mau/releases/latest/download/mau.apk`), built by
-`scripts/release-host` and signed with the release key (`MAU_ANDROID_KEYSTORE`,
-`MAU_ANDROID_KEYSTORE_PASSWORD`; without them `./gradlew assembleRelease` builds it unsigned).
-A build signed with another key, a debug build too, cannot update it: Android asks to
-uninstall first, which takes the pairing with it.
+Official releases ship on [RuStore](https://www.rustore.ru/catalog/app/com.relsett.mau) and as `mau.apk` on the GitHub host release (`https://github.com/relsett/mau/releases/latest/download/mau.apk`). `scripts/release-host` builds and signs it with the release key (`MAU_ANDROID_KEYSTORE`, `MAU_ANDROID_KEYSTORE_PASSWORD`; without them `./gradlew assembleRelease` produces an unsigned APK). A build signed with a different key, including debug builds, requires uninstalling the existing app first, which wipes its pairing.
 
 ### Tests
 
@@ -284,53 +271,42 @@ scripts/test-ios                                               # UI tests agains
 
 ## Running your own relay and push server
 
-Both run on one Linux server behind [Caddy](https://caddyserver.com), which terminates TLS.
-The deploy scripts install them over SSH; they take the server from `MAU_DEPLOY_HOST`
-(`user@host`) and the SSH key from `SSH_KEY` (default `~/.ssh/id_rsa`). They default to our
-relay's domain: set `MAU_RELAY_DOMAIN` to yours (its DNS A record pointing at the server
-first), and the Caddy site and systemd units get it from there (`relay/caddy-site`: its
-`/mau/` paths redirect to the host releases of the repository named in `scripts/install.sh`,
-and it stops a deploy while that has none; `MAU_SKIP_RELEASE_CHECK=1` skips the check). Phones and hosts are pointed
-at a relay of yours as in [Your own relay](#your-own-relay), and at a push server of yours
-through `PUSH_URL` (below).
+Both services run on one Linux server behind [Caddy](https://caddyserver.com) for TLS termination. The deploy scripts install them over SSH using `MAU_DEPLOY_HOST` (`user@host`) and `SSH_KEY` (default `~/.ssh/id_rsa`).
 
-**Relay** (`relay/`). `relay/deploy` downloads the official `iroh-relay` release (checksum
-pinned), installs `config.toml` and the systemd units, adds the Caddy site, and opens UDP 7842
-for QUIC address discovery. Who gets in is `MAU_RELAY_ACCESS`: `notes` or `enforce` asks our
-push server about each device through a gate next to the relay (`mau-push access`,
-`mau-relay-access.service`), which remembers the answers for a day; `token` takes the access
-token alone (the deploy skill has the order). Anyone may try to connect, so what bounds it is
-elsewhere: each client is capped at 4 MB/s (`config.toml`), Caddy lets through at most 4096
-relay clients at once (`mau-relay.caddy`), and nftables at most 64 connections to TCP 443 at
-once from one IPv4 address or IPv6 /64, for everything on 443, not only the relay
-(`mau-relay.nft`: a table of its own that only rejects, so it opens nothing and leaves SSH
-and the server's other rules alone; the deploy loads it and includes it from
-`/etc/nftables.conf`, and running it again replaces it rather than adding to it). It makes the access token on first run in
-`~/.config/mau/relay-token` (or `MAU_RELAY_TOKEN_FILE`): the same file the build reads. Its logs,
-the push server's and Caddy's go to the journal namespace `mau` and are kept 14 days
-(`relay/journald-mau.conf`; `journalctl --namespace=mau -u mau-relay`).
+Set `MAU_RELAY_DOMAIN` to your domain with its DNS A record already pointed at the server, so the Caddy site and systemd units use it instead of our default. `relay/caddy-site` redirects `/mau/` paths to host releases for the repository named in `scripts/install.sh` and aborts a deploy when that repo has no release (`MAU_SKIP_RELEASE_CHECK=1` skips that check). Point phones and hosts at your relay as in [Your own relay](#your-own-relay), and at your push server via `PUSH_URL`.
+
+### Relay
+
+`relay/deploy` (under `relay/`) downloads the pinned official `iroh-relay` release, installs `config.toml` and systemd units, configures the Caddy site, and opens UDP 7842 for QUIC address discovery.
+
+Access control is set by `MAU_RELAY_ACCESS`:
+
+- `notes` or `enforce` checks each device against the push server through a local gate (`mau-push access`, `mau-relay-access.service`) that caches answers for a day.
+- `token` accepts the shared access token alone (the `deploy` skill documents the rollout order).
+
+Anyone may try to connect, so these limits bound it:
+
+| Layer | Limit | Source |
+|---|---|---|
+| Per client | 4 MB/s | `config.toml` |
+| Concurrent relay clients | 4096 | `mau-relay.caddy` |
+| Concurrent TCP 443 connections per IPv4 or IPv6 /64 | 64 (applies to all traffic on 443) | `mau-relay.nft` |
+
+`mau-relay.nft` uses a reject-only table that leaves SSH and existing firewall rules untouched. The deploy script loads it, includes it from `/etc/nftables.conf`, and replaces it cleanly on reruns.
+
+On first run, `relay/deploy` generates the access token at `~/.config/mau/relay-token` (or `MAU_RELAY_TOKEN_FILE`), the same path the build reads. Logs from the relay, push server, and Caddy go to journal namespace `mau` with 14-day retention (`relay/journald-mau.conf`; view with `journalctl --namespace=mau -u mau-relay`).
 
 ```sh
 MAU_DEPLOY_HOST=user@your.server relay/deploy
 ```
 
-Our second relay sits on a server that serves other sites too, so `relay/deploy-ru`
-(`relay/deploy` with `MAU_RELAY_ONLY=1`) installs the relay alone: a Caddy site with neither the
-push server nor the downloads (`mau-relay-only.caddy`), Caddy reloaded but never restarted and
-its logs left where they are, no per-address limit on 443, and UDP 7842 let in by a unit of its
-own (`mau-relay-udp.service`) instead of an edit of `/etc/nftables.conf`. It takes the first
-relay's token and never makes one, and its gate asks the push server over HTTPS with the secret
-`push/deploy` made (`~/.config/mau/relay-access-secret`).
+For a shared machine hosting other sites, `relay/deploy-ru` (`relay/deploy` with `MAU_RELAY_ONLY=1`) deploys the relay on its own. It installs `mau-relay-only.caddy` without push or download routes, reloads Caddy but never restarts it and leaves its logs where they are, omits the per-address 443 cap, and opens UDP 7842 via `mau-relay-udp.service` instead of editing `/etc/nftables.conf`. It takes the first relay's token and never makes one, and its gate queries the push server over HTTPS with the secret generated by `push/deploy` (`~/.config/mau/relay-access-secret`).
 
-**Push server** (`push/`, optional). `mau-push` signs APNs requests with your APNs key (`.p8`
-from your Apple Developer account) for your app's bundle ID (`MAU_APNS_TOPIC`,
-`MAU_APNS_TEAM_ID`), takes requests signed with each host's own key (hosts from before signing
-send the relay token instead, and get small budgets), and rate-limits per host, device token
-and client address. `push/deploy` builds it for linux/amd64, runs the tests, and installs
-it next to the relay. For Android it sends through Firebase Cloud Messaging (HTTP v1) as a
-Firebase service account (`MAU_FCM_KEY_FILE`, its JSON key); without one, Android phones get no
-alerts. Android's purchases of the relay license (RuStore) are checked with RuStore's API under
-its key (`MAU_RUSTORE_KEY_FILE`, `{"key_id":…,"private_key":…}`); without one, they wait.
+### Push server
+
+The push server in `push/` is optional. `mau-push` signs APNs requests with your Apple Developer `.p8` key for your bundle ID (`MAU_APNS_TOPIC`, `MAU_APNS_TEAM_ID`), accepts requests signed by each host's key (older hosts send the relay token with tighter budgets), and rate-limits by host, device token, and client address.
+
+`push/deploy` compiles `mau-push` for linux/amd64, runs the test suite, and installs it beside the relay. Android notifications use Firebase Cloud Messaging (HTTP v1) via a Firebase service account JSON key (`MAU_FCM_KEY_FILE`); omitting it disables Android alerts. RuStore relay-license purchases are verified against RuStore's API using `MAU_RUSTORE_KEY_FILE` (`{"key_id":…,"private_key":…}`); omitting it leaves those checks pending.
 
 ```sh
 MAU_DEPLOY_HOST=user@your.server push/deploy AuthKey_XXXXXXXXXX.p8   # first time
@@ -339,38 +315,25 @@ MAU_DEPLOY_HOST=user@your.server MAU_RUSTORE_KEY=rustore-key.json push/deploy  #
 MAU_DEPLOY_HOST=user@your.server push/deploy                         # later updates
 ```
 
-The host sends pushes to `<PUSH_URL>/v1/send` (`core/src/lib.rs`; or `MAU_PUSH_URL`), whichever
-relay it uses.
+Hosts deliver alerts to `<PUSH_URL>/v1/send` (`core/src/lib.rs`, overridable via `MAU_PUSH_URL`) regardless of which relay they use.
 
 ## Privacy
 
-- Your messages, transcripts, code, session titles and file paths stay on your iPhone and your
-  computer. Between them they travel end-to-end encrypted, directly or through the relay, which
-  cannot read them.
-- Notifications are sealed on the computer; the push server and Apple carry only ciphertext.
-- Dictation runs on the iPhone or on your computer unless you choose OpenRouter with your own
-  key. The computer keeps neither the recording nor its text (unless you turn on Keep recordings).
-- The app sends anonymous usage events (no identifiers, no content) to Aptabase in the EU;
-  you can turn this off in Settings → Privacy ("Share anonymous statistics").
+- Messages, transcripts, code, session titles, and file paths stay on your phone and host, traveling end-to-end encrypted directly or through a relay that cannot read them.
+- Notifications are sealed on the host; the push server, Apple and Google carry only ciphertext.
+- Dictation runs on the iPhone or host unless you select OpenRouter with your own key. The host discards both the recording and its transcript unless you enable Keep recordings.
+- The app sends anonymous usage events (no identifiers, no content) to Aptabase in the EU; turn this off under Settings → Privacy ("Share anonymous statistics").
 
-The full privacy policy: <https://relsett.github.io/mau/privacy.html>
-([source](docs/privacy.html)).
+Full privacy policy: <https://relsett.github.io/mau/privacy.html> ([source](docs/privacy.html)).
 
 ## License
 
-Mau is free software: you can redistribute it and/or modify it under the terms of the
-[GNU Affero General Public License](LICENSE), version 3 or (at your option) any later version.
+Mau is free software: you can redistribute it and/or modify it under the terms of the [GNU Affero General Public License](LICENSE), version 3 or (at your option) any later version.
 
-- **App Store permission.** An additional permission under section 7 of the AGPL lets copies
-  be distributed through Apple's App Store, provided the full source of the distributed
-  version is published under the AGPL: [APP-STORE-PERMISSION.md](APP-STORE-PERMISSION.md).
-- **Contributions** need a signed Contributor License Agreement, which lets the author keep
-  distributing Mau on the App Store: [CLA.md](CLA.md), [CONTRIBUTING.md](CONTRIBUTING.md).
-- **Third-party software** in the app and the host, and its licenses:
-  [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES) (also in the app: Settings → About → Licenses).
+- An additional permission under section 7 of the AGPL allows distribution through Apple's App Store when the full source of that release is published under the AGPL: [APP-STORE-PERMISSION.md](APP-STORE-PERMISSION.md).
+- Contributions require a signed Contributor License Agreement so the author can keep distributing Mau on the App Store: [CLA.md](CLA.md), [CONTRIBUTING.md](CONTRIBUTING.md).
+- Third-party software included in the app and host, along with its licenses, is listed in [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES) and in the app under Settings → About → Licenses.
 
 ### Trademarks
 
-The name "Mau" and the Mau app icon are not licensed under the AGPL or any other license in
-this repository. If you distribute a modified version, or your own build, give it a different
-name and your own icon. Saying that your fork is "based on Mau" is fine.
+The name "Mau" and the Mau app icon are not licensed under the AGPL or any other license in this repository. If you distribute a modified version, or your own build, give it a different name and your own icon. Saying that your fork is "based on Mau" is fine.
