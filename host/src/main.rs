@@ -17,6 +17,7 @@ mod capabilities;
 mod codex_app;
 mod codex_daemon;
 mod complete;
+mod external;
 mod files;
 mod herdr;
 mod herdr_core;
@@ -905,6 +906,7 @@ fn local_backends() -> sessions::Backends {
         herdr: std::env::var("MAU_NO_HERDR").is_err().then(herdr::Herdr::default),
         herdr_gui: (std::env::var("MAU_NO_HERDR").is_err() && std::env::var("MAU_NO_HERDR_GUI").is_err()).then(herdr_core::HerdrCore::default),
         codex_app: None,
+        external: Some(std::sync::Arc::new(external::External::new(paths::config_dir().join("external")))),
     }
 }
 

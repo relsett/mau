@@ -40,6 +40,7 @@ impl Kind {
             Kind::Codex => FormInput::Message,
             Kind::Omp => FormInput::Cursor,
             Kind::Agy => FormInput::Agy,
+            Kind::External => FormInput::Message,
         }
     }
 
@@ -58,7 +59,7 @@ impl Kind {
         match self {
             Kind::Claude => Some("❯"),
             Kind::Omp => Some("╰─"),
-            Kind::Codex | Kind::Agy => None,
+            Kind::Codex | Kind::Agy | Kind::External => None,
         }
     }
 
@@ -76,7 +77,7 @@ impl Kind {
             Kind::Claude => "--resume",
             Kind::Codex => "resume",
             Kind::Agy => "--conversation",
-            Kind::Omp => return Ok(vec![]),
+            Kind::Omp | Kind::External => return Ok(vec![]),
         };
         anyhow::ensure!(is_uuid(id), "not a session id: {id}");
         Ok(vec![word.into(), id.into()])
@@ -89,6 +90,7 @@ impl Kind {
             Kind::Codex => CODEX,
             Kind::Omp => OMP,
             Kind::Agy => AGY,
+            Kind::External => &[],
         }
     }
 
@@ -102,6 +104,7 @@ impl Kind {
             Kind::Codex => CommandSources { markdown: vec![(home.join(".codex/prompts"), "prompts:")], skills: vec![] },
             Kind::Agy => CommandSources { markdown: vec![], skills: vec![] },
             Kind::Omp => CommandSources { markdown: vec![], skills: vec![project.join(".omp/skills"), home.join(".omp/agent/skills")] },
+            Kind::External => CommandSources { markdown: vec![], skills: vec![] },
         }
     }
 }
@@ -155,6 +158,7 @@ impl Kind {
             },
             // Oh My Pi's `/model` always opens its menu; `/switch` takes a model by name.
             Kind::Omp => AgentSpec { switch_model: Some("/switch {}".into()), idle_only: true, effort_command: Some("/effort {}".into()), ..base },
+            Kind::External => AgentSpec { starts: false, efforts: vec![], ..base },
         }
     }
 }
