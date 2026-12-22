@@ -1,6 +1,6 @@
 [package]
 name = "mau-host"
-version = "0.3.4"
+version = "0.3.5"
 edition = "2024"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/relsett/mau"
@@ -29,6 +29,7 @@ memchr = "2"
 # whisper.cpp, built from the source the crate carries: dictation transcribed on the computer.
 whisper-rs = "=0.16.0"
 
-# Metal on the Mac (Apple silicon); the CPU elsewhere.
-[target.'cfg(target_os = "macos")'.dependencies]
+# Metal on an Apple-silicon Mac; the CPU elsewhere, Intel Macs included: whisper.cpp's Metal
+# code is made for Apple's GPUs, not for Intel's or AMD's.
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
 whisper-rs = { version = "=0.16.0", features = ["metal"] }

@@ -38,6 +38,19 @@ class Prefs(private val prefs: SharedPreferences?) {
         get() = bool("notificationsAsked")
         set(value) = put("notificationsAsked", value)
 
+    /**
+     * The relay license bought or restored in RuStore (`KeptPurchase`; "": none). Kept for good:
+     * it goes to our server with each ask while the server does not say the phone is licensed.
+     */
+    var rustorePurchase: String
+        get() = string("rustorePurchase", "")
+        set(value) = put("rustorePurchase", value)
+
+    /** The server has not had `rustorePurchase` yet: the screens show it bought meanwhile. */
+    var rustorePurchaseUnsent: Boolean
+        get() = bool("rustorePurchaseUnsent")
+        set(value) = put("rustorePurchaseUnsent", value)
+
     /** Verbose connection logging into the core's log. */
     var verboseLog: Boolean
         get() = bool("debugLog")

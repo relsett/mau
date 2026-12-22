@@ -153,7 +153,7 @@ async fn e2e_tmux_fake_agent() {
     let secret = iroh::SecretKey::from_bytes(&bytes);
     let config = dir.join("config");
     let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(config.clone()).secret().unwrap(), None);
-    let router = crate::start(secret, crate::BindIp::Any, Backends { tmux: tmux.clone(), herdr: None, herdr_gui: None, codex_app: None }, config.clone()).await.unwrap();
+    let router = crate::start(secret, crate::BindIp::Any, Backends { tmux: tmux.clone(), herdr: None, herdr_gui: None, codex_app: None, external: None }, config.clone()).await.unwrap();
 
     let app = Arc::new(App::default());
     let mau = Mau::new(ticket.clone(), None, None, None, vec![], app.clone()).unwrap();
@@ -430,7 +430,7 @@ async fn live_watch() {
     let dir = std::env::temp_dir().join("mau-live");
     std::fs::create_dir_all(&dir).unwrap();
     let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(dir.clone()).secret().unwrap(), None);
-    let backends = Backends { tmux: Tmux::default(), herdr: Some(crate::herdr::Herdr::default()), herdr_gui: None, codex_app: None };
+    let backends = Backends { tmux: Tmux::default(), herdr: Some(crate::herdr::Herdr::default()), herdr_gui: None, codex_app: None, external: None };
     let router = crate::start(secret, crate::BindIp::Any, backends, dir.clone()).await.unwrap();
     let app = Arc::new(App::default());
     let mau = Mau::new(ticket.clone(), None, None, None, vec![], app.clone()).unwrap();
@@ -462,7 +462,7 @@ async fn live_stop_then_send() {
     std::fs::create_dir_all(&dir).unwrap();
     let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(dir.clone()).secret().unwrap(), None);
     let herdr = crate::herdr::Herdr::default();
-    let backends = Backends { tmux: Tmux::default(), herdr: Some(herdr.clone()), herdr_gui: None, codex_app: None };
+    let backends = Backends { tmux: Tmux::default(), herdr: Some(herdr.clone()), herdr_gui: None, codex_app: None, external: None };
     let router = crate::start(secret, crate::BindIp::Any, backends, dir.clone()).await.unwrap();
     let app = Arc::new(App::default());
     let mau = Mau::new(ticket.clone(), None, None, None, vec![], app.clone()).unwrap();
@@ -519,7 +519,7 @@ async fn live_herdr_gui() {
     let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(dir.clone()).secret().unwrap(), None);
     let core = crate::herdr_core::HerdrCore::default();
     assert!(core.running().await, "herdr-core is not running");
-    let backends = Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None, herdr_gui: Some(core.clone()), codex_app: None };
+    let backends = Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None, herdr_gui: Some(core.clone()), codex_app: None, external: None };
     let router = crate::start(secret, crate::BindIp::Any, backends, dir.clone()).await.unwrap();
     let app = Arc::new(App::default());
     let mau = Mau::new(ticket.clone(), None, None, None, vec![], app.clone()).unwrap();
@@ -631,7 +631,7 @@ async fn live_new_session() {
     let dir = std::env::temp_dir().join("mau-live");
     std::fs::create_dir_all(&dir).unwrap();
     let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(dir.clone()).secret().unwrap(), None);
-    let backends = Backends { tmux: Tmux::default(), herdr: Some(crate::herdr::Herdr::default()), herdr_gui: None, codex_app: None };
+    let backends = Backends { tmux: Tmux::default(), herdr: Some(crate::herdr::Herdr::default()), herdr_gui: None, codex_app: None, external: None };
     let router = crate::start(secret, crate::BindIp::Any, backends, dir.clone()).await.unwrap();
     let app = Arc::new(App::default());
     let mau = Mau::new(ticket.clone(), None, None, None, vec![], app.clone()).unwrap();
@@ -764,7 +764,7 @@ async fn model_over_link() {
     let dir = std::env::temp_dir().join(format!("mau-model-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(dir.clone()).secret().unwrap(), None);
-    let router = crate::start(secret, crate::BindIp::Any, Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None, herdr_gui: None, codex_app: None }, dir.clone()).await.unwrap();
+    let router = crate::start(secret, crate::BindIp::Any, Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None, herdr_gui: None, codex_app: None, external: None }, dir.clone()).await.unwrap();
     let app = Arc::new(App::default());
     let mau = Mau::new(ticket.clone(), None, None, None, vec![], app.clone()).unwrap();
     until("online", 30, || *app.online.lock().unwrap()).await;
@@ -847,7 +847,7 @@ async fn a_phone_moves_the_host_to_another_relay() {
     let secret = iroh::SecretKey::from_bytes(&bytes);
     crate::relay::save(&dir, Some(&a.relay())).unwrap();
     let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(dir.clone()).secret().unwrap(), Some(&a.relay()));
-    let host = crate::start(secret, crate::BindIp::Any, Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None, herdr_gui: None, codex_app: None }, dir.clone()).await.unwrap();
+    let host = crate::start(secret, crate::BindIp::Any, Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None, herdr_gui: None, codex_app: None, external: None }, dir.clone()).await.unwrap();
 
     // The first phone knows only relay A; the second has B in its list too.
     let app = Arc::new(App::default());
@@ -901,7 +901,7 @@ async fn the_host_falls_back_to_our_second_relay_and_returns() {
     let timing = crate::relay::Timing { down_for: Duration::from_secs(2), check_back: Duration::from_secs(2), back_after: 1 };
     let ours = crate::relay::Ours::fixed(vec![a.relay(), b.relay()], timing);
     let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(dir.clone()).secret().unwrap(), Some(&a.relay()));
-    let backends = Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None, herdr_gui: None, codex_app: None };
+    let backends = Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None, herdr_gui: None, codex_app: None, external: None };
     let host = crate::start_on(secret.clone(), crate::BindIp::Any, backends, dir.clone(), ours).await.unwrap();
 
     let app = Arc::new(App::default());
@@ -952,7 +952,7 @@ async fn the_host_goes_down_our_list_and_back() {
     let timing = crate::relay::Timing { down_for: Duration::from_secs(2), check_back: Duration::from_secs(2), back_after: 1 };
     let ours = crate::relay::Ours::fixed(vec![a.relay(), b.relay(), c.relay()], timing);
     let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(dir.clone()).secret().unwrap(), Some(&a.relay()));
-    let backends = Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None, herdr_gui: None, codex_app: None };
+    let backends = Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None, herdr_gui: None, codex_app: None, external: None };
     let host = crate::start_on(secret.clone(), crate::BindIp::Any, backends, dir.clone(), ours.clone()).await.unwrap();
     let on = |url: String| move |host: &crate::Host| host_relay(host).is_some_and(|u| u == url);
 
@@ -1018,7 +1018,7 @@ async fn the_host_rebinds_on_another_network() {
     let timing = crate::relay::Timing { down_for: Duration::from_secs(2), check_back: Duration::from_secs(2), back_after: 1 };
     let ours = crate::relay::Ours::fixed(vec![a.relay(), b.relay()], timing);
     let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(dir.clone()).secret().unwrap(), Some(&a.relay()));
-    let backends = Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None, herdr_gui: None, codex_app: None };
+    let backends = Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None, herdr_gui: None, codex_app: None, external: None };
     let address = Arc::new(Mutex::new(Some(std::net::Ipv4Addr::LOCALHOST)));
     let bind = crate::BindIp::Lookup({
         let address = address.clone();
@@ -1077,7 +1077,7 @@ async fn live_our_second_relay() {
     // A host that listens on the second as if the first were out of reach.
     let ours = crate::relay::Ours::fixed(vec![second.clone()], Default::default());
     let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(dir.clone()).secret().unwrap(), None);
-    let backends = Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None, herdr_gui: None, codex_app: None };
+    let backends = Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None, herdr_gui: None, codex_app: None, external: None };
     let host = crate::start_on(secret, crate::BindIp::Any, backends, dir.clone(), ours).await.unwrap();
     let started = Instant::now();
     let app = Arc::new(App::default());
@@ -1134,7 +1134,7 @@ async fn transcribe_over_link() {
     let secret = iroh::SecretKey::from_bytes(&bytes);
     crate::relay::save(&dir, Some(&relay.relay())).unwrap();
     let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(dir.clone()).secret().unwrap(), Some(&relay.relay()));
-    let host = crate::start(secret, crate::BindIp::Any, Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None, herdr_gui: None, codex_app: None }, dir.clone()).await.unwrap();
+    let host = crate::start(secret, crate::BindIp::Any, Backends { tmux: Tmux { socket: Some("mau-none".into()) }, herdr: None, herdr_gui: None, codex_app: None, external: None }, dir.clone()).await.unwrap();
     let app = Arc::new(App::default());
     let mau = Arc::new(Mau::new(ticket, None, None, None, vec![], app.clone()).unwrap());
     until("online", 30, || *app.online.lock().unwrap()).await;

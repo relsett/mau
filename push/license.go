@@ -18,9 +18,11 @@ package main
 //        "enforced":true|false,"until":<unix: a license that ends, else left out>}
 //
 // "transaction" (optional) is the purchase as the App Store signed it; it licenses the phone
-// and the hosts it names. Without it, a licensed phone's hosts join its license, and anyone
-// learns where their trial stands. A phone without a purchase (Android) asks the same way: its
-// hosts join its license if it has one (a grant, or a host's group it joined), never license it.
+// and the hosts it names. "rustore" (optional, newer) is an Android phone's purchase in RuStore,
+// checked with RuStore's API (rustore.go), and licenses the same way; a server from before it
+// ignores the field and answers as to a phone without a purchase. Without it, a licensed phone's hosts join its license, and anyone
+// learns where their trial stands. A phone without a purchase asks the same way: its hosts join
+// its license if it has one (a grant, a purchase, or a host's group it joined), never license it.
 //
 // A host names its paired phones the same way, signed with its own key:
 // {"phones":["<hex>",…]}. If the host is licensed, they join its license: a phone paired with a
@@ -47,6 +49,7 @@ package main
 // where an identifier (a public key) leaves the phone, and it says nothing about the person.
 
 import (
+	"cmp"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/sha256"
@@ -309,8 +312,10 @@ func (s *server) admitDevice(w http.ResponseWriter, r *http.Request) {
 }
 
 type licenseRequest struct {
-	Transaction string   `json:"transaction,omitempty"`
-	Hosts       []string `json:"hosts,omitempty"`
+	Transaction string `json:"transaction,omitempty"`
+	// An Android phone's purchase in RuStore (rustore.go), instead of a transaction.
+	RuStore *rustorePurchase `json:"rustore,omitempty"`
+	Hosts   []string         `json:"hosts,omitempty"`
 	// From a host: the phones paired with it.
 	Phones []string `json:"phones,omitempty"`
 	// The signing key leaves its license (it is being thrown away).
@@ -368,6 +373,8 @@ func (s *server) handleLicense(w http.ResponseWriter, body []byte, who caller) {
 		}
 	}
 	license := s.state.licenseOf(who.mac)
+	// Why the answer leaves out part of the request, when it still answers in full otherwise.
+	partly := ""
 	if req.Transaction != "" {
 		tx, err := verifyTransaction(req.Transaction, s.roots)
 		if err == nil && (tx.BundleID != s.topic || tx.ProductID != s.product) {
@@ -403,6 +410,23 @@ func (s *server) handleLicense(w http.ResponseWriter, body []byte, who caller) {
 		}
 		license = tx.OriginalTransactionID
 		s.state.addLicense(license, tx, sandboxLicense)
+	} else if req.RuStore != nil {
+		id, err := s.takeRuStore(req.RuStore, who)
+		switch {
+		case errors.Is(err, errStoreUnreachable):
+			// Neither taken nor refused: the rest is answered as a plain question, and the
+			// phone keeps the purchase and sends it again.
+			if s.limit.allow(limit{"rustore-log", 1, time.Minute}) {
+				log.Printf("license from %s: RuStore purchase not checked: %v", who.short(), err)
+			}
+			partly = "StoreUnreachable"
+		case err != nil:
+			log.Printf("license from %s refused: RuStore: %v", who.short(), err)
+			answer(http.StatusBadRequest, "BadTransaction")
+			return
+		default:
+			license = id
+		}
 	}
 	if license != "" {
 		// The phone first: hosts that don't fit don't keep it out.
@@ -416,11 +440,11 @@ func (s *server) handleLicense(w http.ResponseWriter, body []byte, who caller) {
 			log.Printf("license …%s: %d device(s) added by %s", last4(license), added+more, who.short())
 		}
 		if err != nil {
-			answer(http.StatusOK, "SomeHostsLeftOut")
+			answer(http.StatusOK, cmp.Or(partly, "SomeHostsLeftOut"))
 			return
 		}
 	}
-	answer(http.StatusOK, "")
+	answer(http.StatusOK, partly)
 }
 
 func last4(s string) string {

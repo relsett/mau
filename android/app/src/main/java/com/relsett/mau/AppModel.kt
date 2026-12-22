@@ -18,6 +18,7 @@ import com.relsett.mau.core.Places
 import com.relsett.mau.core.Standing
 import com.relsett.mau.core.Status
 import com.relsett.mau.core.debugLog
+import com.relsett.mau.core.RuStorePurchase
 import com.relsett.mau.core.relayLicense
 import com.relsett.mau.core.releaseRelayLicense
 import com.relsett.mau.core.setDebugLogging
@@ -111,6 +112,10 @@ class AppModel(
         connection.onUsage = { list.usage.value = it }
         // What you have read of other computers' sessions is kept with them.
         list.extraStorages = { _extras.value.mapNotNull { it.storage } }
+        list.keepsSeen = { Catalog.shared.keepsSeen(HostID.host(it)) }
+        list.tellSeen = { id, ms, instance ->
+            scope.launch { if (runCatching { backend.seen(id, ms, instance) }.isFailure) list.untold(id, ms) }
+        }
         connection.onState = { state ->
             admission(state)
             pairOutcome(state)
@@ -591,6 +596,20 @@ class AppModel(
     /** Where this phone stands with our relays, as the server last said (null: not asked yet). */
     val license: StateFlow<Standing?> = _license
     private var licenseAsked = 0L
+    /** Where the license is bought: RuStore, a test's fake, or none (a test without MAU_DEMO_PRICE). */
+    var licenseStore: LicenseStore? = null
+    private val _licensePrice = MutableStateFlow<String?>(null)
+    /** The license's price, once the store says this phone can buy it here; null: no purchase on offer. */
+    val licensePrice: StateFlow<String?> = _licensePrice
+    private val _purchaseBusy = MutableStateFlow(false)
+    /** A purchase or restore under way. */
+    val purchaseBusy: StateFlow<Boolean> = _purchaseBusy
+    private val _purchaseUnsent = MutableStateFlow(prefs.rustorePurchaseUnsent && KeptPurchase.decode(prefs.rustorePurchase) != null)
+    /** Bought, and the server has not had it yet: shown as bought meanwhile. */
+    val purchaseUnsent: StateFlow<Boolean> = _purchaseUnsent
+
+    /** The server would not take the purchase (not paid, refunded, the license full). */
+    class PurchaseRefused : Exception("refused")
     /** MAU_DEMO_LICENSE: a standing for the UI tests, shown in the demo too; the server is not asked. */
     var pretendLicense: String? = null
         set(value) {
@@ -613,24 +632,126 @@ class AppModel(
         if (pretendLicense != null || testMode || isDemo || !usesOurRelay) return
         val t = System.currentTimeMillis()
         if (!now && licenseAsked != 0L && t - licenseAsked < LICENSE_EVERY_MS) return
+        if (licenseKeys() == null) return
+        licenseAsked = t
+        scope.launch {
+            // The purchase goes along while the server has not said the phone is licensed.
+            val kept = KeptPurchase.decode(prefs.rustorePurchase)?.takeIf { _purchaseUnsent.value || _license.value?.licensed != true }
+            if (askLicense(kept) == null) licenseAsked = 0L
+        }
+    }
+
+    /** The phone's keys towards the computers on our relay, and those computers; null: none, or a key not made yet. */
+    private fun licenseKeys(): Pair<List<String>, List<String>>? {
         val links = listOfNotNull(connection.ticket.value?.let { it to connection }) + _extras.value.map { it.ticket to it.connection }
         val ours = links.filter { relays.relayOf(it.first) == null }
         // Only keys there are: a link without one never reached the relay.
         val keys = ours.mapNotNull { it.second.storedKey() }
-        if (keys.isEmpty() || keys.size != ours.size) return
-        val hosts = ours.mapNotNull { Tickets.mac(it.first) }
-        licenseAsked = t
+        if (keys.isEmpty() || keys.size != ours.size) return null
+        return keys to ours.mapNotNull { Tickets.mac(it.first) }
+    }
+
+    /** Asks the server, with the RuStore purchase if given; its answer, or null when there was none (or nothing to ask with). */
+    private suspend fun askLicense(purchase: RuStorePurchase?): Standing? {
+        val (keys, hosts) = licenseKeys() ?: return null
+        val answer = try {
+            offMain { relayLicense(keys, hosts, purchase) }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return null
+        }
+        _license.value = answer
+        if (purchase != null && KeptPurchase.decode(prefs.rustorePurchase) == purchase) {
+            when {
+                // Refused for good (not paid, refunded): not sent again; Restore can bring it back.
+                !answer.licensed && answer.reason == REFUSED -> prefs.rustorePurchase = ""
+                // Not checked yet (RuStore out of the server's reach, the payment not through): it goes again.
+                !answer.licensed && answer.reason == NOT_CHECKED -> return answer
+                // A server from before reads no purchase: kept, sent again, but no longer shown as bought.
+            }
+            prefs.rustorePurchaseUnsent = false
+            _purchaseUnsent.value = false
+        }
+        return answer
+    }
+
+    /** Asks the store whether the license can be bought on this phone, and for how much. */
+    fun loadLicensePrice() {
+        val store = licenseStore ?: return
         scope.launch {
-            val answer = try {
-                offMain { relayLicense(keys, hosts) }
+            _licensePrice.value = try {
+                store.price()
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                licenseAsked = 0L
+                Trace.event("rustore price: ${e.javaClass.simpleName}")
                 null
             }
-            if (answer != null) _license.value = answer
         }
+    }
+
+    /**
+     * Buys the license in the store and hands it to the server, in the model's scope: a screen
+     * that goes meanwhile (turned, left) must not lose a paid purchase. `done` gets true when
+     * bought, false when the payment was closed, or the failure.
+     */
+    fun buyLicense(dark: Boolean, done: (Result<Boolean>) -> Unit) {
+        scope.launch { done(runCatchingOf { buyLicense(dark) }) }
+    }
+
+    /** `restoreLicense` in the model's scope; `done` gets false when there was nothing to restore. */
+    fun restoreLicense(done: (Result<Boolean>) -> Unit) {
+        scope.launch { done(runCatchingOf { restoreLicense() }) }
+    }
+
+    private suspend fun runCatchingOf(block: suspend () -> Boolean): Result<Boolean> = try {
+        Result.success(block())
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+
+    /**
+     * Buys the license in the store and hands it to the server; false when the payment was closed.
+     * Throws when the store fails, or `PurchaseRefused` when the server will not take it. Without
+     * an answer from the server it is bought all the same, and goes with the next ask.
+     */
+    suspend fun buyLicense(dark: Boolean): Boolean = purchasing { store ->
+        store.buy(dark)?.let { take(it); true } ?: false
+    }
+
+    /** The purchase made before, from the store to the server; false when there is none. */
+    suspend fun restoreLicense(): Boolean = purchasing { store ->
+        store.restore()?.let { take(it); true } ?: false
+    }
+
+    private suspend fun purchasing(block: suspend (LicenseStore) -> Boolean): Boolean {
+        val store = licenseStore ?: return false
+        if (_purchaseBusy.value) return false
+        _purchaseBusy.value = true
+        try {
+            return block(store)
+        } finally {
+            _purchaseBusy.value = false
+        }
+    }
+
+    private suspend fun take(p: RuStorePurchase) {
+        prefs.rustorePurchase = KeptPurchase.encode(p)
+        prefs.rustorePurchaseUnsent = true
+        _purchaseUnsent.value = true
+        if (pretendLicense != null) {
+            // The tests' server: it takes any purchase.
+            pretendLicense = "licensed"
+            prefs.rustorePurchaseUnsent = false
+            _purchaseUnsent.value = false
+            return
+        }
+        val answer = askLicense(p) ?: return
+        licenseAsked = System.currentTimeMillis()
+        if (!answer.licensed && answer.reason != null && answer.reason != NOT_CHECKED) throw PurchaseRefused()
     }
 
     /**
@@ -1277,6 +1398,9 @@ class AppModel(
 
         /** How often the phone asks where it stands with our relays. */
         const val LICENSE_EVERY_MS = 3_600_000L
+        /** The server's reasons for a purchase (push/license.go, push/rustore.go): refused, or not checked yet. */
+        private const val REFUSED = "BadTransaction"
+        private const val NOT_CHECKED = "StoreUnreachable"
 
         /** The demo's second computer (MAU_DEMO_HOSTS): a code nobody has. */
         const val DEMO_HOST_TICKET = "mau1:5e7e5e7e5e7e5e7e" + "000000000000000000000000000000000000000000000000"
@@ -1315,6 +1439,7 @@ class AppModel(
                 return demoModel(ru, launch.demoEmpty, launch.demoLost, launch.demoHosts, prefs, launch.demoSlowRecent, launch.demoFlags).also { m ->
                     m.openAtLaunch = launch.openRoute
                     m.pretendLicense = launch.demoLicense
+                    m.licenseStore = launch.demoPrice?.let(::DemoStore)
                     m.describe = { it.sayFor(context) }
                     m.testPhoto = launch.testPhoto
                     if (launch.open.isNotEmpty()) m.toOpen.value = launch.open
@@ -1361,6 +1486,9 @@ class AppModel(
             }
             m.isTest = launch.isTest
             m.pretendLicense = launch.demoLicense
+            // RuStore takes payments only from an APK signed like the one in its console (the
+            // release key): a debug build offers none, and a test's launch never asks it.
+            m.licenseStore = launch.demoPrice?.let(::DemoStore) ?: RuStore(context).takeIf { launch.rustore || (!BuildConfig.DEBUG && !launch.isTest) }
             // A test's launch shows it only when asked (MAU_SHOW_GUIDE=1).
             m.openAtLaunch = launch.openRoute
             m._showingGuide.value = launch.showGuide ?: (!launch.testMode && m.guideAtLaunch(paired = m.ticket.value != null || m.extras.value.isNotEmpty() || m.hostsUnread))

@@ -2,6 +2,7 @@ package com.relsett.mau
 
 import android.Manifest
 import android.content.Intent
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -31,7 +32,10 @@ class MainActivity : ComponentActivity() {
         setContent {
             MauTheme { MauRoot(model) }
         }
-        if (savedInstanceState == null) openFromNotification(intent)
+        if (savedInstanceState == null) {
+            openFromNotification(intent)
+            RuStore.proceed(intent, dark())
+        }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 model.askNotifications.collect { ask ->
@@ -47,7 +51,10 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         // Not kept as the activity's intent: a screen made again later is the one launched, not the notification's.
         openFromNotification(intent)
+        RuStore.proceed(intent, dark())
     }
+
+    private fun dark() = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
 
     /** A notification tapped: its session (only from this app's own notifications, see `Notifications.OPEN`). */
     private fun openFromNotification(intent: Intent?) {
@@ -62,6 +69,8 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         (application as MauApplication).inFront = true
+        model.list.inFront = true
+        model.list.visible?.let(model::markSeen)
         val voice = Voice.get(this)
         model.appeared(voice.settings.engine.value)
         model.wake()
@@ -71,6 +80,7 @@ class MainActivity : ComponentActivity() {
     override fun onPause() {
         super.onPause()
         (application as MauApplication).inFront = false
+        model.list.inFront = false
     }
 
     override fun onStop() {

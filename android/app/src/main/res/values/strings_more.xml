@@ -53,6 +53,12 @@
     <string name="relay_last_day">Your free trial ends today</string>
     <string name="relay_trial_over">Your free trial is over</string>
     <string name="relay_own_free">Use your own relay for free</string>
+    <string name="rustore_app_id" translatable="false">2063810853</string>
+    <string name="relay_buy">Buy Mau relay</string>
+    <string name="relay_restore">Restore purchase</string>
+    <string name="cant_buy">Couldn\'t buy</string>
+    <string name="cant_restore">Couldn\'t restore</string>
+    <string name="nothing_to_restore">Nothing to restore</string>
     <string name="relay_remove">Remove</string>
     <string name="move_q">Move %1$s to %2$s?</string>
     <string name="move">Move</string>

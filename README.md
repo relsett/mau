@@ -12,7 +12,7 @@ Free and open source. **[Get it on the App Store](https://apps.apple.com/app/id6
 
 ## Set up in a minute
 
-On an Apple silicon Mac or a Linux machine with Herdr or tmux, run:
+On a Mac or a Linux machine with Herdr or tmux, run:
 
 ```sh
 curl --proto '=https' --tlsv1.2 -fsSL https://github.com/relsett/mau/releases/latest/download/install.sh | sh
@@ -106,12 +106,12 @@ is AGPL.
 - **Dictation.** On the iPhone with Whisper (WhisperKit; the computer downloads the model
   from Hugging Face and copies it to the phone over the Mau link); on the computer, where the
   phone sends the recording over the Mau link and `mau-host` runs Whisper itself (whisper.cpp,
-  Metal on a Mac, the CPU on Linux); or through OpenRouter with your own API key. For the
+  Metal on an Apple-silicon Mac, the CPU on an Intel Mac and on Linux); or through OpenRouter with your own API key. For the
   computer's own Whisper the host downloads large-v3 turbo (one 874 MB file, pinned and checked
   against its SHA-256) at the first dictation into `~/Library/Application Support/Mau/Models`
   (Linux: `~/.local/share/mau/models`); it takes about 1 GB of memory while loaded and is let go
-  after 10 minutes without dictation. On Linux it needs AVX2 (x86_64) or ARMv8.2 with dot
-  product (arm64).
+  after 10 minutes without dictation. On an Intel Mac and on Linux it needs AVX2 (x86_64) or
+  ARMv8.2 with dot product (arm64).
 
 | Directory | What |
 |---|---|
@@ -126,8 +126,8 @@ is AGPL.
 
 ## Installing the host
 
-The host runs on an Apple-silicon Mac, or a Linux machine, x86_64 or arm64, with systemd (a
-server is fine, over ssh too), next to Herdr or tmux:
+The host runs on a Mac with macOS 11 or newer, Apple silicon or Intel, or a Linux machine,
+x86_64 or arm64, with systemd (a server is fine, over ssh too), next to Herdr or tmux:
 
 ```sh
 curl --proto '=https' --tlsv1.2 -fsSL https://github.com/relsett/mau/releases/latest/download/install.sh | sh
@@ -331,11 +331,13 @@ send the relay token instead, and get small budgets), and rate-limits per host, 
 and client address. `push/deploy` builds it for linux/amd64, runs the tests, and installs
 it next to the relay. For Android it sends through Firebase Cloud Messaging (HTTP v1) as a
 Firebase service account (`MAU_FCM_KEY_FILE`, its JSON key); without one, Android phones get no
-alerts.
+alerts. Android's purchases of the relay license (RuStore) are checked with RuStore's API under
+its key (`MAU_RUSTORE_KEY_FILE`, `{"key_id":…,"private_key":…}`); without one, they wait.
 
 ```sh
 MAU_DEPLOY_HOST=user@your.server push/deploy AuthKey_XXXXXXXXXX.p8   # first time
 MAU_DEPLOY_HOST=user@your.server MAU_FCM_KEY=fcm-key.json push/deploy  # Android's key, once
+MAU_DEPLOY_HOST=user@your.server MAU_RUSTORE_KEY=rustore-key.json push/deploy  # RuStore's, once
 MAU_DEPLOY_HOST=user@your.server push/deploy                         # later updates
 ```
 
