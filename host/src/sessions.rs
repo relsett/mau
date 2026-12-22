@@ -1083,24 +1083,41 @@ pub struct SeenMarks {
     marks: HashMap<String, (i64, i64)>,
     dirty: bool,
     saved: Option<Instant>,
+    /// Since when marks are kept (Unix ms): a conversation with no mark counts replies from
+    /// before then as seen, since nothing kept what was read. Set by a first run, or one whose
+    /// file could not be read, and kept in the file.
+    since: i64,
+}
+
+/// seen.json.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SeenFile {
+    since: i64,
+    /// Conversation → (seen up to, the day it was last listed), Unix ms.
+    marks: HashMap<String, (i64, i64)>,
 }
 
 impl SeenMarks {
     /// What `path` keeps; a missing file is a first run, one that cannot be read starts
     /// empty too (said once in the log).
     pub fn load(path: Option<PathBuf>) -> Self {
-        let marks = match path.as_ref().map(std::fs::read) {
-            None => HashMap::new(),
-            Some(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => HashMap::new(),
-            Some(read) => match read.map_err(anyhow::Error::from).and_then(|b| Ok(serde_json::from_slice(&b)?)) {
-                Ok(marks) => marks,
+        let kept = match path.as_ref().map(std::fs::read) {
+            None => Some(SeenFile { since: 0, marks: HashMap::new() }),
+            Some(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Some(read) => match read.map_err(anyhow::Error::from).and_then(|b| Ok(serde_json::from_slice::<SeenFile>(&b)?)) {
+                Ok(kept) => Some(kept),
                 Err(e) => {
                     eprintln!("seen: {} unreadable, starting empty: {e:#}", path.as_ref().unwrap().display());
-                    HashMap::new()
+                    None
                 }
             },
         };
-        let mut m = SeenMarks { path, marks, dirty: false, saved: None };
+        // A first run writes when it started at once, so a restart does not move it.
+        let (first, SeenFile { since, marks }) = match kept {
+            Some(kept) => (false, kept),
+            None => (true, SeenFile { since: now_ms(), marks: HashMap::new() }),
+        };
+        let mut m = SeenMarks { path, marks, dirty: first, saved: None, since };
         m.prune(now_ms());
         m
     }
@@ -1108,7 +1125,7 @@ impl SeenMarks {
     /// Up to when `key`'s replies were seen; `looking`: its last reply so far is seen now. A
     /// conversation that has one is listed today.
     pub fn mark(&mut self, key: &str, looking: bool, last_reply: i64, now: i64) -> i64 {
-        if looking && last_reply > 0 {
+        if last_reply > 0 && (looking || (last_reply < self.since && !self.marks.contains_key(key))) {
             self.advance(key, last_reply, now);
         }
         let Some((seen, listed)) = self.marks.get_mut(key) else { return 0 };
@@ -1159,7 +1176,7 @@ impl SeenMarks {
         let Some(path) = &self.path else { return };
         self.saved = Some(Instant::now());
         self.dirty = false;
-        match serde_json::to_vec(&self.marks) {
+        match serde_json::to_vec(&serde_json::json!({ "since": self.since, "marks": &self.marks })) {
             Ok(b) => {
                 if let Err(e) = crate::write_private(path, &b) {
                     eprintln!("seen: {e:#}");
@@ -1567,7 +1584,7 @@ mod tests {
         let now = now_ms();
         let mut m = SeenMarks::load(Some(path.clone()));
         assert_eq!(m.mark("read", true, 1_000, now), 1_000, "looked at");
-        assert_eq!(m.mark("unread", false, 2_000, now), 0, "never looked at");
+        assert_eq!(m.mark("unread", false, now + 2_000, now), 0, "never looked at");
         m.save();
         assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         let kept = String::from_utf8(std::fs::read(&path).unwrap()).unwrap();
@@ -1701,10 +1718,39 @@ mod tests {
     }
 
     #[test]
+    fn a_first_run_counts_older_replies_as_seen() {
+        let path = seen_file("first");
+        let now = now_ms();
+        let (old, new) = (now - 60_000, now + 60_000);
+        let mut m = SeenMarks::load(Some(path.clone()));
+        assert_eq!(m.mark("old", false, old, now), old, "replied before marks were kept");
+        assert_eq!(m.mark("new", false, new, now), 0, "replied since");
+        m.save();
+        // A later run keeps the first one's start: an old conversation resumed is read, a
+        // reply since is not, even with no mark of its own.
+        let mut m = SeenMarks::load(Some(path.clone()));
+        assert_eq!(m.mark("resumed", false, old, now), old);
+        assert_eq!(m.mark("later", false, new, now), 0);
+        assert_eq!(m.mark("new", false, new, now), 0);
+        // A first run with nothing to mark still writes when it started.
+        let quiet = seen_file("first-quiet");
+        SeenMarks::load(Some(quiet.clone())).save_due();
+        let kept = serde_json::from_slice::<SeenFile>(&std::fs::read(&quiet).unwrap()).unwrap();
+        assert!(kept.since >= now && kept.marks.is_empty(), "a restart keeps this start");
+        let _ = std::fs::remove_dir_all(quiet.parent().unwrap());
+        std::fs::write(&path, b"{").unwrap();
+        assert_eq!(SeenMarks::load(Some(path.clone())).mark("other", false, old, now), old, "an unreadable file is a first run too");
+        assert_eq!(SeenMarks::load(None).mark("other", false, old, now), 0, "nothing kept, nothing assumed");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
     fn seen_marks_are_written_at_most_every_few_seconds() {
         let path = seen_file("debounce");
         let now = now_ms();
+        SeenMarks::load(Some(path.clone())).save_due();
         let mut m = SeenMarks::load(Some(path.clone()));
+        std::fs::remove_file(&path).unwrap();
         m.save_due();
         assert!(!path.exists(), "nothing moved, nothing written");
         m.mark("a", true, 1_000, now);
@@ -1728,10 +1774,10 @@ mod tests {
         crate::write_private(&path, b"{not json").unwrap();
         let now = now_ms();
         let mut m = SeenMarks::load(Some(path.clone()));
-        assert_eq!(m.mark("a", false, 1_000, now), 0);
-        m.mark("a", true, 1_000, now);
+        assert_eq!(m.mark("a", false, now + 1_000, now), 0);
+        m.mark("a", true, now + 1_000, now);
         m.save();
-        assert_eq!(SeenMarks::load(Some(path.clone())).mark("a", false, 0, now), 1_000, "written over");
+        assert_eq!(SeenMarks::load(Some(path.clone())).mark("a", false, 0, now), now + 1_000, "written over");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
@@ -1742,13 +1788,13 @@ mod tests {
         let mut old: HashMap<String, (i64, i64)> = HashMap::new();
         old.insert("gone".into(), (1_000, now - SEEN_KEPT_MS - DAY_MS));
         old.insert("listed".into(), (1_000, now - SEEN_KEPT_MS + DAY_MS));
-        crate::write_private(&path, &serde_json::to_vec(&old).unwrap()).unwrap();
+        crate::write_private(&path, &serde_json::to_vec(&SeenFile { since: 0, marks: old }).unwrap()).unwrap();
         let mut m = SeenMarks::load(Some(path.clone()));
         assert_eq!(m.mark("gone", false, 2_000, now), 0);
         // Listed again today: kept for another 30 days, though its mark did not move.
         assert_eq!(m.mark("listed", false, 2_000, now), 1_000);
         m.save();
-        let kept: HashMap<String, (i64, i64)> = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let kept = serde_json::from_slice::<SeenFile>(&std::fs::read(&path).unwrap()).unwrap().marks;
         assert_eq!(kept.keys().collect::<Vec<_>>(), ["listed"]);
         assert_eq!(kept["listed"].1, now / DAY_MS * DAY_MS);
         // Never more than SEEN_MAX: the ones listed longest ago go.
