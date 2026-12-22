@@ -2,11 +2,12 @@
 
 Claude wants to `rm -rf migrations/`. You're in line for coffee. Tap **No**.
 
-Mau puts the coding agents running on your computer on your iPhone and Apple Watch. Same
-agents, same terminal panes. Answer them from anywhere, and when you sit back down, they're
+Mau puts the coding agents running on your computer on your iPhone, Apple Watch and Android
+phone. Same agents, same terminal panes. Answer them from anywhere, and when you sit back down, they're
 right where you left them.
 
-Free and open source. **[Get it on the App Store](https://apps.apple.com/app/id6839684029)**
+Free and open source. **[Get it on the App Store](https://apps.apple.com/app/id6839684029)**, and for
+Android **[in RuStore](https://www.rustore.ru/catalog/app/com.relsett.mau)** or as an [APK](https://github.com/relsett/mau/releases/latest/download/mau.apk).
 
 <img src="docs/img/00-hero.jpg" width="100%" alt="Herdr on a computer and Mau on an iPhone showing the same three agent sessions">
 
@@ -19,8 +20,7 @@ curl --proto '=https' --tlsv1.2 -fsSL https://github.com/relsett/mau/releases/la
 ```
 
 Scan the QR code it prints with Mau, and your agents show up on the phone. No account, no SSH,
-no VPN, no ports to open. (Herdr here means the terminal app, Herdr TUI; the Herdr desktop app
-isn't supported yet.)
+no VPN, no ports to open.
 
 <img src="docs/img/01-zero-setup.jpg" width="100%" alt="Install the host, scan its QR code with Mau, and the agents appear on the phone">
 
@@ -58,8 +58,8 @@ app once; after that the same threads, messages and approvals stay in step on th
 ## What it costs
 
 The app is free, every feature of it, notifications included. Mau connects your phone and
-your computer through a relay. Ours is free for 14 days, then $9.99 once, for up to 20 of your
-devices. A relay of your own is free forever: see [Your own relay](#your-own-relay). The code
+your computer through a relay. Ours is free for 14 days, then $9.99 once (1000 ₽ in RuStore), for up to
+20 of your devices. A relay of your own is free forever: see [Your own relay](#your-own-relay). The code
 is AGPL.
 
 ## How it works
@@ -253,11 +253,9 @@ debug build).
 Without a push server of your own, everything works except notifications and Live Activity
 updates from the computer.
 
-### The Android app (early work)
+### The Android app
 
-The port is under way: so far it pairs (a scanned or pasted code, several computers), shows the
-sessions by space and has the demo; the session screen comes next. It needs
-JDK 17 or later, the Android SDK with the NDK, `cargo install cargo-ndk` and
+It needs JDK 17 or later, the Android SDK with the NDK, `cargo install cargo-ndk` and
 `rustup target add aarch64-linux-android` (`x86_64-linux-android` too for the emulator).
 
 ```sh
@@ -267,7 +265,7 @@ cd android && ./gradlew installDebug
 ANDROID_SERIAL=<device> scripts/test-android                   # UI tests on a phone or emulator (ONLY=DemoTest)
 ```
 
-The published app is `mau.apk` on the host's GitHub release
+The published app is in [RuStore](https://www.rustore.ru/catalog/app/com.relsett.mau) and, as `mau.apk`, on the host's GitHub release
 (`https://github.com/relsett/mau/releases/latest/download/mau.apk`), built by
 `scripts/release-host` and signed with the release key (`MAU_ANDROID_KEYSTORE`,
 `MAU_ANDROID_KEYSTORE_PASSWORD`; without them `./gradlew assembleRelease` builds it unsigned).
