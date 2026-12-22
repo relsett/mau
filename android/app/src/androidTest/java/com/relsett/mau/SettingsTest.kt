@@ -71,7 +71,7 @@ class SettingsTest {
 
     /**
      * Where the phone stands with our relay, under it in Relays (iOS's testDemoRelayScreen and
-     * MauRelayLicenseTests, without the purchase): the trial, the last day, a license, and the
+     * MauRelayLicenseTests; the purchase is `relayPurchase`): the trial, the last day, a license, and the
      * trial over with the free way on.
      */
     @Test fun relayStanding() {
@@ -100,6 +100,37 @@ class SettingsTest {
             compose.tag("menu-relays").performClick()
             compose.waitFor("relay-row", Ui.string(R.string.mau_relay))
             compose.onAllNodesWithTag("relay-standing", useUnmergedTree = true).assertCountEquals(0)
+        }
+    }
+
+    /**
+     * The purchase where the store sells it (RuStore on a phone, `DemoStore` here): Buy with its
+     * price and Restore while not licensed; Restore with nothing bought says so; a purchase
+     * licenses the phone and both go. Without a store (a debug build, a test) neither shows.
+     */
+    @Test fun relayPurchase() {
+        Ui.launch("MAU_DEMO" to "1", "MAU_DEMO_LICENSE" to "trial").use {
+            openSettings()
+            compose.tag("menu-relays").performClick()
+            compose.waitFor("relay-standing")
+            compose.onAllNodesWithTag("relay-buy", useUnmergedTree = true).assertCountEquals(0)
+            compose.onAllNodesWithTag("relay-restore", useUnmergedTree = true).assertCountEquals(0)
+        }
+        Ui.launch("MAU_DEMO" to "1", "MAU_DEMO_LICENSE" to "over", "MAU_DEMO_PRICE" to "1 000 ₽").use {
+            openSettings()
+            compose.tag("menu-relays").performClick()
+            compose.waitFor("relay-buy", Ui.string(R.string.relay_buy))
+            compose.waitForText("1 000 ₽")
+            compose.waitFor("relay-own-guide")
+            Shots.take("relays-purchase")
+            compose.tag("relay-restore").performClick()
+            compose.waitFor("nothing-to-restore")
+            compose.tag("nothing-to-restore-ok").performClick()
+            compose.tag("relay-buy").performClick()
+            compose.waitFor("relay-standing", Ui.string(R.string.relay_licensed))
+            compose.waitUntil(5_000) { compose.onAllNodesWithTag("relay-buy", useUnmergedTree = true).fetchSemanticsNodes().isEmpty() }
+            compose.onAllNodesWithTag("relay-restore", useUnmergedTree = true).assertCountEquals(0)
+            compose.onAllNodesWithTag("relay-own-guide", useUnmergedTree = true).assertCountEquals(0)
         }
     }
 

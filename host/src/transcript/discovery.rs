@@ -130,7 +130,7 @@ pub fn find_subagent(main: &Path, kind: Kind, agent: &str) -> Option<PathBuf> {
                 (meta.get("toolUseId").and_then(Value::as_str) == Some(agent)).then(|| p.with_file_name(format!("{name}.jsonl")))
             })
         }
-        Kind::Omp | Kind::Agy => None,
+        Kind::Omp | Kind::Agy | Kind::External => None,
     }
 }
 
@@ -245,7 +245,7 @@ pub fn recent(limit: usize) -> Vec<mau_core::proto::PastSession> {
                         cwd = c.to_string();
                     }
                 }
-                Kind::Agy | Kind::Omp => {}
+                Kind::Agy | Kind::Omp | Kind::External => {}
                 Kind::Codex => {
                     if v.get("type").and_then(Value::as_str) == Some("session_meta") && id.is_empty() {
                         let pl = v.get("payload").unwrap_or(&Value::Null);
@@ -280,7 +280,7 @@ pub fn recent(limit: usize) -> Vec<mau_core::proto::PastSession> {
             Kind::Claude => "claude",
             Kind::Codex => "codex",
             Kind::Agy => "agy",
-            Kind::Omp => continue,
+            Kind::Omp | Kind::External => continue,
         };
         out.push(PastSession { agent: agent.into(), id, cwd, title, last_ms });
     }

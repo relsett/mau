@@ -45,6 +45,9 @@ class Catalog(
     }
 
     /** A computer that is gone: its words go too. */
+    /** The computer keeps what the phones have seen (`SessionInfo.seenMs` is what is read). */
+    fun keepsSeen(host: String?): Boolean = hosts[host ?: ""]?.keepsSeen ?: false
+
     fun forget(host: String) {
         if (byHost.remove(host) != null) store?.save(byHost.toMap())
     }

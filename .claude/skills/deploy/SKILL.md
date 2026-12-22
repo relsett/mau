@@ -35,6 +35,7 @@ set -a; source ~/.config/mau/release.env; set +a   # exported: the scripts and G
 relay/deploy                          # when relay/ changed
 DRY_RUN=1 push/deploy && push/deploy  # when push/ changed; keeps the APNs and FCM keys on the server
 # Android's FCM key, first time or new: MAU_FCM_KEY=~/.config/mau/fcm-service-account.json push/deploy
+# RuStore's API key (Android's purchases), first time or new: MAU_RUSTORE_KEY=~/.config/mau/rustore-key.json push/deploy
 UPLOAD=1 scripts/release-host         # build, sign, notarize, publish the GitHub release host-v<version>
 (cd ../mau-develop && scripts/local-host)   # put develop's host back on this Mac (release-host rewrites dist/)
 ```

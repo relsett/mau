@@ -97,6 +97,8 @@ pub struct Push {
     key: Option<iroh::SecretKey>,
     /// The phones paired when we last looked, and when that was (see `paired`).
     known: Mutex<(Vec<String>, Option<Instant>)>,
+    /// Last assistant reply timestamp seen per `Backend::External` session (proactive pushes).
+    external_reply: Mutex<HashMap<String, i64>>,
 }
 
 /// How often `tick` looks whether a phone was forgotten (`mau forget` runs apart from us).
@@ -338,6 +340,7 @@ impl Push {
             live_tx: OnceLock::new(),
             key,
             known: Mutex::new((paired.clone(), Some(Instant::now()))),
+            external_reply: Mutex::new(HashMap::new()),
         });
         if devices != before {
             push.save(&devices);
@@ -546,6 +549,7 @@ impl Push {
         self.turn_at.lock().unwrap().retain(|id, _| live(id));
         self.phone_at.lock().unwrap().retain(|id, _| live(id));
         self.asked.lock().unwrap().retain(|id, _| live(id));
+        self.external_reply.lock().unwrap().retain(|id, _| live(id));
     }
 
     /// Every second: pushes for transitions that held for 2 s, and the Live Activity kept
@@ -565,6 +569,31 @@ impl Push {
         for (s, status) in self.due(current) {
             let me = self.clone();
             tokio::spawn(async move { me.alert(s, status).await });
+        }
+        // External headless daemons can push proactively (briefs, alerts) without a phone-initiated turn.
+        for s in current {
+            if s.backend != crate::sessions::Backend::External || s.info.last_reply_ms <= 0 {
+                continue;
+            }
+            let notify = {
+                let mut seen = self.external_reply.lock().unwrap();
+                match seen.get_mut(&s.info.id) {
+                    Some(prev) if s.info.last_reply_ms > *prev => {
+                        *prev = s.info.last_reply_ms;
+                        true
+                    }
+                    Some(_) => false,
+                    None => {
+                        seen.insert(s.info.id.clone(), s.info.last_reply_ms);
+                        false
+                    }
+                }
+            };
+            if notify {
+                let me = self.clone();
+                let session = s.clone();
+                tokio::spawn(async move { me.alert(session, Status::Idle).await });
+            }
         }
     }
 
@@ -834,7 +863,7 @@ impl Push {
                 if s.in_front || !self.new_question(s) {
                     continue;
                 }
-            } else if !self.by_phone(&id) {
+            } else if s.backend == crate::sessions::Backend::External || !self.by_phone(&id) {
                 continue;
             }
             out.push((s.clone(), status));

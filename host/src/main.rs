@@ -17,6 +17,7 @@ mod capabilities;
 mod codex_app;
 mod codex_daemon;
 mod complete;
+mod external;
 mod files;
 mod herdr;
 mod herdr_core;
@@ -407,6 +408,7 @@ pub struct Host {
     router: std::sync::Arc<tokio::sync::Mutex<Router>>,
     stopped: std::sync::Arc<std::sync::atomic::AtomicBool>,
     codex_app: Option<std::sync::Arc<codex_app::CodexApp>>,
+    reg: std::sync::Arc<sessions::Registry>,
 }
 
 impl Host {
@@ -416,6 +418,8 @@ impl Host {
     }
 
     pub async fn shutdown(&self) -> Result<()> {
+        // First: what was seen in the last seconds must not come back unread.
+        self.reg.save_seen();
         self.stopped.store(true, std::sync::atomic::Ordering::Relaxed);
         self.router.lock().await.shutdown().await?;
         if let Some(app) = &self.codex_app {
@@ -595,7 +599,7 @@ pub async fn start_on(secret: SecretKey, bind: BindIp, backends: sessions::Backe
     // The host's key also signs what it asks of the push server.
     let push_key = secret.clone();
     let codex_app = backends.codex_app.clone();
-    let reg = sessions::Registry::new(backends);
+    let reg = sessions::Registry::keeping_seen(backends, &config);
     let push = push::Push::load(push_file, pairing.clone(), reg.transcripts.clone(), Some(push_key));
     // On our relays, the server hears of its phones: a license of the host's reaches them. Not
     // from tests, whose hosts on "ours" are local relays.
@@ -728,7 +732,7 @@ pub async fn start_on(secret: SecretKey, bind: BindIp, backends: sessions::Backe
             }
         });
     }
-    Ok(Host { router, stopped, codex_app })
+    Ok(Host { router, stopped, codex_app, reg })
 }
 
 /// Watches the address the host binds: on another network (the Mac moved from one Wi-Fi to
@@ -886,7 +890,12 @@ async fn serve() -> Result<()> {
         show_qr(&mau_core::ticket(endpoint.id(), &pairing::Pairing::new(dir.clone()).renew()?, relay::load(&dir).as_ref()))?;
     }
     eprintln!("serving; Ctrl-C to stop");
-    tokio::signal::ctrl_c().await?;
+    // launchd and systemd stop it with SIGTERM.
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    tokio::select! {
+        r = tokio::signal::ctrl_c() => r?,
+        _ = term.recv() => {}
+    }
     host.shutdown().await?;
     Ok(())
 }
@@ -897,6 +906,7 @@ fn local_backends() -> sessions::Backends {
         herdr: std::env::var("MAU_NO_HERDR").is_err().then(herdr::Herdr::default),
         herdr_gui: (std::env::var("MAU_NO_HERDR").is_err() && std::env::var("MAU_NO_HERDR_GUI").is_err()).then(herdr_core::HerdrCore::default),
         codex_app: None,
+        external: Some(std::sync::Arc::new(external::External::new(paths::config_dir().join("external")))),
     }
 }
 
