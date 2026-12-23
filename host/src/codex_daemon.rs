@@ -199,18 +199,16 @@ pub fn names(index: &str) -> HashMap<String, String> {
         .collect()
 }
 
-/// The threads a pane may show by the name on its title, newest first, when that is not the one
+/// The threads a pane may show by the name on its title, when that is not the one
 /// its command line resumes: after `/new` the command line still names the old thread. On Linux
 /// a `codex` with its own threads hides its open files (its /proc entry is root's), so its
-/// title is what is left to tell. Threads the server lists are matched by `link`.
+/// title is what is left to tell. None when the server lists one of that name: `link` settles
+/// those, or found them too alike.
 pub fn moved_to(title: &str, resumed: Option<&str>, names: &HashMap<String, String>, listed: &[Thread]) -> Vec<String> {
-    let mut found: Vec<String> = names.iter().filter(|(_, name)| name_matches(title, name)).map(|(id, _)| id.clone()).collect();
-    if resumed.is_some_and(|r| found.iter().any(|id| id == r)) {
+    let found: Vec<String> = names.iter().filter(|(_, name)| name_matches(title, name)).map(|(id, _)| id.clone()).collect();
+    if found.iter().any(|id| resumed == Some(id.as_str()) || listed.iter().any(|t| t.id == *id)) {
         return vec![];
     }
-    found.retain(|id| listed.iter().all(|t| t.id != *id));
-    // Version 7 ids start with their time.
-    found.sort_by(|a, b| b.cmp(a));
     found
 }
 
@@ -493,7 +491,8 @@ mod tests {
         assert!(moved_to("Something else | p", Some(old), &names, &[]).is_empty());
         assert!(moved_to(title, Some(old), &names, &[thread(new, "/p", None, 1)]).is_empty(), "the server's own");
         let again = super::names(&(index + &line("01a2a3ff-0000-7000-8000-000000000000", "Go on with the game")));
-        assert_eq!(moved_to(title, Some(old), &again, &[]), vec!["01a2a3ff-0000-7000-8000-000000000000", new], "newest first");
+        assert_eq!(moved_to(title, Some(old), &again, &[]).len(), 2, "their folders tell them apart");
+        assert!(moved_to(title, Some(old), &again, &[thread(new, "/p", None, 1)]).is_empty(), "an older one never stands in for the server's");
         assert!(moved_to(title, Some(new), &again, &[]).is_empty(), "the resumed one, though a newer has its name");
     }
 

@@ -460,7 +460,10 @@ impl Registry {
         // one, and then the thread its command line resumes is no longer what it shows.
         let held: HashSet<String> = ids.daemon_links.1.values().filter_map(|(_, t)| t.as_ref().map(|t| t.id.clone())).collect();
         let free_cwds: HashSet<String> = threads.iter().filter(|t| !held.contains(&t.id)).map(|t| t.cwd.clone()).collect();
-        let titles: Vec<Option<String>> = clients.iter().map(|(i, _)| found[*i].0.agent_title.clone()).collect();
+        // Panes with their own rollout count too: a title two of them show tells nothing.
+        let titles: Vec<String> = found.iter().filter(|(s, _)| s.info.agent == "codex").filter_map(|(s, _)| s.agent_title.clone()).collect();
+        let mut taken: HashSet<PathBuf> = found.iter().filter_map(|(s, _)| s.transcript.as_ref().map(|(p, _)| p.clone())).collect();
+        taken.extend(ids.daemon_links.1.values().filter_map(|(_, t)| t.as_ref().map(|t| t.path.clone())));
         for (i, pid) in &clients {
             let s = &mut found[*i].0;
             match ids.daemon_links.1.get(&s.info.id).and_then(|(_, t)| t.clone()) {
@@ -470,11 +473,13 @@ impl Registry {
                     // It moved on to another thread the server does not list either: the name on
                     // its title says which, unless two panes show the same.
                     if let Some(title) = s.agent_title.as_deref().filter(|t| *t != folder(&s.info.cwd))
-                        && titles.iter().flatten().filter(|t| *t == title).count() == 1
+                        && titles.iter().filter(|t| *t == title).count() == 1
                     {
                         let resumed = crate::codex_daemon::resumes(&args).1;
                         let named = crate::codex_daemon::moved_to(title, resumed.as_deref(), ids.codex_names().await, &threads);
-                        if let Some(path) = ids.named_codex_file(named, &s.info.cwd).await {
+                        if let Some(path) = ids.named_codex_file(named, &s.info.cwd).await
+                            && taken.insert(path.clone())
+                        {
                             s.transcript = Some((path, Kind::Codex));
                             continue;
                         }
@@ -1421,14 +1426,19 @@ impl IdCache {
         &self.codex_names.1
     }
 
-    /// The rollout of the first of `threads` started in `cwd`.
+    /// The rollout of the one of `threads` started in `cwd`; none when several were.
     async fn named_codex_file(&mut self, threads: Vec<String>, cwd: &str) -> Option<PathBuf> {
         if threads.is_empty() {
             return None;
         }
         let key = format!("n:{cwd}:{}", threads.join(","));
         let cwd = cwd.to_string();
-        self.cached(key, move || threads.iter().filter_map(|t| transcript::find_codex(t)).find(|p| rollout_cwd(p).as_deref() == Some(cwd.as_str()))).await
+        // A miss walks Codex's folders for every thread of that name: not every scan.
+        self.cached_for(key, Duration::from_secs(10), move || {
+            let mut here = threads.iter().filter_map(|t| transcript::find_codex(t)).filter(|p| rollout_cwd(p).as_deref() == Some(cwd.as_str()));
+            here.next().filter(|_| here.next().is_none())
+        })
+        .await
     }
 
     /// The rollout of a thread a pane resumes: an old one is on disk already, so a miss (an
