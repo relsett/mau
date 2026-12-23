@@ -1069,6 +1069,7 @@ mod tests {
             backend: crate::sessions::Backend::Tmux,
             pane: id.into(),
             tab: String::new(),
+            agent_title: None,
             transcript: None,
             question: (status == Status::Blocked).then(|| "Proceed?".into()),
             choices: vec![],
