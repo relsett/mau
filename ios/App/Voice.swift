@@ -95,6 +95,7 @@ final class Dictation {
     }
 
     static let shared = Dictation()
+    static let nothingHeard = String(localized: "Nothing heard.")
 
     /// Takes live here until their text is out: one left behind (the app was closed or
     /// updated mid-way) can still be transcribed on the next launch.
@@ -127,6 +128,8 @@ final class Dictation {
         let app: AppModel?
         /// The computer is getting its speech model ready (how much is there), or reads the take (nil).
         let preparing: @MainActor @Sendable (Double?) -> Void
+        /// Nothing was heard in it the first time.
+        var again = false
     }
 
     /// The session recording now. There is one microphone, so one recording at a time; once
@@ -315,7 +318,7 @@ final class Dictation {
             jobs[session] = nil
             return
         }
-        transcribe(job.take, for: session)
+        transcribe(job.take, for: session, again: job.phase == .failed(Self.nothingHeard))
     }
 
     #if DEBUG
@@ -398,7 +401,7 @@ final class Dictation {
     /// composer if it is on screen, otherwise to the app (`AppModel.dictated`); a failure stays
     /// with the session for a retry. A take whose job was cancelled or replaced meanwhile is
     /// dropped.
-    func transcribe(_ take: URL, for session: String) {
+    func transcribe(_ take: URL, for session: String, again: Bool = false) {
         let app = AppModel.current
         let job = Job(take: take, phase: .transcribing, app: app, mac: app?.list.storage)
         jobs[session] = job
@@ -411,14 +414,20 @@ final class Dictation {
             _ = await after?.value
             guard let self, self.jobs[session]?.id == job.id else { return }
             do {
-                let text = try await transcriber(Take(file: take, engine: engine, session: session, app: app) { [weak self] ready in
+                let text = try await transcriber(Take(file: take, engine: engine, session: session, app: app, preparing: { [weak self] ready in
                     self?.getting(ready, for: session, job: job.id)
-                })
+                }, again: again))
                 guard self.jobs[session]?.id == job.id else { return }
-                self.jobs[session] = nil
                 Self.report(engine: engine, take: take, from: .app, text: text)
+                guard !text.isEmpty else {
+                    // What you said is still in the take: it stays for a retry, never gone unsaid.
+                    self.jobs[session]?.phase = .failed(Self.nothingHeard)
+                    self.jobs[session]?.preparing = nil
+                    return
+                }
+                self.jobs[session] = nil
                 KeptDictations.keep(take, text: text, engine: engine)
-                if !text.isEmpty { self.deliver(text, to: session, job: job) }
+                self.deliver(text, to: session, job: job)
             } catch {
                 AppModel.log.notice("dictation: transcription failed: \(String(describing: error), privacy: .private)")
                 guard self.jobs[session]?.id == job.id else { return }
@@ -455,7 +464,7 @@ final class Dictation {
     static func transcribeWithEngine(_ take: Take) async throws -> String {
         let settings = VoiceSettings.shared
         switch take.engine {
-        case .local: return try await LocalWhisper.shared.transcribe(fileURL: take.file)
+        case .local: return try await LocalWhisper.shared.transcribe(fileURL: take.file, again: take.again)
         case .computer:
             guard let app = take.app else { throw MauError.Unpaired }
             return try await app.transcribe(take.file, for: take.session, preparing: take.preparing)
@@ -930,13 +939,14 @@ final class LocalWhisper {
         return folder
     }
 
-    func transcribe(fileURL: URL) async throws -> String {
+    /// `again`: nothing was heard in it the first time.
+    func transcribe(fileURL: URL, again: Bool = false) async throws -> String {
         let path = fileURL.path
         let audio = try await Task.detached(priority: .userInitiated) {
             Self.padded(try AudioProcessor.loadAudioAsFloatArray(fromPath: path))
         }.value
         do {
-            return try await run(try await loaded(), audio)
+            return try await run(try await loaded(), audio, again: again)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -944,7 +954,7 @@ final class LocalWhisper {
             // Neural Engine: load it afresh and try once more.
             AppModel.log.notice("whisper: transcription failed, reloading: \(String(describing: error), privacy: .public)")
             pipe = nil
-            return try await run(try await loaded(), audio)
+            return try await run(try await loaded(), audio, again: again)
         }
     }
 
@@ -976,7 +986,7 @@ final class LocalWhisper {
         return pipe
     }
 
-    private func run(_ pipe: WhisperKit, _ audio: [Float]) async throws -> String {
+    private func run(_ pipe: WhisperKit, _ audio: [Float], again: Bool) async throws -> String {
         let started = Date()
         defer {
             let took = Date().timeIntervalSince(started)
@@ -985,9 +995,9 @@ final class LocalWhisper {
         }
         let languages = Self.languages()
         var results = try await pipe.transcribe(audioArray: audio,
-                                                decodeOptions: Self.options(language: languages.count == 1 ? languages[0] : nil))
+                                                decodeOptions: Self.options(language: languages.count == 1 ? languages[0] : nil, again: again))
         if languages.count > 1, let detected = results.first?.language, !languages.contains(detected) {
-            results = try await pipe.transcribe(audioArray: audio, decodeOptions: Self.options(language: languages[0]))
+            results = try await pipe.transcribe(audioArray: audio, decodeOptions: Self.options(language: languages[0], again: again))
         }
         return Self.clean(results.map(\.text).joined(separator: " "))
     }
@@ -999,11 +1009,12 @@ final class LocalWhisper {
         return audio + [Float](repeating: 0, count: minimum - audio.count)
     }
 
-    private static func options(language: String?) -> DecodingOptions {
+    private static func options(language: String?, again: Bool) -> DecodingOptions {
         var options = DecodingOptions(task: .transcribe, language: language, temperature: 0,
                                       usePrefillPrompt: true, detectLanguage: language == nil,
                                       skipSpecialTokens: true, withoutTimestamps: true)
-        options.noSpeechThreshold = 0.6
+        // Nothing heard the first time, and you say there was: no more taking speech for silence.
+        options.noSpeechThreshold = again ? nil : 0.6
         return options
     }
 

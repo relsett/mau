@@ -118,6 +118,7 @@ impl External {
                 backend: Backend::External,
                 pane: spec.id,
                 tab: String::new(),
+                agent_title: None,
                 transcript: Some((spec.transcript, Kind::External)),
                 question: None,
                 choices: vec![],
