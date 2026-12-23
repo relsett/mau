@@ -62,6 +62,8 @@ pub struct Session {
     pub pane: String,
     /// Herdr's tab of the pane ("" in tmux): its label is the session's name there.
     pub tab: String,
+    /// The title the agent gave its terminal: `info.title` may be the name you gave the tab.
+    pub agent_title: Option<String>,
     pub transcript: Option<(PathBuf, Kind)>,
     /// Question shown with the choices, for pushes.
     pub question: Option<String>,
@@ -443,7 +445,7 @@ impl Registry {
                 panes.push(crate::codex_daemon::Pane {
                     key: s.info.id.clone(),
                     cwd: s.info.cwd.clone(),
-                    title: Some(s.info.title.clone()).filter(|t| *t != folder(&s.info.cwd)),
+                    title: s.agent_title.clone().filter(|t| *t != folder(&s.info.cwd)),
                     started_ms: started.get(pid).copied().unwrap_or(0),
                     resume,
                     resumed,
@@ -458,15 +460,33 @@ impl Registry {
         // one, and then the thread its command line resumes is no longer what it shows.
         let held: HashSet<String> = ids.daemon_links.1.values().filter_map(|(_, t)| t.as_ref().map(|t| t.id.clone())).collect();
         let free_cwds: HashSet<String> = threads.iter().filter(|t| !held.contains(&t.id)).map(|t| t.cwd.clone()).collect();
+        // Panes with their own rollout count too: a title two of them show tells nothing.
+        let titles: Vec<String> = found.iter().filter(|(s, _)| s.info.agent == "codex").filter_map(|(s, _)| s.agent_title.clone()).collect();
+        let mut taken: HashSet<PathBuf> = found.iter().filter_map(|(s, _)| s.transcript.as_ref().map(|(p, _)| p.clone())).collect();
+        taken.extend(ids.daemon_links.1.values().filter_map(|(_, t)| t.as_ref().map(|t| t.path.clone())));
         for (i, pid) in &clients {
             let s = &mut found[*i].0;
             match ids.daemon_links.1.get(&s.info.id).and_then(|(_, t)| t.clone()) {
                 Some(t) => s.transcript = Some((t.path, Kind::Codex)),
                 None => {
+                    let args: Vec<&str> = procs.iter().find(|p| p.pid == *pid).map(|p| p.args.split_whitespace().collect()).unwrap_or_default();
+                    // It moved on to another thread the server does not list either: the name on
+                    // its title says which, unless two panes show the same.
+                    if let Some(title) = s.agent_title.as_deref().filter(|t| *t != folder(&s.info.cwd))
+                        && titles.iter().filter(|t| *t == title).count() == 1
+                    {
+                        let resumed = crate::codex_daemon::resumes(&args).1;
+                        let named = crate::codex_daemon::moved_to(title, resumed.as_deref(), ids.codex_names().await, &threads);
+                        if let Some(path) = ids.named_codex_file(named, &s.info.cwd).await
+                            && taken.insert(path.clone())
+                        {
+                            s.transcript = Some((path, Kind::Codex));
+                            continue;
+                        }
+                    }
                     // Resumed, but not among the server's threads: its rollout by the id its
                     // command line names (`codex_daemon::unlisted_resume`), unless the server has
                     // a thread in its folder that no pane holds (it may have moved on to that).
-                    let args: Vec<&str> = procs.iter().find(|p| p.pid == *pid).map(|p| p.args.split_whitespace().collect()).unwrap_or_default();
                     if !free_cwds.contains(&s.info.cwd)
                         && let Some(id) = crate::codex_daemon::unlisted_resume(&args, &threads)
                         && let Some(path) = ids.resumed_codex_file(&id).await
@@ -492,12 +512,13 @@ impl Registry {
             let reading = screen::read_agent(&screen::parse(&screen_text), &pane.title, &agent);
             let transcript = ids.transcript_for_pid(&agent, pid, &pane.cwd, &pane.title, procs).await;
             let in_front = pane.visible && active;
+            let agent_title = clean_title(&pane.title);
             let session = Session {
                 info: SessionInfo {
                     id: format!("tmux:{}", pane.id),
                     backend: Backend::Tmux.name().into(),
                     agent,
-                    title: clean_title(&pane.title).unwrap_or_else(|| folder(&pane.cwd)),
+                    title: agent_title.clone().unwrap_or_else(|| folder(&pane.cwd)),
                     group: folder(&pane.cwd),
                     cwd: pane.cwd,
                     status: reading.status,
@@ -518,6 +539,7 @@ impl Registry {
                 backend: Backend::Tmux,
                 pane: pane.id,
                 tab: String::new(),
+                agent_title,
                 transcript,
                 question: reading.question,
                 choices: if reading.status == Status::Blocked { reading.choices } else { vec![] },
@@ -686,6 +708,7 @@ fn codex_app_session(thread: crate::codex_app::CodexThread) -> Session {
         backend: Backend::CodexApp,
         pane: thread.id,
         tab: String::new(),
+        agent_title: None,
         transcript: thread.transcript.map(|path| (path, Kind::Codex)),
         question: thread.question,
         choices: thread.choices,
@@ -772,6 +795,7 @@ async fn herdr_session(herdr: &Herdr, a: crate::herdr::Agent, procs: &[Proc], pr
         backend: Backend::Herdr,
         pane: a.pane_id,
         tab: a.tab_id,
+        agent_title: clean_title(&a.title),
         transcript,
         question,
         choices,
@@ -855,6 +879,7 @@ async fn herdr_gui_session(core: &HerdrCore, t: crate::herdr_core::Terminal, age
         backend: Backend::HerdrGui,
         pane: t.address,
         tab: String::new(),
+        agent_title: clean_title(&t.title),
         transcript,
         question,
         choices,
@@ -1221,6 +1246,8 @@ pub struct IdCache {
     /// What the log has said once already.
     said: HashSet<String>,
     files: HashMap<String, (Option<PathBuf>, Instant)>,
+    /// The names Codex gave its threads, by id, and its index as it was when read.
+    codex_names: (Option<(std::time::SystemTime, u64)>, HashMap<String, String>),
 }
 
 impl IdCache {
@@ -1388,6 +1415,32 @@ impl IdCache {
         self.cached(format!("x:{thread}"), move || transcript::find_codex(&thread)).await
     }
 
+    /// Codex's names for its threads, read again when its index changes.
+    async fn codex_names(&mut self) -> &HashMap<String, String> {
+        let index = crate::paths::codex_home().join("session_index.jsonl");
+        let now = tokio::fs::metadata(&index).await.ok().and_then(|m| Some((m.modified().ok()?, m.len())));
+        if self.codex_names.0 != now {
+            let text = tokio::fs::read(&index).await.unwrap_or_default();
+            self.codex_names = (now, crate::codex_daemon::names(&String::from_utf8_lossy(&text)));
+        }
+        &self.codex_names.1
+    }
+
+    /// The rollout of the one of `threads` started in `cwd`; none when several were.
+    async fn named_codex_file(&mut self, threads: Vec<String>, cwd: &str) -> Option<PathBuf> {
+        if threads.is_empty() {
+            return None;
+        }
+        let key = format!("n:{cwd}:{}", threads.join(","));
+        let cwd = cwd.to_string();
+        // A miss walks Codex's folders for every thread of that name: not every scan.
+        self.cached_for(key, Duration::from_secs(10), move || {
+            let mut here = threads.iter().filter_map(|t| transcript::find_codex(t)).filter(|p| rollout_cwd(p).as_deref() == Some(cwd.as_str()));
+            here.next().filter(|_| here.next().is_none())
+        })
+        .await
+    }
+
     /// The rollout of a thread a pane resumes: an old one is on disk already, so a miss (an
     /// archived or mistyped id) is looked for again only after a minute, not every scan.
     async fn resumed_codex_file(&mut self, thread: &str) -> Option<PathBuf> {
@@ -1528,6 +1581,15 @@ fn thread_of_open_files(open: Vec<String>) -> Option<String> {
     (parts.len() >= 5).then(|| parts[parts.len() - 5..].join("-"))
 }
 
+/// The folder a Codex thread was started in: the first line of its rollout.
+fn rollout_cwd(rollout: &Path) -> Option<String> {
+    use std::io::BufRead;
+    let mut line = String::new();
+    std::io::BufReader::new(std::fs::File::open(rollout).ok()?).read_line(&mut line).ok()?;
+    let v: Value = serde_json::from_str(&line).ok()?;
+    Some(v.pointer("/payload/cwd")?.as_str()?.to_string())
+}
+
 /// Recent working folders, most recent first: live sessions (`live`: activity, folder), then
 /// Codex and Claude history. Reads files.
 pub fn folders(mut live: Vec<(i64, String)>) -> Vec<String> {
@@ -1554,14 +1616,8 @@ pub fn folders(mut live: Vec<(i64, String)>) -> Vec<String> {
     }
     files.sort();
     for f in files.iter().rev().take(60) {
-        use std::io::BufRead;
-        let Ok(file) = std::fs::File::open(f) else { continue };
-        let mut line = String::new();
-        if std::io::BufReader::new(file).read_line(&mut line).is_ok()
-            && let Ok(v) = serde_json::from_str::<Value>(&line)
-            && let Some(cwd) = v.pointer("/payload/cwd").and_then(Value::as_str)
-        {
-            out.push((mtime_ms(f), cwd.to_string()));
+        if let Some(cwd) = rollout_cwd(f) {
+            out.push((mtime_ms(f), cwd));
         }
     }
     out.sort_by_key(|o| std::cmp::Reverse(o.0));
@@ -1645,6 +1701,7 @@ mod tests {
             backend: Backend::Herdr,
             pane: pane.into(),
             tab: String::new(),
+            agent_title: None,
             transcript: Some((transcript.to_path_buf(), Kind::Claude)),
             question: None,
             choices: vec![],
@@ -1941,6 +1998,7 @@ mod tests {
             backend: Backend::Herdr,
             pane: "w1:p1".into(),
             tab: String::new(),
+            agent_title: None,
             transcript: chat.clone(),
             question: None,
             choices: vec![],

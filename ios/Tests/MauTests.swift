@@ -784,6 +784,19 @@ final class DictationTests: XCTestCase {
         try await until("sent") { fake.sent.map(\.text) == ["again"] }
     }
 
+    /// A take that came out empty is not lost without a word: it says so and can be read again.
+    func testAnEmptyTakeStaysForARetry() async throws {
+        dictation.transcriber = { _ in "" }
+        let file = take()
+        dictation.transcribe(file, for: "tmux:%6")
+        try await until("said") { dictation.phase(for: "tmux:%6") == .failed(Dictation.nothingHeard) }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertTrue(fake.sent.isEmpty)
+        dictation.transcriber = { $0.again ? "heard now" : "" }
+        dictation.retry(for: "tmux:%6")
+        try await until("sent") { fake.sent.map(\.text) == ["heard now"] }
+    }
+
     func testTextIsDroppedWhenItsPlaceIsGone() async throws {
         dictation.transcriber = { _ in
             try await Task.sleep(for: .milliseconds(50))

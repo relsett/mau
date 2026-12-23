@@ -97,6 +97,11 @@ the synthetic tap (iOS 26 glass has eaten them before), not the app.
 - Seen: phone tour 2026-12-01 (run41), screenshot `rename` then `renamed` with the alert up.
 - Code: `ios/UITests/MauPhoneTour.swift` (`tidy`).
 
+### On Android a dictation that comes out empty goes without a word
+The take is deleted and the composer is back as it was. The iPhone keeps it with "Nothing
+heard." and Retry; Android should do the same.
+- Code: `android/app/src/main/java/com/relsett/mau/Voice.kt` (`transcribe`).
+
 ### After /new in a Codex pane on Codex's shared server, the old chat shows until the first message
 A `codex` working through Codex's shared server cannot say which thread it shows; the host matches
 panes to the server's threads by command line, name, first message and the time its `codex`

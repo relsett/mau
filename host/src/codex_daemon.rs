@@ -189,6 +189,29 @@ pub fn unlisted_resume(args: &[&str], threads: &[Thread]) -> Option<String> {
     resumes(args).1.filter(|id| threads.iter().all(|t| t.id != *id))
 }
 
+/// The names in Codex's `session_index.jsonl`, by thread id: a line per naming, the last one counts.
+pub fn names(index: &str) -> HashMap<String, String> {
+    index
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter_map(|v| Some((v.get("id")?.as_str()?.to_string(), v.get("thread_name")?.as_str()?.trim().to_string())))
+        .filter(|(_, name)| !name.is_empty())
+        .collect()
+}
+
+/// The threads a pane may show by the name on its title, when that is not the one
+/// its command line resumes: after `/new` the command line still names the old thread. On Linux
+/// a `codex` with its own threads hides its open files (its /proc entry is root's), so its
+/// title is what is left to tell. None when the server lists one of that name: `link` settles
+/// those, or found them too alike.
+pub fn moved_to(title: &str, resumed: Option<&str>, names: &HashMap<String, String>, listed: &[Thread]) -> Vec<String> {
+    let found: Vec<String> = names.iter().filter(|(_, name)| name_matches(title, name)).map(|(id, _)| id.clone()).collect();
+    if found.iter().any(|id| resumed == Some(id.as_str()) || listed.iter().any(|t| t.id == *id)) {
+        return vec![];
+    }
+    found
+}
+
 fn is_thread_id(s: &str) -> bool {
     s.len() == 36 && s.bytes().filter(|b| *b == b'-').count() == 4 && s.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
 }
@@ -454,6 +477,23 @@ mod tests {
         assert_eq!(unlisted_resume(&args, &[thread("other", "/p", None, 1)]), Some(id.into()));
         assert_eq!(unlisted_resume(&args, &[thread(id, "/p", None, 1)]), None, "the server's own link wins");
         assert_eq!(unlisted_resume(&["codex", "--yolo"], &[]), None, "a new codex resumes nothing");
+    }
+
+    #[test]
+    fn a_pane_that_moved_on_is_found_by_the_name_on_its_title() {
+        let (old, new) = ("01a298e6-d963-7e33-9474-ebf1cc7347a9", "01a2a289-b0d5-77d0-9caa-bc8c31c964e3");
+        let line = |id: &str, name: &str| format!("{}\n", json!({"id": id, "thread_name": name, "updated_at": "2026-12-23T10:55:03Z"}));
+        let index = line(old, "Port the map") + &line(new, "Draft") + "cut sho\n" + &line(new, "Go on with the game");
+        let names = names(&index);
+        let title = "Go on with the game | p";
+        assert_eq!(moved_to(title, Some(old), &names, &[]), vec![new], "the last name counts");
+        assert!(moved_to("Port the map | p", Some(old), &names, &[]).is_empty(), "still the one it resumed");
+        assert!(moved_to("Something else | p", Some(old), &names, &[]).is_empty());
+        assert!(moved_to(title, Some(old), &names, &[thread(new, "/p", None, 1)]).is_empty(), "the server's own");
+        let again = super::names(&(index + &line("01a2a3ff-0000-7000-8000-000000000000", "Go on with the game")));
+        assert_eq!(moved_to(title, Some(old), &again, &[]).len(), 2, "their folders tell them apart");
+        assert!(moved_to(title, Some(old), &again, &[thread(new, "/p", None, 1)]).is_empty(), "an older one never stands in for the server's");
+        assert!(moved_to(title, Some(new), &again, &[]).is_empty(), "the resumed one, though a newer has its name");
     }
 
     #[test]
