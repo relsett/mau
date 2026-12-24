@@ -803,6 +803,11 @@ final class DictationTests: XCTestCase {
         XCTAssertNil(LocalWhisper.options(language: nil).firstTokenLogProbThreshold)
     }
 
+    func testWhatWhisperInventsInAQuietWindowGoes() {
+        XCTAssertEqual(LocalWhisper.joined([" Проверь тесты.", " Продолжение следует...", " И собери."]), "Проверь тесты. И собери.")
+        XCTAssertEqual(LocalWhisper.joined([" Продолжение следует..."]), "")
+    }
+
     func testTextIsDroppedWhenItsPlaceIsGone() async throws {
         dictation.transcriber = { _ in
             try await Task.sleep(for: .milliseconds(50))

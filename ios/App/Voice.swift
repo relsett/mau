@@ -991,13 +991,24 @@ final class LocalWhisper {
             timings += String(format: "decode %.1f s of audio in %.1f s\n", Double(audio.count) / 16_000, took)
             AppModel.log.notice("whisper: \(Double(audio.count) / 16_000, format: .fixed(precision: 1)) s of audio in \(took, format: .fixed(precision: 1)) s")
         }
+        let text = try await read(pipe, audio, sureOfFirstWord: false)
+        // Nothing at all: with the limit on the first word an unsure "it ends here" is tried anew.
+        return text.isEmpty ? try await read(pipe, audio, sureOfFirstWord: true) : text
+    }
+
+    private func read(_ pipe: WhisperKit, _ audio: [Float], sureOfFirstWord: Bool) async throws -> String {
         let languages = Self.languages()
-        var results = try await pipe.transcribe(audioArray: audio,
-                                                decodeOptions: Self.options(language: languages.count == 1 ? languages[0] : nil))
+        var results = try await pipe.transcribe(audioArray: audio, decodeOptions:
+            Self.options(language: languages.count == 1 ? languages[0] : nil, sureOfFirstWord: sureOfFirstWord))
         if languages.count > 1, let detected = results.first?.language, !languages.contains(detected) {
-            results = try await pipe.transcribe(audioArray: audio, decodeOptions: Self.options(language: languages[0]))
+            results = try await pipe.transcribe(audioArray: audio, decodeOptions: Self.options(language: languages[0], sureOfFirstWord: sureOfFirstWord))
         }
-        return Self.clean(results.map(\.text).joined(separator: " "))
+        return Self.joined(results.flatMap(\.segments).map(\.text))
+    }
+
+    /// The windows of a take as one text, without what Whisper invents in a quiet one.
+    nonisolated static func joined(_ windows: [String]) -> String {
+        windows.map(clean).filter { !$0.isEmpty }.joined(separator: " ")
     }
 
     /// WhisperKit leaves the last second undecoded; trailing silence makes room for short takes.
@@ -1007,13 +1018,13 @@ final class LocalWhisper {
         return audio + [Float](repeating: 0, count: minimum - audio.count)
     }
 
-    static func options(language: String?) -> DecodingOptions {
+    static func options(language: String?, sureOfFirstWord: Bool = false) -> DecodingOptions {
         var options = DecodingOptions(task: .transcribe, language: language, temperature: 0,
                                       usePrefillPrompt: true, detectLanguage: language == nil,
                                       skipSpecialTokens: true, withoutTimestamps: true)
         // Unsure of the first word, WhisperKit throws the whole take away and answers with
         // nothing. A doubtful word can be mended; a take that is gone has to be said again.
-        options.firstTokenLogProbThreshold = nil
+        if !sureOfFirstWord { options.firstTokenLogProbThreshold = nil }
         return options
     }
 
