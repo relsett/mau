@@ -792,9 +792,15 @@ final class DictationTests: XCTestCase {
         try await until("said") { dictation.phase(for: "tmux:%6") == .failed(Dictation.nothingHeard) }
         XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
         XCTAssertTrue(fake.sent.isEmpty)
-        dictation.transcriber = { $0.again ? "heard now" : "" }
+        dictation.transcriber = { _ in "heard now" }
         dictation.retry(for: "tmux:%6")
         try await until("sent") { fake.sent.map(\.text) == ["heard now"] }
+    }
+
+    /// With a limit on the first word WhisperKit answers with nothing for speech it can read.
+    func testAnUnsureFirstWordKeepsTheTake() {
+        XCTAssertNil(LocalWhisper.options(language: "ru").firstTokenLogProbThreshold)
+        XCTAssertNil(LocalWhisper.options(language: nil).firstTokenLogProbThreshold)
     }
 
     func testTextIsDroppedWhenItsPlaceIsGone() async throws {
