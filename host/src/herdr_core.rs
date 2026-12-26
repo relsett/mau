@@ -188,6 +188,8 @@ fn timeout(method: &str) -> Duration {
 
 /// How long a scan waits for the terminals before it takes the last ones.
 const LIST_WAIT: Duration = Duration::from_millis(500);
+/// And with none to take.
+const FIRST_LIST_WAIT: Duration = Duration::from_secs(4);
 
 fn request(id: u64, method: &str, params: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
@@ -251,31 +253,25 @@ impl HerdrCore {
 
     /// The terminals, or the last ones while the core is slow to say: a silent core has closed
     /// none of them. The question stays out meanwhile, and its answer counts when it comes.
-    /// An error means the core is not there (or never answered).
-    pub async fn listed(&self) -> Result<Vec<Terminal>> {
+    /// An error means the core is not there, or has said nothing yet. True: the core said it now.
+    pub async fn listed(&self) -> Result<(Vec<Terminal>, bool)> {
         let mut list = self.list.lock().await;
         let mut asked = list.asked.take().unwrap_or_else(|| {
             let core = self.clone();
             tokio::spawn(async move { core.terminals().await })
         });
-        let answer = match &list.last {
-            None => (&mut asked).await,
-            Some(last) => match tokio::time::timeout(LIST_WAIT, &mut asked).await {
-                Ok(answer) => answer,
-                Err(_) => {
-                    let last = last.clone();
-                    list.asked = Some(asked);
-                    return Ok(last);
-                }
-            },
+        let wait = if list.last.is_some() { LIST_WAIT } else { FIRST_LIST_WAIT };
+        let Ok(answer) = tokio::time::timeout(wait, &mut asked).await else {
+            list.asked = Some(asked);
+            return list.last.clone().map(|l| (l, false)).context("herdr-core: no answer yet");
         };
         match answer? {
             Ok(now) => {
                 list.last = Some(now.clone());
-                Ok(now)
+                Ok((now, true))
             }
             Err(e) => match &list.last {
-                Some(last) if e.is::<tokio::time::error::Elapsed>() => Ok(last.clone()),
+                Some(last) if e.is::<tokio::time::error::Elapsed>() => Ok((last.clone(), false)),
                 _ => {
                     list.last = None;
                     Err(e)
@@ -504,7 +500,7 @@ impl HerdrCore {
 
     /// The space a session in `cwd` would join: the one that already runs one there.
     pub async fn space_for(&self, cwd: &str) -> Option<String> {
-        self.listed().await.ok()?.into_iter().find(|t| t.cwd == cwd).map(|t| t.space)
+        self.listed().await.ok()?.0.into_iter().find(|t| t.cwd == cwd).map(|t| t.space)
     }
 }
 
@@ -615,17 +611,16 @@ mod tests {
         use std::sync::atomic::{AtomicU64, Ordering};
         let wait = Arc::new(AtomicU64::new(0));
         let (core, serving) = core(wait.clone());
-        let pid = |l: Result<Vec<Terminal>>| l.unwrap().first().map(|t| t.pid);
-        assert_eq!(pid(core.listed().await), Some(1));
+        let said = |l: Result<(Vec<Terminal>, bool)>| l.map(|(l, now)| (l[0].pid, now)).unwrap();
+        assert_eq!(said(core.listed().await), (1, true));
 
         // Slow: the last list at once, and one question out, not one a scan.
-        wait.store(1200, Ordering::Relaxed);
-        let start = std::time::Instant::now();
-        assert_eq!(pid(core.listed().await), Some(1));
-        assert_eq!(pid(core.listed().await), Some(1));
-        assert!(start.elapsed() < Duration::from_millis(1150), "{:?}", start.elapsed());
+        wait.store(3000, Ordering::Relaxed);
+        assert_eq!(said(core.listed().await), (1, false));
+        assert_eq!(said(core.listed().await), (1, false));
         // The late answer counts.
-        assert_eq!(pid(core.listed().await), Some(2));
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        assert_eq!(said(core.listed().await), (2, true));
         // Slow is still running, whatever it says.
         assert!(core.running().await);
 
@@ -643,11 +638,12 @@ mod tests {
         use std::sync::atomic::{AtomicU64, Ordering};
         let wait = Arc::new(AtomicU64::new(0));
         let (core, _serving) = core(wait.clone());
-        assert_eq!(core.listed().await.unwrap().len(), 1);
+        assert!(core.listed().await.unwrap().1);
         wait.store(100_000, Ordering::Relaxed);
         let start = std::time::Instant::now();
         while start.elapsed() < timeout("terminal.list") + Duration::from_secs(1) {
-            assert_eq!(core.listed().await.unwrap().len(), 1);
+            let (list, now) = core.listed().await.unwrap();
+            assert_eq!((list.len(), now), (1, false));
         }
         let _ = std::fs::remove_file(&core.socket);
     }
