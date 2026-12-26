@@ -1002,8 +1002,8 @@ impl Pulse {
 
     /// The ping's time is up: until when to wait on, if the host was heard within `timeout`.
     fn wait_until(&self, timeout: Duration) -> Option<tokio::time::Instant> {
-        let until = self.last + timeout;
-        (until > tokio::time::Instant::now() && self.asked.elapsed() < PING_GIVE_UP).then_some(until)
+        let until = (self.last + timeout).min(self.asked + PING_GIVE_UP);
+        (until > tokio::time::Instant::now()).then_some(until)
     }
 }
 
@@ -1272,12 +1272,8 @@ async fn run(inner: Arc<Inner>) {
             check_now = false;
             let started = Instant::now();
             let heard = || conn.paths().iter().find(|p| p.is_selected()).map(|p| (p.id(), p.stats().udp_rx.datagrams));
-            let online = || {
-                let direct = conn.paths().iter().find(|p| p.is_selected()).is_some_and(|p| !p.is_relay());
-                inner.listener.connection(ConnState::Online { direct, rtt_ms: started.elapsed().as_secs_f64() * 1000.0 });
-                direct
-            };
-            // Past its time, waited for only because the host is heard.
+            // Past its time, waited for only because the host is heard. The apps are not told:
+            // to them Online means an answer, and what is on screen would pass for current.
             let mut late = false;
             let mut pulse = Pulse::new(heard());
             let ping = Inner::request_on(&conn, &Request::Ping);
@@ -1293,10 +1289,7 @@ async fn run(inner: Arc<Inner>) {
                         pulse.look(heard());
                         match pulse.wait_until(if shortened { WAKE_PING_TIMEOUT } else { timeout }) {
                             Some(until) => {
-                                if !late {
-                                    late = true;
-                                    online();
-                                }
+                                late = true;
                                 deadline.as_mut().reset(until);
                             }
                             None => break Err(()),
@@ -1328,7 +1321,9 @@ async fn run(inner: Arc<Inner>) {
             };
             match reply {
                 Ok(Ok(Reply::Pong)) => {
-                    let direct = online();
+                    let direct = conn.paths().iter().find(|p| p.is_selected()).is_some_and(|p| !p.is_relay());
+                    let rtt_ms = started.elapsed().as_secs_f64() * 1000.0;
+                    inner.listener.connection(ConnState::Online { direct, rtt_ms });
                     if ways.move_for_direct(direct, connected.elapsed()) {
                         break;
                     }
@@ -1960,6 +1955,11 @@ mod tests {
         tokio::time::advance(PING_GIVE_UP).await;
         pulse.look(on(0, 5));
         assert_eq!(pulse.wait_until(PING_TIMEOUT), None);
+        // Near the end it gets only what is left.
+        let mut pulse = Pulse::new(on(0, 0));
+        tokio::time::advance(PING_GIVE_UP - Duration::from_secs(1)).await;
+        pulse.look(on(0, 5));
+        assert_eq!(pulse.wait_until(PING_TIMEOUT), Some(tokio::time::Instant::now() + Duration::from_secs(1)));
         // Moved to another path: what had come there before says nothing.
         let mut pulse = Pulse::new(on(0, 10));
         tokio::time::advance(PING_TIMEOUT).await;
