@@ -660,7 +660,7 @@ async fn places(server: &Server) -> (Vec<proto::Space>, Vec<String>, Vec<String>
     };
     if let Some(core) = server.reg.backends.herdr_gui.as_ref().filter(|_| !tmux_only) {
         // Its last layout is kept while the core is away: ask the core itself first.
-        if core.terminals().await.is_ok() {
+        if core.running().await {
             let after = list.iter().map(|s| s.number).max().unwrap_or(0);
             let gui = core.spaces(after).await;
             // Only its window makes a space; a tab in one it has needs the core alone.
