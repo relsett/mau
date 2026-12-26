@@ -1362,9 +1362,9 @@ async fn weak_link() {
         n += 1;
         let (view, at) = (Arc::new(View::default()), Instant::now());
         let watcher = mau.watch(id.clone(), 0, None, view.clone());
-        // The app comes to the foreground as the chat loads.
+        // The app comes back from the background as the chat loads (`Connection.wake`).
         if wakes {
-            mau.wake();
+            mau.set_network(None);
         }
         while view.chat.lock().unwrap().is_empty() && at.elapsed() < Duration::from_secs(60) {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -1380,15 +1380,19 @@ async fn weak_link() {
     }
     let (drops, down) = link.so_far();
     // The path dies without a word (another network, a suspended app) and the app wakes.
+    let mut direct = 0;
     let (mut noticed, mut back) = (Vec::new(), Vec::new());
     if let Ok(cut) = std::env::var("WEAK_CUT") {
         for _ in 0..env("WEAK_CUTS").parse::<u32>().unwrap() {
             until("online before the cut", 60, || link.online()).await;
             tokio::time::sleep(Duration::from_secs(1)).await;
             let was = link.ups();
+            direct += u32::from(*link.direct.lock().unwrap());
             sh(&cut);
             let at = Instant::now();
-            mau.wake();
+            if std::env::var_os("WEAK_QUIET").is_none() {
+                mau.set_network(None);
+            }
             while link.online() && at.elapsed() < Duration::from_secs(60) {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
@@ -1405,7 +1409,7 @@ async fn weak_link() {
         format!("{}/{}/{}", at(0.5), at(0.9), at(1.0))
     };
     println!(
-        "RESULT rounds={n} drops={drops} down_s={:.1} first_ms={} open_ms={} send_ms={} send_failed={failed} noticed_ms={} wake_ms={}",
+        "RESULT rounds={n} drops={drops} down_s={:.1} first_ms={} open_ms={} send_ms={} send_failed={failed} cut_direct={direct} noticed_ms={} wake_ms={}",
         down.as_secs_f64(), first.as_millis(), ms(&mut opened), ms(&mut sent), ms(&mut noticed), ms(&mut back)
     );
     mau.stop();
@@ -1417,6 +1421,7 @@ async fn weak_link() {
 #[derive(Default)]
 struct Link {
     app: App,
+    direct: Mutex<bool>,
     /// Down since; drops and time down in all; times it came up.
     count: Mutex<(Option<Instant>, u32, Duration, u32)>,
 }
@@ -1452,6 +1457,7 @@ impl Listener for Link {
                 c.3 += 1;
             }
         }
+        *self.direct.lock().unwrap() = matches!(state, ConnState::Online { direct: true, .. });
         self.app.connection(state);
     }
     fn sessions(&self, list: Vec<SessionInfo>) {
