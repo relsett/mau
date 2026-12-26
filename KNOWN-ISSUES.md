@@ -5,6 +5,14 @@ the PR that fixes it. Say where it was seen and what is known about the cause.
 
 ## App and host
 
+### Behind a VPN the phone drops a relay link once to look for a direct path
+About 36 s after connecting (`RELAY_ONLY_SWITCH` and the next ping), a link that goes through
+the relay with a VPN up is closed and dialed again on the physical interface, once per network.
+The host is out of reach for 4 to 5 s, also with a chat open, and often no direct path is found.
+Doing it only while no chat is open and nothing is being sent would hide it; put off for now.
+- Seen: iPhone on LTE, 2026-12-26, twice out of two (from the trace's times and the code).
+- Code: `core/src/client.rs` (`Ways::move_for_direct`, `run`).
+
 ### Our relay's datacenter is out of reach from some networks at times
 From the owner's home ISP (MGTS, Moscow) relay.driftstatic.com (Yandex Cloud KZ) stops answering
 for minutes now and then, while the server itself is fine and other networks reach it. Our second
