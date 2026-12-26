@@ -1309,3 +1309,164 @@ async fn our_relay_lets_in_whom_the_server_does() {
     drop(relay);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// How the phone's link holds on a bad network, in numbers: `scripts/weak-link` runs it in a
+/// Linux container whose kernel loses packets on the host's way to the relay. Prints one
+/// `RESULT` line; it judges nothing itself.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "run by scripts/weak-link"]
+async fn weak_link() {
+    let env = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k} is not set"));
+    let relay = |k: &str| mau_core::Relay { url: env(k), token: None };
+    let sh = |cmd: &str| assert!(std::process::Command::new("sh").arg("-c").arg(cmd).status().unwrap().success(), "{cmd}");
+    let secs = env("WEAK_SECS").parse::<u64>().unwrap();
+    let socket = format!("mau-weak-{}", std::process::id());
+    let tmux = Tmux { socket: Some(socket.clone()) };
+    let dir = std::env::temp_dir().join(&socket);
+    std::fs::create_dir_all(&dir).unwrap();
+    // SAFETY: the only test of its process.
+    unsafe {
+        for (k, v) in [("MAU_CLAUDE_PROJECTS", "projects"), ("MAU_CLAUDE_AGENTS_DIR", "agents"), ("MAU_CLAUDE_STATUS", "status"), ("MAU_CLAUDE_HOOKS", "hooks"), ("MAU_CONFIG_DIR", "config")] {
+            std::env::set_var(k, dir.join(v));
+        }
+        std::env::set_var("MAU_AGENT_COMMAND", fake_agent());
+    }
+    tmux.new_session("fake", dir.to_str().unwrap(), &fake_agent()).await.unwrap();
+    let mut bytes = [0u8; 32];
+    crate::getrandom(&mut bytes).unwrap();
+    let secret = iroh::SecretKey::from_bytes(&bytes);
+    let config = dir.join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    crate::relay::save(&config, Some(&relay("WEAK_HOST_RELAY"))).unwrap();
+    let ticket = mau_core::ticket(secret.public(), &crate::pairing::Pairing::new(config.clone()).secret().unwrap(), Some(&relay("WEAK_PHONE_RELAY")));
+    let host = crate::start(secret, crate::BindIp::Any, Backends { tmux: tmux.clone(), herdr: None, herdr_gui: None, codex_app: None, external: None }, config).await.unwrap();
+    on_screen("the agent", 20, &tmux, "tmux:fake", "FAKE READY").await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    let link = Arc::new(Link::default());
+    let started = Instant::now();
+    let mau = Mau::new(ticket, None, None, None, vec![], link.clone()).unwrap();
+    until("online", 60, || link.online()).await;
+    let first = started.elapsed();
+    until("listed", 60, || link.app.sessions.lock().unwrap().iter().any(|s| s.title == "Fake session")).await;
+    let id = link.app.sessions.lock().unwrap()[0].id.clone();
+    tmux.send_text("fake", &env("WEAK_CHAT"), true).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    sh(&env("WEAK_NETWORK"));
+    link.start();
+    let wakes = std::env::var_os("WEAK_WAKES").is_some();
+    let (mut opened, mut sent, mut failed) = (Vec::new(), Vec::new(), 0);
+    let (run, mut n) = (Instant::now(), 0);
+    while run.elapsed() < Duration::from_secs(secs) {
+        n += 1;
+        let (view, at) = (Arc::new(View::default()), Instant::now());
+        let watcher = mau.watch(id.clone(), 0, None, view.clone());
+        // The app comes back from the background as the chat loads (`Connection.wake`).
+        if wakes {
+            mau.set_network(None);
+        }
+        while view.chat.lock().unwrap().is_empty() && at.elapsed() < Duration::from_secs(60) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        opened.push(at.elapsed());
+        let at = Instant::now();
+        match mau.send(id.clone(), format!("note {n}"), true, now_ms()).await {
+            Ok(()) => sent.push(at.elapsed()),
+            Err(_) => failed += 1,
+        }
+        watcher.stop();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    let (drops, down) = link.so_far();
+    // The path dies without a word (another network, a suspended app) and the app wakes.
+    let mut direct = 0;
+    let (mut noticed, mut back) = (Vec::new(), Vec::new());
+    if let Ok(cut) = std::env::var("WEAK_CUT") {
+        for _ in 0..env("WEAK_CUTS").parse::<u32>().unwrap() {
+            until("online before the cut", 60, || link.online()).await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let was = link.ups();
+            direct += u32::from(*link.direct.lock().unwrap());
+            sh(&cut);
+            let at = Instant::now();
+            if std::env::var_os("WEAK_QUIET").is_none() {
+                mau.set_network(None);
+            }
+            while link.online() && at.elapsed() < Duration::from_secs(60) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            noticed.push(at.elapsed());
+            while link.ups() == was && at.elapsed() < Duration::from_secs(60) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            back.push(at.elapsed());
+        }
+    }
+    let ms = |v: &mut Vec<Duration>| {
+        v.sort();
+        let at = |q: f64| v.get(((v.len() as f64 - 1.0) * q).round() as usize).map_or(0, |d| d.as_millis());
+        format!("{}/{}/{}", at(0.5), at(0.9), at(1.0))
+    };
+    println!(
+        "RESULT rounds={n} drops={drops} down_s={:.1} first_ms={} open_ms={} send_ms={} send_failed={failed} cut_direct={direct} noticed_ms={} wake_ms={}",
+        down.as_secs_f64(), first.as_millis(), ms(&mut opened), ms(&mut sent), ms(&mut noticed), ms(&mut back)
+    );
+    mau.stop();
+    let _ = tokio::time::timeout(Duration::from_secs(5), host.shutdown()).await;
+    tmux.kill_server().await;
+}
+
+/// An `App` that also counts how often the link went down, for how long, and came up.
+#[derive(Default)]
+struct Link {
+    app: App,
+    direct: Mutex<bool>,
+    /// Down since; drops and time down in all; times it came up.
+    count: Mutex<(Option<Instant>, u32, Duration, u32)>,
+}
+
+impl Link {
+    fn online(&self) -> bool {
+        *self.app.online.lock().unwrap()
+    }
+    fn ups(&self) -> u32 {
+        self.count.lock().unwrap().3
+    }
+    fn start(&self) {
+        let mut c = self.count.lock().unwrap();
+        c.1 = 0;
+        c.2 = Duration::ZERO;
+    }
+    fn so_far(&self) -> (u32, Duration) {
+        let c = self.count.lock().unwrap();
+        (c.1, c.2 + c.0.map_or(Duration::ZERO, |t| t.elapsed()))
+    }
+}
+
+impl Listener for Link {
+    fn connection(&self, state: ConnState) {
+        let (was, is) = (self.online(), matches!(state, ConnState::Online { .. }));
+        {
+            let c = &mut *self.count.lock().unwrap();
+            if was && !is {
+                c.0 = Some(Instant::now());
+                c.1 += 1;
+            } else if is && !was {
+                c.2 += c.0.take().map_or(Duration::ZERO, |t| t.elapsed());
+                c.3 += 1;
+            }
+        }
+        *self.direct.lock().unwrap() = matches!(state, ConnState::Online { direct: true, .. });
+        self.app.connection(state);
+    }
+    fn sessions(&self, list: Vec<SessionInfo>) {
+        self.app.sessions(list);
+    }
+    fn usage(&self, usage: Vec<mau_core::proto::AgentUsage>) {
+        self.app.usage(usage);
+    }
+    fn relay_moved(&self, relay: Option<mau_core::Relay>) {
+        self.app.relay_moved(relay);
+    }
+}
