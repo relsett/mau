@@ -9,7 +9,7 @@
 # weaker: 15 %. SECS: how long to open chats and send; CUTS: how often the path then dies without
 # a word as the app wakes; WAKES=1: the app wakes as each chat loads; TRANSCRIPT and
 # CHAT="replay /bench/chat.jsonl": a real chat of yours (it stays on this computer). Times are
-# median/90 %/worst, in ms. Needs Docker, cargo-zigbuild and a Linux `iroh-relay` at $RELAY.
+# median/90 %/worst, in ms; a chat is open once its first items are there. Needs Docker, cargo-zigbuild and a Linux `iroh-relay` at $RELAY.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 net=${1:?good, weak or weaker}; runs=${2:-4}
@@ -38,7 +38,7 @@ ip link set lo mtu 1500 gso_max_size 1500 gso_max_segs 1
 printf 'enable_relay = true\nhttp_bind_addr = "0.0.0.0:3340"\nenable_quic_addr_discovery = false\nenable_metrics = false\n' > /tmp/relay.toml
 /bench/relay --config-path /tmp/relay.toml > /tmp/relay.log 2>&1 &
 sleep 1
-iptables -A OUTPUT -p udp -j DROP
+[ -n "$WEAK_DIRECT" ] || iptables -A OUTPUT -p udp -j DROP
 tc qdisc add dev lo root handle 1: prio bands 4 priomap 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3 3
 tc qdisc add dev lo parent 1:1 handle 10: netem limit 10000 delay 30ms
 tc qdisc add dev lo parent 1:2 handle 20: netem limit 10000 delay 30ms
@@ -48,9 +48,11 @@ tc filter add dev lo parent 1: prio 2 u32 match ip dport 3340 0xffff flowid 1:2
 exec /bench/test --ignored --exact e2e::weak_link --nocapture
 IN
 cut='for p in $(ss -Htn state established dst 127.0.0.1 dport = :3340 | sed -E "s/.*127[.]0[.]0[.]1:([0-9]+) +127.*/\1/"); do iptables -I OUTPUT -p tcp --sport $p -j DROP; iptables -I OUTPUT -p tcp --dport $p -j DROP; done'
+# DIRECT=1: a direct path beside the relay's; it alone dies, once, and nothing tells the app.
+[[ -z ${DIRECT:-} ]] || { cut="iptables -A OUTPUT -p udp -j DROP"; CUTS=1; }
 for _ in $(seq "$runs"); do
   docker run --rm --cap-add NET_ADMIN -v "$PWD:$PWD:ro" -v "$BIN:/bench/test:ro" -v "$RELAY:/bench/relay:ro" ${TRANSCRIPT:+-v "$TRANSCRIPT:/bench/chat.jsonl:ro"} \
-    -e WEAK_SECS="${SECS:-45}" -e WEAK_CUT="$cut" -e WEAK_CUTS="${CUTS:-5}" -e WEAK_CHAT="${CHAT:-chat 150}" ${WAKES:+-e WEAK_WAKES=1} -e WEAK_HOST_RELAY=http://127.0.0.2:3340/ -e WEAK_PHONE_RELAY=http://127.0.0.1:3340/ \
+    -e WEAK_SECS="${SECS:-45}" -e WEAK_CUT="$cut" -e WEAK_CUTS="${CUTS:-5}" -e WEAK_CHAT="${CHAT:-chat 150}" ${WAKES:+-e WEAK_WAKES=1} -e WEAK_DIRECT="${DIRECT:-}" ${DIRECT:+-e WEAK_QUIET=1} -e WEAK_HOST_RELAY=http://127.0.0.2:3340/ -e WEAK_PHONE_RELAY=http://127.0.0.1:3340/ \
     -e WEAK_NETWORK="tc qdisc change dev lo parent 1:1 handle 10: netem limit 10000 $host" \
     mau-weaklink:1 bash -c "$inside" 2>&1 | { [[ -n ${VERBOSE:-} ]] && cat || grep -E '^RESULT|panicked|timed out|Error' || true; } | sed "s/^/$net /" &
 done

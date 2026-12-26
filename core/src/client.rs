@@ -14,7 +14,7 @@ use std::{
 
 use iroh::{
     Endpoint, EndpointAddr, EndpointId, SecretKey,
-    endpoint::{Connection, RecvStream, SendStream},
+    endpoint::{Connection, PathId, RecvStream, SendStream},
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, watch};
@@ -974,26 +974,30 @@ impl Inner {
 /// Whether a late ping means a dead path or only a slow one. On a network that loses packets the
 /// answer waits behind the chat being sent, for longer than `PING_TIMEOUT`; hanging up then
 /// throws away what has arrived and starts it all over. A dead path brings nothing at all, so
-/// the ping's time counts from the last datagram that came from the host.
+/// the ping's time counts from the last datagram that came from the host on the path the ping
+/// takes: with a direct path dead, the relay's beside it still brings a heartbeat now and then.
 struct Pulse {
     asked: tokio::time::Instant,
     last: tokio::time::Instant,
-    /// Datagrams that had come from the host at the last look.
-    heard: u64,
+    /// The path in use at the last look, and the datagrams that had come on it.
+    heard: Option<(PathId, u64)>,
 }
 
 impl Pulse {
-    fn new(heard: u64) -> Self {
+    fn new(heard: Option<(PathId, u64)>) -> Self {
         let now = tokio::time::Instant::now();
         Pulse { asked: now, last: now, heard }
     }
 
-    /// `heard` datagrams have come by now.
-    fn look(&mut self, heard: u64) {
-        if heard > self.heard {
-            self.heard = heard;
+    /// What has come by now on the path in use. Another path than before counts from here on.
+    fn look(&mut self, heard: Option<(PathId, u64)>) {
+        if let (Some((was, before)), Some((is, now))) = (self.heard, heard)
+            && was == is
+            && now > before
+        {
             self.last = tokio::time::Instant::now();
         }
+        self.heard = heard;
     }
 
     /// The ping's time is up: until when to wait on, if the host was heard within `timeout`.
@@ -1267,7 +1271,14 @@ async fn run(inner: Arc<Inner>) {
             }
             check_now = false;
             let started = Instant::now();
-            let heard = || conn.stats().udp_rx.datagrams;
+            let heard = || conn.paths().iter().find(|p| p.is_selected()).map(|p| (p.id(), p.stats().udp_rx.datagrams));
+            let online = || {
+                let direct = conn.paths().iter().find(|p| p.is_selected()).is_some_and(|p| !p.is_relay());
+                inner.listener.connection(ConnState::Online { direct, rtt_ms: started.elapsed().as_secs_f64() * 1000.0 });
+                direct
+            };
+            // Past its time, waited for only because the host is heard.
+            let mut late = false;
             let mut pulse = Pulse::new(heard());
             let ping = Inner::request_on(&conn, &Request::Ping);
             tokio::pin!(ping);
@@ -1281,14 +1292,21 @@ async fn run(inner: Arc<Inner>) {
                     _ = &mut deadline => {
                         pulse.look(heard());
                         match pulse.wait_until(if shortened { WAKE_PING_TIMEOUT } else { timeout }) {
-                            Some(until) => deadline.as_mut().reset(until),
+                            Some(until) => {
+                                if !late {
+                                    late = true;
+                                    online();
+                                }
+                                deadline.as_mut().reset(until);
+                            }
                             None => break Err(()),
                         }
                     }
                     _ = stopped.changed() => break 'outer,
                     r = net.changed() => {
                         let new_physical = *net.borrow_and_update();
-                        if r.is_err() || (ways.pinned && new_physical != physical) {
+                        // Late already: "Try again", or a network that may not carry this one.
+                        if r.is_err() || late || (ways.pinned && new_physical != physical) {
                             break Err(());
                         }
                         if !shortened {
@@ -1310,9 +1328,7 @@ async fn run(inner: Arc<Inner>) {
             };
             match reply {
                 Ok(Ok(Reply::Pong)) => {
-                    let direct = conn.paths().iter().find(|p| p.is_selected()).is_some_and(|p| !p.is_relay());
-                    let rtt_ms = started.elapsed().as_secs_f64() * 1000.0;
-                    inner.listener.connection(ConnState::Online { direct, rtt_ms });
+                    let direct = online();
                     if ways.move_for_direct(direct, connected.elapsed()) {
                         break;
                     }
@@ -1924,25 +1940,33 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_late_ping_waits_only_while_the_host_is_heard() {
+        let on = |path: u32, datagrams: u64| Some((PathId::from(path), datagrams));
         // Heard half a second in, then nothing: its time counts from there, not anew.
-        let mut pulse = Pulse::new(10);
+        let mut pulse = Pulse::new(on(0, 10));
         tokio::time::advance(Duration::from_millis(500)).await;
-        pulse.look(11);
+        pulse.look(on(0, 11));
         tokio::time::advance(WAKE_PING_TIMEOUT - Duration::from_millis(500)).await;
-        pulse.look(11);
+        pulse.look(on(0, 11));
         let until = pulse.wait_until(WAKE_PING_TIMEOUT).expect("heard a moment ago");
         assert_eq!(until - tokio::time::Instant::now(), Duration::from_millis(500));
         tokio::time::advance(Duration::from_millis(500)).await;
         assert_eq!(pulse.wait_until(WAKE_PING_TIMEOUT), None, "silent since: a dead path");
         // Silent from the start: no longer than before.
-        let pulse = Pulse::new(10);
+        let pulse = Pulse::new(on(0, 10));
         tokio::time::advance(PING_TIMEOUT).await;
         assert_eq!(pulse.wait_until(PING_TIMEOUT), None);
         // Heard all along, but the answer never comes: not for ever.
-        let mut pulse = Pulse::new(0);
+        let mut pulse = Pulse::new(on(0, 0));
         tokio::time::advance(PING_GIVE_UP).await;
-        pulse.look(5);
+        pulse.look(on(0, 5));
         assert_eq!(pulse.wait_until(PING_TIMEOUT), None);
+        // Moved to another path: what had come there before says nothing.
+        let mut pulse = Pulse::new(on(0, 10));
+        tokio::time::advance(PING_TIMEOUT).await;
+        pulse.look(on(1, 500));
+        assert_eq!(pulse.wait_until(PING_TIMEOUT), None);
+        pulse.look(on(1, 501));
+        assert!(pulse.wait_until(PING_TIMEOUT).is_some());
     }
 
     #[tokio::test]
