@@ -583,14 +583,14 @@ impl Registry {
     /// The agents in the terminals Herdr's desktop app shows, with the state they report.
     async fn scan_herdr_gui(&self, core: &HerdrCore, procs: &[Proc], active: bool, ids: &mut IdCache, found: &mut Vec<(Session, bool)>) {
         let prev = self.list.borrow().clone();
-        let (terminals, layout, focused) = tokio::join!(core.terminals(), core.layout(), core.focused());
+        let (terminals, answers, layout, focused) = tokio::join!(core.listed(), core.running(), core.layout(), core.focused());
         let terminals = match terminals {
             Ok(list) => {
                 self.herdr_gui_misses.store(0, Ordering::Relaxed);
                 list
             }
             Err(e) => {
-                // Not running at all: nothing to keep. Slow to answer: as for Herdr TUI.
+                // Restarting, say: kept for a while, as for Herdr TUI. (A slow one is no error.)
                 if prev.iter().any(|s| s.backend == Backend::HerdrGui) && self.herdr_gui_misses.fetch_add(1, Ordering::Relaxed) < HERDR_GRACE_SCANS {
                     found.extend(prev.iter().filter(|s| s.backend == Backend::HerdrGui).map(|s| (s.clone(), s.in_front)));
                 }
@@ -600,8 +600,18 @@ impl Registry {
                 return;
             }
         };
-        for t in terminals {
+        let (terminals, now) = terminals;
+        // It answers nothing at all: no use asking for each screen, and none read is not idle.
+        if !answers {
+            found.extend(prev.iter().filter(|s| s.backend == Backend::HerdrGui).map(|s| (s.clone(), s.in_front)));
+            return;
+        }
+        for mut t in terminals {
             let Some((agent, pid)) = agent_in(procs, t.pid) else { continue };
+            // "idle" says you looked at the turn: not at one that ended after an old list.
+            if !now && t.state.as_deref() == Some("idle") {
+                t.state = Some("done".into());
+            }
             let in_front = active && focused.as_deref() == Some(t.address.as_str());
             found.push(herdr_gui_session(core, t, agent, pid, &layout, in_front, procs, &prev, ids).await);
         }

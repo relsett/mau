@@ -42,6 +42,14 @@ pub struct HerdrCore {
     layout: Arc<Mutex<Option<Layout>>>,
     /// Terminals an answer is being typed into.
     answering: Arc<Mutex<HashSet<String>>>,
+    /// The last list of terminals, and the question for the next one while it is out.
+    list: Arc<tokio::sync::Mutex<List>>,
+}
+
+#[derive(Debug, Default)]
+struct List {
+    last: Option<Vec<Terminal>>,
+    asked: Option<tokio::task::JoinHandle<Result<Vec<Terminal>>>>,
 }
 
 impl Default for HerdrCore {
@@ -54,6 +62,7 @@ impl Default for HerdrCore {
             launch_wait: Duration::from_millis(1500),
             layout: Default::default(),
             answering: Default::default(),
+            list: Default::default(),
         }
     }
 }
@@ -170,9 +179,17 @@ fn timeout(method: &str) -> Duration {
     match method {
         "terminal.send" => Duration::from_secs(70),
         "terminal.run" => Duration::from_secs(30),
+        // With another computer linked over a bad line the core takes 3 s; nobody waits for it
+        // (`listed`).
+        "terminal.list" => Duration::from_secs(10),
         _ => Duration::from_secs(3),
     }
 }
+
+/// How long a scan waits for the terminals before it takes the last ones.
+const LIST_WAIT: Duration = Duration::from_millis(500);
+/// And with none to take.
+const FIRST_LIST_WAIT: Duration = Duration::from_secs(4);
 
 fn request(id: u64, method: &str, params: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
@@ -205,6 +222,11 @@ impl HerdrCore {
     }
 
     pub async fn call(&self, method: &str, params: Value) -> Result<Value> {
+        result_of(method, self.ask(method, params).await?)
+    }
+
+    /// The core's reply as it came: a result, or its error.
+    async fn ask(&self, method: &str, params: Value) -> Result<Value> {
         let (r, mut w) = self.connect().await?.into_split();
         w.write_all(format!("{}\n", request(1, method, params)).as_bytes()).await?;
         let mut r = BufReader::new(r);
@@ -219,15 +241,43 @@ impl HerdrCore {
                 }
             }
         };
-        let v = tokio::time::timeout(timeout(method), answer).await.context("herdr-core: no answer")??;
-        result_of(method, v)
+        tokio::time::timeout(timeout(method), answer).await.context("herdr-core: no answer")?
     }
 
     /// The live terminals the app shows (those with a space). An error means the core did not
     /// answer (not running, or busy), not that it runs none.
-    pub async fn terminals(&self) -> Result<Vec<Terminal>> {
+    async fn terminals(&self) -> Result<Vec<Terminal>> {
         let v = self.call("terminal.list", json!({})).await?;
         Ok(parse_terminals(&v))
+    }
+
+    /// The terminals, or the last ones while the core is slow to say: a silent core has closed
+    /// none of them. The question stays out meanwhile, and its answer counts when it comes.
+    /// An error means the core is not there, or has said nothing yet. True: the core said it now.
+    pub async fn listed(&self) -> Result<(Vec<Terminal>, bool)> {
+        let mut list = self.list.lock().await;
+        let mut asked = list.asked.take().unwrap_or_else(|| {
+            let core = self.clone();
+            tokio::spawn(async move { core.terminals().await })
+        });
+        let wait = if list.last.is_some() { LIST_WAIT } else { FIRST_LIST_WAIT };
+        let Ok(answer) = tokio::time::timeout(wait, &mut asked).await else {
+            list.asked = Some(asked);
+            return list.last.clone().map(|l| (l, false)).context("herdr-core: no answer yet");
+        };
+        match answer? {
+            Ok(now) => {
+                list.last = Some(now.clone());
+                Ok((now, true))
+            }
+            Err(e) => match &list.last {
+                Some(last) if e.is::<tokio::time::error::Elapsed>() => Ok((last.clone(), false)),
+                _ => {
+                    list.last = None;
+                    Err(e)
+                }
+            },
+        }
     }
 
     /// The app's spaces and tabs; empty when the app has written none. A core that does not
@@ -270,7 +320,7 @@ impl HerdrCore {
     }
 
     pub async fn running(&self) -> bool {
-        self.call("terminal.list", json!({})).await.is_ok()
+        self.ask("doc.get", json!({"name": LAYOUT_DOC})).await.is_ok()
     }
 
     /// The screen, with `lines` lines of history above it.
@@ -450,7 +500,7 @@ impl HerdrCore {
 
     /// The space a session in `cwd` would join: the one that already runs one there.
     pub async fn space_for(&self, cwd: &str) -> Option<String> {
-        self.terminals().await.ok()?.into_iter().find(|t| t.cwd == cwd).map(|t| t.space)
+        self.listed().await.ok()?.0.into_iter().find(|t| t.cwd == cwd).map(|t| t.space)
     }
 }
 
@@ -521,6 +571,82 @@ fn parse_terminals(v: &Value) -> Vec<Terminal> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A core that answers `terminal.list` after `wait` ms (over a minute: never) with one
+    /// terminal, whose pid counts the questions; anything else at once, with an error.
+    fn core(wait: Arc<std::sync::atomic::AtomicU64>) -> (HerdrCore, tokio::task::JoinHandle<()>) {
+        use std::sync::atomic::Ordering;
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let socket = std::env::temp_dir().join(format!("mau-hc-{}-{}.sock", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        let _ = std::fs::remove_file(&socket);
+        let core = HerdrCore { socket, ..Default::default() };
+        let listener = tokio::net::UnixListener::bind(&core.socket).unwrap();
+        let serving = tokio::spawn(async move {
+            let mut asked = 0;
+            while let Ok((stream, _)) = listener.accept().await {
+                let (r, mut w) = stream.into_split();
+                let mut line = String::new();
+                if BufReader::new(r).read_line(&mut line).await.unwrap_or(0) == 0 {
+                    continue;
+                }
+                let list = line.contains("terminal.list");
+                asked += u32::from(list);
+                let (wait, asked) = (wait.load(Ordering::Relaxed), asked);
+                tokio::spawn(async move {
+                    let reply = if list {
+                        tokio::time::sleep(Duration::from_millis(wait)).await;
+                        json!({"id": 1, "result": {"terminals": [{"address": "t1", "state": "live", "pid": asked, "labels": {"herdr.space": "s1"}}]}})
+                    } else {
+                        json!({"id": 1, "error": {"message": "no such document"}})
+                    };
+                    let _ = w.write_all(format!("{reply}\n").as_bytes()).await;
+                });
+            }
+        });
+        (core, serving)
+    }
+
+    #[tokio::test]
+    async fn a_slow_core_keeps_its_terminals() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let wait = Arc::new(AtomicU64::new(0));
+        let (core, serving) = core(wait.clone());
+        let said = |l: Result<(Vec<Terminal>, bool)>| l.map(|(l, now)| (l[0].pid, now)).unwrap();
+        assert_eq!(said(core.listed().await), (1, true));
+
+        // Slow: the last list at once, and one question out, not one a scan.
+        wait.store(3000, Ordering::Relaxed);
+        assert_eq!(said(core.listed().await), (1, false));
+        assert_eq!(said(core.listed().await), (1, false));
+        // The late answer counts.
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        assert_eq!(said(core.listed().await), (2, true));
+        // Slow is still running, whatever it says.
+        assert!(core.running().await);
+
+        // Gone: an error, and nothing kept from before.
+        serving.abort();
+        let _ = serving.await;
+        std::fs::remove_file(&core.socket).unwrap();
+        assert!(core.listed().await.is_err());
+        assert!(core.listed().await.is_err());
+        assert!(!core.running().await);
+    }
+
+    #[tokio::test]
+    async fn a_silent_core_keeps_its_terminals_past_the_limit() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let wait = Arc::new(AtomicU64::new(0));
+        let (core, _serving) = core(wait.clone());
+        assert!(core.listed().await.unwrap().1);
+        wait.store(100_000, Ordering::Relaxed);
+        let start = std::time::Instant::now();
+        while start.elapsed() < timeout("terminal.list") + Duration::from_secs(1) {
+            let (list, now) = core.listed().await.unwrap();
+            assert_eq!((list.len(), now), (1, false));
+        }
+        let _ = std::fs::remove_file(&core.socket);
+    }
 
     #[test]
     fn terminals_the_window_shows() {
