@@ -156,7 +156,7 @@ fn ts(v: &Value) -> i64 {
 }
 
 /// "2026-11-05T09:15:09.028Z" → unix ms, without a date crate.
-fn chrono_like_ms(s: &str) -> Option<i64> {
+pub fn chrono_like_ms(s: &str) -> Option<i64> {
     let (date, time) = s.split_once('T')?;
     let mut d = date.split('-').map(|x| x.parse::<i64>());
     let (y, m, day) = (d.next()?.ok()?, d.next()?.ok()?, d.next()?.ok()?);

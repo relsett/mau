@@ -49,7 +49,7 @@ struct SessionSettings: View {
                 }
                 if let c = store.meta?.contextPct {
                     Section {
-                        Meter(title: Text("Context"), used: c, note: nil)
+                        Meter(title: Text("Context"), share: c, color: Usage.color(c), value: "\(Int(c.rounded()))%")
                         if let compact = spec?.compact {
                             Button("Compact") { model.send(compact, to: store) }
                         }

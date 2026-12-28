@@ -24,6 +24,7 @@ mod herdr_core;
 mod hooks;
 mod launch;
 mod license;
+mod limits;
 mod meta;
 mod models;
 mod pairing;
