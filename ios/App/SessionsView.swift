@@ -12,6 +12,7 @@ struct SessionsView: View {
     @State private var failure: Failure?
     @State private var query = ""
     @State private var showSettings = false
+    @State private var showLimits = false
     /// What Settings asked for as it closed (the pairing sheet can't open over it).
     @State private var afterSettings: (() -> Void)?
     /// Sessions of one host only: "" every host, "mac" the Mac's, else a host's 16 hex digits.
@@ -149,6 +150,7 @@ struct SessionsView: View {
                 }
             }
             .failureAlert($failure)
+            .sheet(isPresented: $showLimits) { LimitsView(usage: model.usage) }
             .sheet(item: $creating) { preset in
                 NewSessionView(preset: preset) { id in
                     creating = nil
@@ -186,9 +188,9 @@ struct SessionsView: View {
             let rows = visibleRows(sections, others: recent || searching, groups: groups)
             List {
                 // The limits are the Mac's: not over another host's sessions alone.
-                if query.isEmpty, chosenHost == "" || chosenHost == "mac", LimitsLine.shows(model.usage) {
-                    LimitsLine(usage: model.usage)
-                        .listRowInsets(EdgeInsets(top: 2, leading: 20, bottom: 6, trailing: 20))
+                if query.isEmpty, chosenHost == "" || chosenHost == "mac", !model.usage.isEmpty {
+                    LimitsLine(usage: model.usage) { showLimits = true }
+                        .listRowInsets(EdgeInsets())
                         .listRowSeparator(.hidden)
                         .listRowBackground(Color.clear)
                 }

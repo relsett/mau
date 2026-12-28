@@ -102,10 +102,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.compositeOver
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInParent
@@ -113,20 +110,16 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -138,7 +131,6 @@ import com.relsett.mau.Holders
 import com.relsett.mau.LinkState
 import com.relsett.mau.R
 import com.relsett.mau.SessionList
-import com.relsett.mau.core.AgentUsage
 import com.relsett.mau.core.ConnState
 import com.relsett.mau.sayFor
 import com.relsett.mau.core.SessionInfo
@@ -147,7 +139,6 @@ import com.relsett.mau.sortMs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
@@ -190,10 +181,13 @@ fun SessionsScreen(
     val primaryName by model.primaryName.collectAsState()
     val p = LocalPalette.current
     var query by rememberSaveable { mutableStateOf("") }
+    var showLimits by rememberSaveable { mutableStateOf(false) }
     var confirmForget by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<Pair<String, String>?>(null) }
     var closing by remember { mutableStateOf<SessionInfo?>(null) }
     var failure by remember { mutableStateOf<Pair<Int, Throwable>?>(null) }
+
+    if (showLimits) LimitsSheet(usage) { showLimits = false }
 
     // Each computer: does it answer now, and has it been away a while (its sessions as they were).
     val primaryLink = links(model.connection)
@@ -377,7 +371,7 @@ fun SessionsScreen(
                         }
                     }
                     // The limits are the primary's: not over another computer's sessions alone.
-                    if (query.isEmpty() && chosenHost == null && Limits.shows(usage)) item(key = "usage") { LimitsLine(usage) }
+                    if (query.isEmpty() && chosenHost == null && usage.isNotEmpty()) item(key = "usage") { LimitsLine(usage) { showLimits = true } }
                     if (shown.isEmpty() && query.isEmpty() && chosenName != null) {
                         // One computer picked, and nothing runs there yet.
                         item(key = "host-empty") { Quiet(stringResource(R.string.list_no_agents_on, chosenName), "host-empty") }
@@ -696,87 +690,6 @@ private fun HostRow(chosen: String, pick: (String) -> Unit, chips: @Composable (
                 Text(name, style = MaterialTheme.typography.bodyMedium, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1)
             }
         }
-    }
-}
-
-/** The accounts' limits, once one runs low (75%). */
-object Limits {
-    fun shows(usage: List<AgentUsage>): Boolean = usage.any { u -> u.limits.any { it.usedPct >= 75 } }
-}
-
-private fun usageColor(used: Double, p: Palette): Color = when {
-    used >= 90 -> p.danger
-    used >= 75 -> p.attention
-    else -> p.accent
-}
-
-/**
- * The limits at the top of the list, in words (LimitsLine in ios/App/UsageViews.swift):
- * "Codex has used 88% of the weekly limit · resets Sun 01:00".
- */
-@Composable
-private fun LimitsLine(usage: List<AgentUsage>) {
-    val p = LocalPalette.current
-    val locale = LocalConfiguration.current.locales[0]
-    Column(
-        Modifier.padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 4.dp).semantics(mergeDescendants = true) {}.testTag("usage"),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        for (u in usage) for (l in u.limits.filter { it.usedPct >= 75 }) {
-            val color = usageColor(l.usedPct, p)
-            val pct = "${Math.round(l.usedPct)}%"
-            val line = stringResource(R.string.list_limit_used, Format.agent(u.agent), pct, phrase(l.label))
-            val resets = if (l.resetsMs > 0) " · " + stringResource(R.string.list_resets, resetsAt(l.resetsMs, locale)) else ""
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                UsageRing(l.usedPct, color)
-                // One text, so a long line wraps as a sentence, not in columns.
-                Text(
-                    buildAnnotatedString {
-                        val at = line.indexOf(pct)
-                        if (at < 0) append(line) else {
-                            append(line.substring(0, at))
-                            withStyle(SpanStyle(color = color, fontWeight = FontWeight.Bold)) { append(pct) }
-                            append(line.substring(at + pct.length))
-                        }
-                        append(resets)
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = p.secondary,
-                )
-            }
-        }
-    }
-}
-
-/** "7d" → "the weekly limit", "5h" → "the 5-hour limit": the limit inside a sentence. */
-@Composable
-private fun phrase(label: String): String {
-    val n = label.dropLast(1).toIntOrNull()
-    return when {
-        n == null -> stringResource(R.string.list_limit_other, label)
-        label.endsWith("h") -> pluralStringResource(R.plurals.list_limit_hours, n, n)
-        label.endsWith("d") && n == 7 -> stringResource(R.string.list_limit_weekly)
-        label.endsWith("d") -> pluralStringResource(R.plurals.list_limit_days, n, n)
-        else -> stringResource(R.string.list_limit_other, label)
-    }
-}
-
-/** "14:00" today, "Fri 01:00" later. */
-private fun resetsAt(ms: Long, locale: Locale): String {
-    val then = Calendar.getInstance().apply { timeInMillis = ms }
-    val today = Calendar.getInstance()
-    val sameDay = then.get(Calendar.YEAR) == today.get(Calendar.YEAR) && then.get(Calendar.DAY_OF_YEAR) == today.get(Calendar.DAY_OF_YEAR)
-    return DateFormat.getInstanceForSkeleton(if (sameDay) "jmm" else "EEEjmm", locale).format(Date(ms))
-}
-
-/** How much of a limit is used, as a small ring: full at 100%, starting at the top. */
-@Composable
-private fun UsageRing(used: Double, color: Color) {
-    val track = LocalPalette.current.text.copy(alpha = 0.15f)
-    Canvas(Modifier.size(12.dp)) {
-        val stroke = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
-        drawCircle(track, style = Stroke(width = 2.dp.toPx()))
-        drawArc(color, -90f, 360f * (used.coerceIn(2.0, 100.0) / 100).toFloat(), useCenter = false, style = stroke)
     }
 }
 

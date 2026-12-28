@@ -1475,12 +1475,11 @@ async fn watch_sessions(server: Arc<Server>, mut send: SendStream, mut recv: Rec
                 shown = Some(list);
             }
             // The limits move slowly: a look every few seconds is plenty.
-            let mut now = tokio::task::spawn_blocking(crate::meta::usage).await.unwrap_or_default();
+            let mut now = tokio::task::spawn_blocking(crate::limits::usage).await.unwrap_or_default();
             if let Some(app) = &server.reg.backends.codex_app {
                 let limits = app.limits();
-                if !limits.is_empty() {
-                    now.retain(|u| u.agent != "codex");
-                    now.push(proto::AgentUsage { agent: "codex".into(), limits });
+                if !limits.is_empty() && !now.iter().any(|u| u.agent == "codex") {
+                    now.push(proto::AgentUsage { agent: "codex".into(), limits, name: None, counts: vec![] });
                 }
             }
             if usage.as_ref() != Some(&now) {

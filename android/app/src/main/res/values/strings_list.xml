@@ -23,17 +23,7 @@
     <string name="list_rename_failed">Couldn\'t rename the session</string>
     <string name="list_close_failed">Couldn\'t close the session</string>
     <string name="list_ok">OK</string>
-    <!-- The account limits line: "Codex has used 88% of the weekly limit · resets Mon 21:02" -->
-    <string name="list_limit_used">%1$s has used %2$s of %3$s</string>
-    <string name="list_limit_weekly">the weekly limit</string>
-    <plurals name="list_limit_hours">
-        <item quantity="one">the %d-hour limit</item>
-        <item quantity="other">the %d-hour limit</item>
-    </plurals>
-    <plurals name="list_limit_days">
-        <item quantity="one">the %d-day limit</item>
-        <item quantity="other">the %d-day limit</item>
-    </plurals>
-    <string name="list_limit_other">the %1$s limit</string>
+    <!-- What is left of the accounts' limits -->
+    <string name="list_limits">Left</string>
     <string name="list_resets">resets %1$s</string>
 </resources>

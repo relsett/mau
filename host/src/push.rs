@@ -656,12 +656,13 @@ impl Push {
 
     async fn send_live(&self, send: LiveSend, starts: Vec<Device>, updates: Vec<Device>, channels: Vec<Device>) {
         let now = unix_s() as i64;
-        // The accounts' limits ride along: Claude's and Codex's windows, how full.
-        let usage: Vec<serde_json::Value> = tokio::task::spawn_blocking(crate::meta::usage)
+        // The accounts' limits ride along, how full; one line has no room for those of a part
+        // of an account.
+        let usage: Vec<serde_json::Value> = tokio::task::spawn_blocking(crate::limits::usage)
             .await
             .unwrap_or_default()
             .iter()
-            .flat_map(|u| u.limits.iter().map(move |l| serde_json::json!({ "agent": u.agent, "label": l.label, "used": l.used_pct })))
+            .flat_map(|u| u.limits.iter().filter(|l| l.scope.is_none()).map(move |l| serde_json::json!({ "agent": u.agent, "label": l.label, "used": l.used_pct })))
             .collect();
         // Titles and questions are sealed for each phone; statuses and times stay plain.
         let state = |rows: &[Row], key: Option<&str>| {

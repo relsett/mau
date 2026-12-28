@@ -1486,7 +1486,7 @@ fn build_answers(questions: &[QuestionSpec], answers: &[FormAnswer]) -> Result<M
     Ok(out)
 }
 
-fn parse_limits(params: &Value) -> Vec<Limit> {
+pub fn parse_limits(params: &Value) -> Vec<Limit> {
     let limits = params
         .get("rateLimits")
         .or_else(|| params.get("rate_limits"))
@@ -1505,19 +1505,11 @@ fn parse_limits(params: &Value) -> Vec<Limit> {
                 ],
             )?;
             let minutes =
-                number(window, &["windowMinutes", "window_minutes"]).unwrap_or(0.0) as u64;
-            let label = match minutes {
-                0 => String::new(),
-                minutes if minutes % 1440 == 0 => format!("{}d", minutes / 1440),
-                minutes if minutes % 60 == 0 => format!("{}h", minutes / 60),
-                minutes => format!("{minutes}m"),
-            };
+                number(window, &["windowDurationMins", "windowMinutes", "window_minutes"])
+                    .unwrap_or(0.0) as u64;
+            let label = crate::limits::window(minutes);
             let resets = number(window, &["resetsAt", "resets_at"]).unwrap_or(0.0) as i64;
-            Some(Limit {
-                label,
-                used_pct: used,
-                resets_ms: timestamp_ms(resets),
-            })
+            Some(crate::limits::limit(label, used, timestamp_ms(resets)))
         })
         .collect()
 }

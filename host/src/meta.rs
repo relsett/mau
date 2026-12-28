@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use mau_core::proto::{AgentUsage, Limit, Meta};
+use mau_core::proto::{Limit, Meta};
 use serde_json::Value;
 
 use crate::transcript::{Kind, TailMeta};
@@ -21,57 +21,30 @@ fn read_json(p: &Path) -> Option<Value> {
 }
 
 /// Claude's limits are per account: take them from the freshest status any session wrote
-/// in the last day.
-fn claude_limits(dir: &Path) -> Vec<Limit> {
+/// in the last day. A session that has asked nothing yet writes a status without them, and
+/// says nothing about the account.
+pub fn claude_limits(dir: &Path) -> Vec<Limit> {
     let day_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(86_400);
-    let newest = std::fs::read_dir(dir)
+    let mut files: Vec<_> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
         .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
         .filter(|(t, _)| *t > day_ago)
-        .max_by_key(|(t, _)| *t);
-    let Some(v) = newest.and_then(|(_, p)| read_json(&p)) else { return vec![] };
-    let Some(r) = v.get("rate_limits") else { return vec![] };
+        .collect();
+    files.sort_by_key(|(t, _)| std::cmp::Reverse(*t));
+    let Some(r) = files.iter().find_map(|(_, p)| read_json(p)?.get("rate_limits").filter(|r| r.is_object()).cloned()) else {
+        return vec![];
+    };
     [("five_hour", "5h"), ("seven_day", "7d")]
         .iter()
         .filter_map(|(k, label)| {
             let w = r.get(*k)?;
             let used = w.get("used_percentage").and_then(Value::as_f64)?;
             let resets = w.get("resets_at").and_then(Value::as_f64).map(|s| (s * 1000.0) as i64).unwrap_or(0);
-            Some(Limit { label: label.to_string(), used_pct: used, resets_ms: resets })
+            Some(crate::limits::limit(label.to_string(), used, resets))
         })
         .collect()
-}
-
-/// The accounts' limits: Claude's from its status line, Codex's from its newest rollout.
-/// Reads files (call it off the async runtime); worked out at most every few seconds.
-pub fn usage() -> Vec<AgentUsage> {
-    static CACHE: std::sync::Mutex<Option<(std::time::Instant, Vec<AgentUsage>)>> = std::sync::Mutex::new(None);
-    if let Some((at, u)) = CACHE.lock().unwrap().as_ref()
-        && at.elapsed() < std::time::Duration::from_secs(5)
-    {
-        return u.clone();
-    }
-    let u = usage_now();
-    *CACHE.lock().unwrap() = Some((std::time::Instant::now(), u.clone()));
-    u
-}
-
-fn usage_now() -> Vec<AgentUsage> {
-    let mut out = Vec::new();
-    let claude = claude_limits(&status_dir());
-    if !claude.is_empty() {
-        out.push(AgentUsage { agent: "claude".into(), limits: claude });
-    }
-    let codex = crate::transcript::newest_codex()
-        .and_then(|p| crate::transcript::tail_meta(&p, Kind::Codex))
-        .map(|m| m.limits)
-        .unwrap_or_default();
-    if !codex.is_empty() {
-        out.push(AgentUsage { agent: "codex".into(), limits: codex });
-    }
-    out
 }
 
 /// "claude-opus-5-5" → "Opus 5.5", "claude-sonnet-4-5-20250929" → "Sonnet 4.5"; others as is.
@@ -216,6 +189,19 @@ mod tests {
         std::fs::remove_dir_all(root).ok();
         std::fs::remove_dir_all(outside.parent().unwrap()).ok();
         std::fs::remove_file(secret).ok();
+    }
+
+    #[test]
+    fn a_session_without_limits_does_not_hide_the_others() {
+        let dir = std::env::temp_dir().join(format!("mau-status-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.json"), r#"{"rate_limits":{"seven_day":{"used_percentage":12.5,"resets_at":1900000000}}}"#).unwrap();
+        std::fs::write(dir.join("b.json"), r#"{"model":{"id":"x"}}"#).unwrap();
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+        std::fs::File::options().write(true).open(dir.join("b.json")).unwrap().set_modified(later).unwrap();
+        let l = claude_limits(&dir);
+        assert_eq!((l.len(), l[0].label.as_str(), l[0].used_pct), (1, "7d", 12.5));
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

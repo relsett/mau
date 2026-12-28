@@ -7,6 +7,8 @@ mod attach;
 mod proc;
 mod ws;
 
+pub use attach::parse_limits;
+
 use std::{path::PathBuf, sync::Arc};
 
 use mau_core::proto::{Choice, QuestionForm, SessionInfo};
