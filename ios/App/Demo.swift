@@ -165,8 +165,12 @@ final class DemoBackend: Backend {
         list.set(sessions, visible: nil)
         let resets = Int64(Date().addingTimeInterval(2 * 3600).timeIntervalSince1970 * 1000)
         list.usage = [
-            AgentUsage(agent: "claude", limits: [Limit(label: "5h", usedPct: 34, resetsMs: resets), Limit(label: "7d", usedPct: 61, resetsMs: resets + 3 * 86_400_000)]),
-            AgentUsage(agent: "codex", limits: [Limit(label: "5h", usedPct: 12, resetsMs: resets), Limit(label: "7d", usedPct: 88, resetsMs: resets + 86_400_000)]),
+            AgentUsage(agent: "claude", limits: [Limit(label: "5h", usedPct: 34, resetsMs: resets, name: "limit.5h"), Limit(label: "7d", usedPct: 61, resetsMs: resets + 3 * 86_400_000, name: "limit.7d")],
+                       counts: [UsageCount(name: "count.today", value: 48_200_000), UsageCount(name: "count.7d", value: 610_000_000)]),
+            AgentUsage(agent: "codex", limits: [Limit(label: "7d", usedPct: 88, resetsMs: resets + 86_400_000, name: "limit.7d")],
+                       counts: [UsageCount(name: "count.today", value: 9_400_000), UsageCount(name: "count.7d", value: 230_000_000)]),
+            // An agent and a kind of limit the app has no idea of.
+            AgentUsage(agent: "kimi", limits: [Limit(label: "K2 30d", usedPct: 40, resetsMs: resets + 9 * 86_400_000, name: "limit.30d", scope: "K2", left: "$12")], name: "Kimi"),
         ]
         list.fresh = true
         for (id, seed) in seeds {
@@ -333,9 +337,11 @@ enum Demo {
                 "en": ["agent.claude": "Claude", "agent.codex": "Codex", "agent.codex-app": "Codex app", "agent.omp": "Oh My Pi",
                        "holder.herdr": "Herdr", "holder.herdr-gui": "Herdr GUI", "holder.codex-app": "Codex", "holder.tmux": "tmux",
                        "mode.default": "Ask", "mode.acceptEdits": "Edits", "mode.plan": "Plan", "mode.auto": "Auto",
-                       "effort.low": "Low", "effort.medium": "Medium", "effort.high": "High", "effort.max": "Max"],
+                       "effort.low": "Low", "effort.medium": "Medium", "effort.high": "High", "effort.max": "Max",
+                       "limit.5h": "5 hours", "limit.7d": "Week", "limit.30d": "Month", "count.today": "Tokens today", "count.7d": "Tokens in 7 days"],
                 "ru": ["mode.default": "Спрашивать", "mode.acceptEdits": "Правки", "mode.plan": "План", "mode.auto": "Авто",
-                       "effort.low": "Низкое", "effort.medium": "Среднее", "effort.high": "Высокое", "effort.max": "Макс."],
+                       "effort.low": "Низкое", "effort.medium": "Среднее", "effort.high": "Высокое", "effort.max": "Макс.",
+                       "limit.5h": "5 часов", "limit.7d": "Неделя", "limit.30d": "Месяц", "count.today": "Токены сегодня", "count.7d": "Токены за 7 дней"],
             ])
     }()
 

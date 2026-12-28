@@ -31,6 +31,7 @@ import com.relsett.mau.core.Meta
 import com.relsett.mau.core.PlanStep
 import com.relsett.mau.core.QuestionForm
 import com.relsett.mau.core.StepState
+import com.relsett.mau.core.UsageCount
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -252,8 +253,18 @@ class DemoBackend(
             model.list.fresh = true
             val resets = System.currentTimeMillis() + 2 * 3_600_000
             model.list.usage.value = listOf(
-                AgentUsage("claude", listOf(Limit("5h", 34.0, resets), Limit("7d", 61.0, resets + 3 * 86_400_000))),
-                AgentUsage("codex", listOf(Limit("5h", 12.0, resets), Limit("7d", 88.0, resets + 86_400_000))),
+                AgentUsage(
+                    "claude",
+                    listOf(Limit("5h", 34.0, resets, "limit.5h"), Limit("7d", 61.0, resets + 3 * 86_400_000, "limit.7d")),
+                    counts = listOf(UsageCount("count.today", 48_200_000u), UsageCount("count.7d", 610_000_000u)),
+                ),
+                AgentUsage(
+                    "codex",
+                    listOf(Limit("7d", 88.0, resets + 86_400_000, "limit.7d")),
+                    counts = listOf(UsageCount("count.today", 9_400_000u), UsageCount("count.7d", 230_000_000u)),
+                ),
+                // An agent and a kind of limit the app has no idea of.
+                AgentUsage("kimi", listOf(Limit("K2 30d", 40.0, resets + 9 * 86_400_000, "limit.30d", "K2", "$12")), "Kimi"),
             )
             // MAU_DEMO_LOST: the computer stops answering.
             if (lost) model.connection.pretendLost()
@@ -298,10 +309,12 @@ object Demo {
                     "holder.herdr" to "Herdr", "holder.herdr-gui" to "Herdr GUI", "holder.codex-app" to "Codex", "holder.tmux" to "tmux",
                     "mode.default" to "Ask", "mode.acceptEdits" to "Edits", "mode.plan" to "Plan", "mode.auto" to "Auto",
                     "effort.low" to "Low", "effort.medium" to "Medium", "effort.high" to "High", "effort.max" to "Max",
+                    "limit.5h" to "5 hours", "limit.7d" to "Week", "limit.30d" to "Month", "count.today" to "Tokens today", "count.7d" to "Tokens in 7 days",
                 ),
                 "ru" to mapOf(
                     "mode.default" to "Спрашивать", "mode.acceptEdits" to "Правки", "mode.plan" to "План", "mode.auto" to "Авто",
                     "effort.low" to "Низкое", "effort.medium" to "Среднее", "effort.high" to "Высокое", "effort.max" to "Макс.",
+                    "limit.5h" to "5 часов", "limit.7d" to "Неделя", "limit.30d" to "Месяц", "count.today" to "Токены сегодня", "count.7d" to "Токены за 7 дней",
                 ),
             ),
         )

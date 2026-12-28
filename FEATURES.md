@@ -84,11 +84,11 @@ A mark on sessions with agent replies newer than your last look, on any phone or
 - Protocol: `SessionInfo.last_reply_ms`, `seen_ms`; `Request::Seen` → `Reply::Ok` (a host before it drops the stream); `Capabilities.keeps_seen`
 - Tests: sessions.rs `seen_marks_outlive_the_host_and_never_go_back`, `a_mark_follows_the_conversation_not_the_pane`, `what_one_phone_saw_counts_on_every_phone`, `seen_marks_are_written_at_most_every_few_seconds`, `a_broken_seen_file_starts_empty`, `seen_marks_of_conversations_long_gone_are_forgotten`; proto.rs `capabilities_read_with_fields_left_out`; `RecentOrderTests.testSeenKeptByTheComputer`; Android `SessionListTest.aComputerThatKeepsWhatWasSeenIsTheTruth`; UI `test10_unreadMark`
 
-### Account limits line
-Subscription limits (5h/7d) at the top of the list once one passes 75%, in words: "Codex has used 88% of the weekly limit · resets Mon 9:02 PM" (`LimitName.phrase`).
-- Code: `ios/App/UsageViews.swift` (`LimitsLine`, `Meter`), `ios/LiveShared/LimitName.swift`, `host/src/meta.rs`
-- Protocol: `Event::Usage`, `AgentUsage`, `Limit`
-- Tests: meta.rs `model_names`; UI `test11_planAndMeta`
+### Account limits
+What is left of each account at the top of the list, by the limit that runs out first ("Claude 39% · Codex 12%"); a tap opens every limit, when it resets, and the tokens used today and in 7 days. The apps draw whatever the host sends, in its order: a new agent or kind of limit is a `Source` in `limits.rs` and its words in `capabilities.rs`, never a new app. The host asks each agent's own command every 3 minutes while a phone listens (`claude -p /usage`, `codex app-server`, `agy usage`, `omp usage`) and keeps the last answer; until the first one it reads what the sessions left on disk (Claude's status line, Codex's rollouts). Tokens: Codex counts them for the account, Claude's are summed from this computer's transcripts. Limits of a part of an account (`scope`) are left out of the Live Activity and the watch, which have no room for them.
+- Code: `host/src/limits.rs`, `host/src/meta.rs` (`claude_limits`), `host/src/capabilities.rs` (`WORDS`), `ios/App/UsageViews.swift` (`LimitsLine`, `LimitsView`), `ios/LiveShared/LimitName.swift`, Android `ui/Limits.kt`
+- Protocol: `Event::Usage`, `AgentUsage` (`name`, `counts`), `Limit` (`name`, `scope`, `left`), `UsageCount`
+- Tests: limits.rs, meta.rs `a_session_without_limits_does_not_hide_the_others`, proto.rs `usage_reads_with_fields_left_out`; UI `testLimits`, Android `SessionsListTest.limits`
 
 ### Session actions: rename, close
 From the list's context menu or settings; offered only while the host answers, failures said.

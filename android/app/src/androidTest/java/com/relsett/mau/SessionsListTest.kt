@@ -5,6 +5,7 @@ import android.os.Build
 import android.os.LocaleList
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -297,11 +298,15 @@ class SessionsListTest {
         }
     }
 
-    /** The limits line: once one passes 75%, in words. */
-    @Test fun limitsLine() {
+    /** What is left of each account, always there; a tap opens every limit, those of an agent the app does not know too. */
+    @Test fun limits() {
         Ui.launch("MAU_DEMO" to "1").use {
-            compose.waitFor("usage", "Codex has used 88% of the weekly limit")
-            compose.onAllNodes(hasText("Claude has used", substring = true), useUnmergedTree = true).assertCountEquals(0)
+            compose.waitFor("usage")
+            compose.tag("usage").assertContentDescriptionEquals("Left: Claude 39%, Codex 12%, Kimi $12")
+            compose.tag("usage").performClick()
+            compose.waitFor("limit", "5 hours")
+            compose.waitForText("Tokens in 7 days")
+            compose.onNode(hasTestTag("limit") and says("K2 · Month")).performScrollTo()
         }
     }
 

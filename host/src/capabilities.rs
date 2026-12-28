@@ -60,7 +60,19 @@ const WORDS: &[(&str, &str, Option<&str>)] = &[
     ("effort.medium", "Medium", Some("Среднее")),
     ("effort.high", "High", Some("Высокое")),
     ("effort.max", "Max", Some("Макс.")),
+    // The account's limits (limits.rs).
+    ("limit.5h", "5 hours", Some("5 часов")),
+    ("limit.1d", "Day", Some("День")),
+    ("limit.7d", "Week", Some("Неделя")),
+    ("limit.30d", "Month", Some("Месяц")),
+    ("count.today", "Tokens today", Some("Токены сегодня")),
+    ("count.7d", "Tokens in 7 days", Some("Токены за 7 дней")),
 ];
+
+/// Whether the phone has words for `key`.
+pub fn has_words(key: &str) -> bool {
+    WORDS.iter().any(|(k, ..)| *k == key)
+}
 
 /// `with_codex_app`: this host has Codex Desktop, so New Session can start a thread there.
 pub async fn get(with_codex_app: bool) -> Capabilities {

@@ -189,6 +189,27 @@ pub struct Limit {
     pub used_pct: f64,
     /// Unix ms when the window resets; 0 when unknown.
     pub resets_ms: i64,
+    /// What the window is called, a key into `Capabilities::words` or the words themselves;
+    /// None from hosts before it: `label` stands for it.
+    #[serde(default)]
+    #[uniffi(default = None)]
+    pub name: Option<String>,
+    /// The part of the account it covers ("Gemini"), as written; None: all of it.
+    #[serde(default)]
+    #[uniffi(default = None)]
+    pub scope: Option<String>,
+    /// What is left, for a limit not counted in percent ("$6"); None: 100 less `used_pct`.
+    #[serde(default)]
+    #[uniffi(default = None)]
+    pub left: Option<String>,
+}
+
+/// Something counted next to an agent's limits: tokens today.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, uniffi::Record)]
+pub struct UsageCount {
+    /// A key into `Capabilities::words`, or the words themselves.
+    pub name: String,
+    pub value: u64,
 }
 
 /// A Herdr space (workspace) a new session can open in.
@@ -354,12 +375,20 @@ pub struct Completion {
     pub detail: String,
 }
 
-/// One agent's subscription limits (they belong to the account, not to a session).
+/// One agent's subscription limits (they belong to the account, not to a session). The apps
+/// draw whatever comes, in this order: a new agent or kind of limit needs only a new host.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, uniffi::Record)]
 pub struct AgentUsage {
-    /// "claude" or "codex".
+    /// `AgentSpec::id`, or an id of its own with a `name`.
     pub agent: String,
     pub limits: Vec<Limit>,
+    /// A key into `Capabilities::words`, or the words themselves; None: the agent's name.
+    #[serde(default)]
+    #[uniffi(default = None)]
+    pub name: Option<String>,
+    #[serde(default)]
+    #[uniffi(default = [])]
+    pub counts: Vec<UsageCount>,
 }
 
 /// What the session runs on and how much room it has left, plus the agent's plan.
@@ -817,6 +846,13 @@ mod tests {
         assert!(serde_json::from_value::<Reply>(v).is_ok());
         let req: Request = serde_json::from_str(r#"{"NewSession":{"agent":"claude","cwd":"/a","prompt":null}}"#).unwrap();
         assert!(matches!(req, Request::NewSession { holder: None, space_name: None, .. }));
+    }
+
+    #[test]
+    fn usage_reads_with_fields_left_out() {
+        let old = r#"{"agent":"claude","limits":[{"label":"5h","used_pct":34.0,"resets_ms":7}]}"#;
+        let u: AgentUsage = serde_json::from_str(old).unwrap();
+        assert!(u.name.is_none() && u.counts.is_empty() && u.limits[0].name.is_none() && u.limits[0].left.is_none());
     }
 
     #[test]

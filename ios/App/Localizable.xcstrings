@@ -2716,16 +2716,6 @@
         }
       }
     },
-    "Connect a computer first.": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Сначала подключите компьютер."
-          }
-        }
-      }
-    },
     "Copying to your iPhone…": {
       "localizations": {
         "ru": {
@@ -2826,104 +2816,6 @@
         }
       }
     },
-    "%@ has used %@ of %@": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%1$@: израсходовано %2$@ %3$@"
-          }
-        }
-      }
-    },
-    "the weekly limit": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "недельного лимита"
-          }
-        }
-      }
-    },
-    "the %lld-hour limit": {
-      "localizations": {
-        "ru": {
-          "variations": {
-            "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "лимита на %lld час"
-                }
-              },
-              "few": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "лимита на %lld часа"
-                }
-              },
-              "many": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "лимита на %lld часов"
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "лимита на %lld часа"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "the %lld-day limit": {
-      "localizations": {
-        "ru": {
-          "variations": {
-            "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "лимита на %lld день"
-                }
-              },
-              "few": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "лимита на %lld дня"
-                }
-              },
-              "many": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "лимита на %lld дней"
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "лимита на %lld дня"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "the %@ limit": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "лимита %@"
-          }
-        }
-      }
-    },
     "Mau connects through our relay, free for 14 days. After that, it stops connecting until you pay %@ once or set up your own relay, which is free.": {
       "localizations": {
         "ru": {
@@ -3000,6 +2892,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "На компьютере"
+          }
+        }
+      }
+    },
+    "Left": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Осталось"
           }
         }
       }

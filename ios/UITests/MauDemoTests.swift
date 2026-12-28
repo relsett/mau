@@ -79,6 +79,30 @@ final class MauDemoTests: XCTestCase {
 
     /// Paired, and nothing runs yet: the list says how an agent shows up, in English and
     /// Russian, and its button opens the new session sheet.
+    /// What is left of each account, always there; a tap opens every limit, those of an agent
+    /// the app does not know too.
+    func testLimits() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launchEnvironment["MAU_DEMO"] = "1"
+        app.launch()
+        let line = app.buttons["usage"]
+        XCTAssertTrue(line.waitForExistence(timeout: 20))
+        XCTAssertEqual(line.label, "Left: Claude 39%, Codex 12%, Kimi $12")
+        keep("limits-line")
+        line.tap()
+        let limit = { (text: String) in app.descendants(matching: .any).matching(identifier: "limit").matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch }
+        XCTAssertTrue(limit("5 hours").waitForExistence(timeout: 5))
+        XCTAssertTrue(limit("66%").exists)
+        XCTAssertTrue(app.staticTexts["Tokens in 7 days"].firstMatch.exists)
+        keep("limits-sheet")
+        app.swipeUp()
+        XCTAssertTrue(limit("K2 · Month").waitForExistence(timeout: 5))
+        keep("limits-sheet-down")
+        app.buttons["limits-done"].tap()
+        XCTAssertTrue(line.waitForExistence(timeout: 5))
+    }
+
     func testEmptyListAfterPairing() {
         continueAfterFailure = false
         for (lang, title, button) in [("en", "No agents yet", "Start agent"), ("ru", "Пока нет агентов", "Запустить агента")] {

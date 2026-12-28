@@ -1,6 +1,6 @@
 //! Codex's rollouts: ~/.codex/sessions/YYYY/MM/DD/rollout-<time>-<thread id>.jsonl.
 
-use mau_core::proto::{FormOption, FormQuestion, Limit, PlanStep, QuestionForm, Role, ToolState};
+use mau_core::proto::{FormOption, FormQuestion, PlanStep, QuestionForm, Role, ToolState};
 use serde_json::Value;
 
 use super::{P, TailMeta, between, clip_output, first_line, hc_messages, pretty, step_state, ts};
@@ -155,14 +155,9 @@ impl TailMeta {
                         .filter_map(|x| {
                             let used = x.get("used_percent").and_then(Value::as_f64)?;
                             let mins = x.get("window_minutes").and_then(Value::as_u64).unwrap_or(0);
-                            let label = match mins {
-                                0 => String::new(),
-                                m if m % 1440 == 0 => format!("{}d", m / 1440),
-                                m if m % 60 == 0 => format!("{}h", m / 60),
-                                m => format!("{m}m"),
-                            };
+                            let label = crate::limits::window(mins);
                             let resets = x.get("resets_at").and_then(Value::as_i64).unwrap_or(0) * 1000;
-                            Some(Limit { label, used_pct: used, resets_ms: resets })
+                            Some(crate::limits::limit(label, used, resets))
                         })
                         .collect();
                 }
