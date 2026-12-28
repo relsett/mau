@@ -77,8 +77,6 @@ final class MauDemoTests: XCTestCase {
         XCTAssertTrue(app.buttons["start"].isEnabled)
     }
 
-    /// Paired, and nothing runs yet: the list says how an agent shows up, in English and
-    /// Russian, and its button opens the new session sheet.
     /// What is left of each account, always there; a tap opens every limit, those of an agent
     /// the app does not know too.
     func testLimits() {
@@ -103,6 +101,8 @@ final class MauDemoTests: XCTestCase {
         XCTAssertTrue(line.waitForExistence(timeout: 5))
     }
 
+    /// Paired, and nothing runs yet: the list says how an agent shows up, in English and
+    /// Russian, and its button opens the new session sheet.
     func testEmptyListAfterPairing() {
         continueAfterFailure = false
         for (lang, title, button) in [("en", "No agents yet", "Start agent"), ("ru", "Пока нет агентов", "Запустить агента")] {
