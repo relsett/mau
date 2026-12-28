@@ -23,8 +23,13 @@ use crate::transcript::{Kind, chrono_like_ms};
 
 /// How long an answer is good for.
 const FRESH: Duration = Duration::from_secs(180);
-/// How long until an agent that gave none is asked again (not installed, signed out).
-const RETRY: Duration = Duration::from_secs(600);
+/// How long until an agent that did not answer is asked again: soon at first (the network may
+/// not be up yet), later when it keeps silent (not installed, signed out).
+const RETRY: Duration = Duration::from_secs(45);
+const RETRY_LATER: Duration = Duration::from_secs(600);
+const EARLY_TRIES: u32 = 3;
+/// How long the last answer stands in for one that does not come.
+const KEEP: Duration = Duration::from_secs(3600);
 const PATIENCE: Duration = Duration::from_secs(40);
 const DAY_MS: i64 = 86_400_000;
 
@@ -44,9 +49,9 @@ struct Source {
 }
 
 struct Kept {
-    /// When it was last asked, and whether it answered.
-    asked: Option<(Instant, bool)>,
-    answer: Option<Answer>,
+    /// When it was last asked, and how many times in a row it has not answered.
+    asked: Option<(Instant, u32)>,
+    answer: Option<(Instant, Answer)>,
 }
 
 /// In the order the phone shows them.
@@ -64,15 +69,19 @@ pub fn usage() -> Vec<AgentUsage> {
         .iter()
         .filter_map(|s| {
             s.refresh();
-            let kept = s.kept.lock().unwrap().answer.clone();
-            let (limits, counts) = kept.unwrap_or_else(|| ((s.files)(), vec![]));
-            let limits = current(limits, now_ms());
+            let kept = s.kept.lock().unwrap().answer.clone().filter(|(at, _)| at.elapsed() < KEEP);
+            let now = now_ms();
+            let (limits, counts) = match kept {
+                Some((_, (limits, counts))) => (current(limits, now), counts),
+                // Files may be days old: a window that has ended since says nothing of this one.
+                None => ((s.files)().into_iter().filter(|l| l.resets_ms == 0 || l.resets_ms > now).collect(), vec![]),
+            };
             (!limits.is_empty()).then(|| AgentUsage { agent: s.agent.into(), limits, name: None, counts })
         })
         .collect()
 }
 
-/// A window past its reset has started over, whatever was last heard of it.
+/// A window that reset since the last answer has started over.
 fn current(mut limits: Vec<Limit>, now: i64) -> Vec<Limit> {
     for l in &mut limits {
         if l.resets_ms > 0 && l.resets_ms <= now {
@@ -92,30 +101,41 @@ impl Source {
 
     /// Asks again in the background when the last answer is old.
     fn refresh(&'static self) {
-        // Tests with a fake agent do not ask the real ones.
-        if std::env::var_os("MAU_AGENT_COMMAND").is_some() {
+        // Tests do not ask the real agents, but for `live`.
+        if std::env::var_os("MAU_AGENT_COMMAND").is_some() || cfg!(test) && std::env::var_os("MAU_LIVE_LIMITS").is_none() {
             return;
         }
         let asked = self.kept.lock().unwrap().asked;
-        if asked.is_some_and(|(at, ok)| at.elapsed() < if ok { FRESH } else { RETRY }) || self.asking.swap(true, Ordering::AcqRel) {
+        if asked.is_some_and(|(at, misses)| at.elapsed() < wait(misses)) || self.asking.swap(true, Ordering::AcqRel) {
             return;
         }
         tokio::spawn(async move {
-            let text = tokio::time::timeout(PATIENCE, run(self.command, (self.asks)())).await.ok().flatten().unwrap_or_default();
+            let text = run(self.command, (self.asks)()).await.unwrap_or_default();
             let answer = tokio::task::spawn_blocking(move || (self.parse)(&text)).await.unwrap_or_default();
-            let ok = !answer.0.is_empty();
             let mut kept = self.kept.lock().unwrap();
-            // One miss of an agent that does answer is soon tried again.
-            kept.asked = Some((Instant::now(), ok || kept.answer.is_some()));
-            if ok {
-                kept.answer = Some(answer);
+            if answer.0.is_empty() {
+                let misses = kept.asked.map_or(0, |(_, n)| n);
+                kept.asked = Some((Instant::now(), misses + 1));
+            } else {
+                kept.asked = Some((Instant::now(), 0));
+                kept.answer = Some((Instant::now(), answer));
             }
             self.asking.store(false, Ordering::Release);
         });
     }
 }
 
-/// What `command` prints; with `asks`, up to the answer to the last of them.
+/// Until an agent is asked again, after so many misses in a row.
+fn wait(misses: u32) -> Duration {
+    match misses {
+        0 => FRESH,
+        1..=EARLY_TRIES => RETRY,
+        _ => RETRY_LATER,
+    }
+}
+
+/// What `command` prints while our patience lasts; with `asks`, up to the answer to the last
+/// of them.
 async fn run(command: &str, asks: Vec<Value>) -> Option<String> {
     let mut child = tokio::process::Command::new(crate::launch::login_shell())
         .args(["-lic", command])
@@ -134,11 +154,15 @@ async fn run(command: &str, asks: Vec<Value>) -> Option<String> {
             stdin.write_all(format!("{ask}\n").as_bytes()).await.ok()?;
         }
     }
-    let mut lines = tokio::io::BufReader::new(child.stdout.take()?).lines();
+    let mut stdout = tokio::io::BufReader::new(child.stdout.take()?);
     let mut out = String::new();
-    while let Ok(Some(line)) = lines.next_line().await {
+    let until = tokio::time::Instant::now() + PATIENCE;
+    let mut bytes = Vec::new();
+    // Something the shell's startup left running may hold the output open past the answer.
+    while let Ok(Ok(1..)) = tokio::time::timeout_at(until, stdout.read_until(b'\n', &mut bytes)).await {
+        let line = String::from_utf8_lossy(&bytes).into_owned();
+        bytes.clear();
         out.push_str(&line);
-        out.push('\n');
         if !asks.is_empty() {
             if let Some(id) = serde_json::from_str::<Value>(&line).ok().and_then(|v| v.get("id")?.as_i64()) {
                 waiting.retain(|w| *w != id);
@@ -149,7 +173,7 @@ async fn run(command: &str, asks: Vec<Value>) -> Option<String> {
         }
     }
     drop(stdin);
-    // It ends by itself; not before our patience does, then it is killed.
+    // It ends by itself, or is killed when dropped.
     tokio::time::timeout(Duration::from_secs(5), child.wait()).await.ok();
     Some(out)
 }
@@ -181,8 +205,10 @@ fn part(scope: &str, label: &str, used_pct: f64, resets_ms: i64) -> Limit {
     Limit { label: format!("{scope} {label}"), scope: Some(scope.into()), name: l.name.or(Some(label.into())), ..l }
 }
 
-fn tokens(today: u64, week: u64) -> Vec<UsageCount> {
-    vec![UsageCount { name: "count.today".into(), value: today }, UsageCount { name: "count.7d".into(), value: week }]
+/// `today`: None when it is not known yet.
+fn tokens(today: Option<u64>, week: u64) -> Vec<UsageCount> {
+    let today = today.map(|value| UsageCount { name: "count.today".into(), value });
+    today.into_iter().chain([UsageCount { name: "count.7d".into(), value: week }]).collect()
 }
 
 // Claude Code
@@ -198,7 +224,7 @@ fn parse_claude(text: &str) -> Answer {
         return (limits, vec![]);
     }
     let (today, week) = claude_tokens(&crate::paths::claude_home().join("projects"));
-    (limits, tokens(today, week))
+    (limits, tokens(Some(today), week))
 }
 
 /// "Current session: 2% used · 1h 12m of 5h · resets Dec 28 at 9:10am (Europe/Moscow)",
@@ -248,6 +274,12 @@ fn said_time(text: &str, now: i64) -> Option<i64> {
     // No year, and long ago: it is next year's.
     if !year_said && at < now - 30 * DAY_MS {
         t.tm_year += 1;
+        t.tm_isdst = -1;
+        return Some(unix_ms(t));
+    }
+    // Only an hour, and past: tomorrow's.
+    if date.is_none() && at < now {
+        t.tm_mday += 1;
         t.tm_isdst = -1;
         return Some(unix_ms(t));
     }
@@ -389,13 +421,10 @@ fn day(now: i64, ago: i32) -> String {
 
 fn codex_tokens(r: &Value, today: &str, week: &str) -> Vec<UsageCount> {
     let Some(days) = r.get("dailyUsageBuckets").and_then(Value::as_array) else { return vec![] };
-    let sum = |from: &str| {
-        days.iter()
-            .filter(|d| d.get("startDate").and_then(Value::as_str).is_some_and(|d| d >= from))
-            .filter_map(|d| d.get("tokens")?.as_u64())
-            .sum()
-    };
-    tokens(sum(today), sum(week))
+    let days: Vec<(&str, u64)> = days.iter().filter_map(|d| Some((d.get("startDate")?.as_str()?, d.get("tokens")?.as_u64()?))).collect();
+    // A day appears once it is counted: until then it is unknown, not zero.
+    let counted = days.iter().find(|(d, _)| *d == today).map(|(_, n)| *n);
+    tokens(counted, days.iter().filter(|(d, _)| *d >= week).map(|(_, n)| n).sum())
 }
 
 // Antigravity
@@ -430,9 +459,12 @@ fn parse_omp(text: &str) -> Answer {
         for l in r.get("limits").and_then(Value::as_array).into_iter().flatten() {
             let Some(mut l) = omp_limit(&provider, l) else { continue };
             // A second account of the same provider.
-            let same = out.iter().filter(|o| o.scope == l.scope && o.name == l.name).count();
-            if same > 0 {
-                l.label = format!("{} {}", l.label, same + 1);
+            let (scope, label) = (l.scope.clone().unwrap_or_default(), l.label.clone());
+            let mut n = 2;
+            while out.iter().any(|o| o.label == l.label) {
+                l.scope = Some(format!("{scope} {n}"));
+                l.label = format!("{label} {n}");
+                n += 1;
             }
             out.push(l);
         }
@@ -478,7 +510,7 @@ mod tests {
         l.iter().map(|l| (l.name.as_deref().unwrap_or(&l.label), l.scope.as_deref(), l.used_pct)).collect()
     }
 
-    /// Asks the agents on this computer: `cargo test -p mau-host limits::tests::live -- --ignored --nocapture`.
+    /// Asks the agents on this computer: `MAU_LIVE_LIMITS=1 cargo test -p mau-host limits::tests::live -- --ignored --nocapture`.
     #[tokio::test(flavor = "multi_thread")]
     #[ignore]
     async fn live() {
@@ -506,6 +538,8 @@ mod tests {
         assert_eq!(l[1].resets_ms, unix_ms(date(2027, 1, 4, 1, 0)));
         assert_eq!(l[2].resets_ms, unix_ms(date(2027, 1, 4, 12, 30)), "no year said: the next January");
         assert!(claude_said("Please run /login", now).is_empty());
+        let late = unix_ms(date(2026, 12, 31, 23, 0));
+        assert_eq!(said_time("1am (Europe/Moscow)", late), Some(unix_ms(date(2027, 1, 1, 1, 0))), "an hour alone is the next one");
     }
 
     fn date(y: i32, m: i32, d: i32, h: i32, min: i32) -> libc::tm {
@@ -523,7 +557,7 @@ mod tests {
         let (l, c) = parse_codex(text);
         assert_eq!(shown(&l), [("limit.7d", None, 11.0)]);
         assert_eq!(l[0].resets_ms, 1_799_020_943_000);
-        assert_eq!(c.iter().map(|c| c.value).collect::<Vec<_>>(), [0, 0]);
+        assert_eq!(c.iter().map(|c| (c.name.as_str(), c.value)).collect::<Vec<_>>(), [("count.7d", 0)], "today is not counted yet");
         assert_eq!(parse_codex(r#"{"id":2,"error":{"message":"signed out"}}"#), (vec![], vec![]));
         let days = json!({"dailyUsageBuckets":[{"startDate":"2026-12-21","tokens":1},{"startDate":"2026-12-22","tokens":10},{"startDate":"2026-12-28","tokens":100}]});
         assert_eq!(codex_tokens(&days, "2026-12-28", "2026-12-22").iter().map(|c| c.value).collect::<Vec<_>>(), [100, 110]);
@@ -547,10 +581,19 @@ mod tests {
                 {"id":"c","label":"No numbers","amount":{"unit":"unknown"}}]},
                {"provider":"kimi-code","limits":[{"id":"a","label":"Weekly","window":{"durationMs":604800000},"amount":{"remainingFraction":0.5,"unit":"percent"}}]}]}"#,
         );
-        assert_eq!(shown(&l), [("limit.7d", Some("Kimi Code"), 25.0), ("Monthly total", Some("Kimi Code"), 94.0), ("limit.7d", Some("Kimi Code"), 50.0)]);
+        assert_eq!(shown(&l), [("limit.7d", Some("Kimi Code"), 25.0), ("Monthly total", Some("Kimi Code"), 94.0), ("limit.7d", Some("Kimi Code 2"), 50.0)]);
         assert_eq!(l[1].left.as_deref(), Some("$6"));
         assert_ne!(l[0].label, l[2].label);
         assert!(parse_omp(r#"{"reports":[]}"#).0.is_empty());
+    }
+
+    #[tokio::test]
+    async fn what_is_printed_is_kept_whatever_it_is() {
+        let out = run("printf 'a\\377b\\nGemini\\n'", vec![]).await.unwrap();
+        assert!(out.lines().any(|l| l == "Gemini"), "{out:?}");
+        let echo = run("cat", vec![json!({"id": 1}), json!({"id": 2})]).await.unwrap();
+        assert!(echo.contains(r#"{"id":2}"#), "a server is left once it has answered");
+        assert_eq!([wait(0), wait(1), wait(3), wait(4)], [FRESH, RETRY, RETRY, RETRY_LATER]);
     }
 
     #[test]
